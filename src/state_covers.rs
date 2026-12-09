@@ -9,14 +9,14 @@ use crate::library_db::{read_cached_cover, write_cached_cover};
 use crate::local::ScannedBook;
 use crate::sources::SourceKind;
 
-/// In-memory cover cache capacity (256x256 scaled thumbnails = ~340 KiB decoded each, so 96
-/// entries stay comfortably under ~32 MiB while covering Home, Series, and several screens of
-/// scrolled Library without evicting visible covers).
-pub(super) const MAX_COVERS: usize = 96;
+/// In-memory cover cache capacity (160x160 scaled thumbnails = ~136 KiB decoded each, so 160
+/// entries stay under ~22 MiB while covering Home, Series, Authors, and several screens of
+/// scrolled Library without ever evicting visible covers).
+pub(super) const MAX_COVERS: usize = 160;
 /// Preload window queued proactively on catalog load; additional covers load on demand as rows
 /// become visible in the viewport.
 const INITIAL_PRELOAD_COVERS: usize = 36;
-pub(super) const COVER_SIDE: u32 = 256;
+pub(super) const COVER_SIDE: u32 = 160;
 
 impl State {
     pub(crate) fn has_loaded_cover(&self, id: &str) -> bool {
@@ -240,18 +240,24 @@ impl State {
             .images
             .load_scaled_with_limits(bytes.clone(), COVER_SIDE as f32, 1.0, limits);
         while self.covers.len() >= MAX_COVERS {
-            // Never evict the currently playing book's cover.
+            // Never evict the currently playing book's cover OR any cover rendered in the latest
+            // frame (`cover_seen`), so visible rows never vanish and re-enter a fetch/evict loop.
             let active_id = self.player.book().map(|b| b.id.as_str());
-            if let Some(front) = self.covers.front()
-                && active_id == Some(front.0.as_str())
-                && self.covers.len() > 1
-            {
-                let pinned = self.covers.pop_front().unwrap();
-                self.covers.pop_front();
-                self.covers.push_back(pinned);
-            } else {
-                self.covers.pop_front();
-            }
+            let seen = self.cover_seen.borrow();
+            let evict_idx = self
+                .covers
+                .iter()
+                .position(|(k, _, _)| {
+                    active_id != Some(k.as_str()) && !seen.contains(k.as_str())
+                })
+                .or_else(|| {
+                    self.covers
+                        .iter()
+                        .position(|(k, _, _)| active_id != Some(k.as_str()))
+                })
+                .unwrap_or(0);
+            drop(seen);
+            self.covers.remove(evict_idx);
         }
         self.covers.push_back((id, image, bytes));
         self.rebuild_cover_index();

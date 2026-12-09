@@ -1,8 +1,10 @@
-use rune::{col, icon, row, text, Cursor, El, TextStyle};
+use std::sync::Arc;
+
+use rune::{col, icon, row, text, Cursor, El, GrowthSpec, ScrollSpec, TextStyle};
 use rune_kit::{EmptyState, Kit};
 
 use super::book_row::audible_book_row;
-use super::{margins, viewport};
+use super::margins;
 use crate::model::{CollectionKind, Route};
 use crate::theme::{cover_art, hairline, heading};
 use crate::State;
@@ -45,72 +47,89 @@ pub fn render_groups(s: &State, route: &Route, k: &Kit, width: f32, bottom_pad: 
         );
     }
 
-    let list = col()
+    let groups = Arc::new(groups);
+    let keys = groups.clone();
+    let k = k.clone();
+
+    col()
+        .key("browse-groups")
         .w_full()
+        .h_full()
+        .min_h(0.0)
         .px(pad)
-        .pt(12.0)
-        .pb(bottom_pad)
-        .gap(10.0)
-        .children(
-            groups
-                .into_iter()
-                .enumerate()
-                .map(|(i, (name, book_idxs))| {
-                    let count = book_idxs.len();
-                    let first = &s.books[book_idxs[0]];
-                    let nav_name = name.clone();
-                    let subtitle = crate::tp!("count.titles", count);
-                    k.focus_ring(
-                        k.interactive(
-                            row()
-                                .key(format!("group-{i}"))
-                                .w_full()
-                                .min_h(74.0)
-                                .padding(12.0)
-                                .gap(14.0)
-                                .center_y()
-                                .radius(14.0)
-                                .continuous_corners()
-                                .fill(k.c.layer_01)
-                                .role("button")
-                                .label(crate::tf!("book.open", "title" => name))
-                                .cursor(Cursor::Pointer)
-                                .child(cover_art(first, s.cover(&first.id), 52.0, k))
-                                .child(
-                                    col()
-                                        .grow(1.0)
-                                        .min_w(0.0)
-                                        .gap(3.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .key("browse-group-rows")
+                .w_full()
+                .pt(12.0)
+                .pb(bottom_pad)
+                .gap(10.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    groups.len(),
+                    84.0,
+                    move |_s: &State, i| format!("group-row-{}", keys[i].0).into(),
+                    move |s: &State, i| {
+                        let (name, book_idxs) = &groups[i];
+                        let count = book_idxs.len();
+                        let first = &s.books[book_idxs[0]];
+                        let nav_name = name.clone();
+                        let subtitle = crate::tp!("count.titles", count);
+                        col().w_full().child(
+                            k.focus_ring(
+                                k.interactive(
+                                    row()
+                                        .key(format!("group-{i}"))
+                                        .w_full()
+                                        .min_h(74.0)
+                                        .padding(12.0)
+                                        .gap(14.0)
+                                        .center_y()
+                                        .radius(14.0)
+                                        .continuous_corners()
+                                        .fill(k.c.layer_01)
+                                        .role("button")
+                                        .label(crate::tf!("book.open", "title" => name))
+                                        .cursor(Cursor::Pointer)
+                                        .child(cover_art(first, s.cover(&first.id), 52.0, &k))
                                         .child(
-                                            text(name)
-                                                .font(TextStyle::new(15.5, 650.0).lh(20.0))
-                                                .color(k.c.text_base)
-                                                .truncate()
-                                                .a11y_hidden(),
+                                            col()
+                                                .grow(1.0)
+                                                .min_w(0.0)
+                                                .gap(3.0)
+                                                .child(
+                                                    text(name.clone())
+                                                        .font(TextStyle::new(15.5, 650.0).lh(20.0))
+                                                        .color(k.c.text_base)
+                                                        .truncate()
+                                                        .a11y_hidden(),
+                                                )
+                                                .child(
+                                                    text(subtitle)
+                                                        .font(TextStyle::new(13.0, 450.0).lh(17.0))
+                                                        .color(k.c.text_muted)
+                                                        .a11y_hidden(),
+                                                ),
                                         )
                                         .child(
-                                            text(subtitle)
-                                                .font(TextStyle::new(13.0, 450.0).lh(17.0))
-                                                .color(k.c.text_muted)
+                                            icon(&rune_icons::CHEVRON_RIGHT, 18.0)
+                                                .color(k.c.icon_muted)
                                                 .a11y_hidden(),
-                                        ),
-                                )
-                                .child(
-                                    icon(&rune_icons::CHEVRON_RIGHT, 18.0)
-                                        .color(k.c.icon_muted)
-                                        .a11y_hidden(),
-                                )
-                                .on_press(move |s: &mut State| {
-                                    s.open_route(Route::Collection(kind_fn(nav_name.clone())));
-                                }),
-                        ),
-                        2.0,
-                        -2.0,
-                    )
-                }),
-        );
-
-    viewport("browse-groups", list)
+                                        )
+                                        .on_press(move |s: &mut State| {
+                                            s.open_route(Route::Collection(kind_fn(
+                                                nav_name.clone(),
+                                            )));
+                                        }),
+                                ),
+                                2.0,
+                                -2.0,
+                            ),
+                        )
+                    },
+                ),
+        )
 }
 
 pub fn render_collection(
@@ -179,22 +198,43 @@ pub fn render_collection(
     }
 
     let count_label = crate::tp!("count.titles_cap", indices.len());
-
-    let mut list = col()
-        .w_full()
-        .px(pad)
-        .pt(12.0)
-        .pb(bottom_pad)
-        .gap(4.0)
-        .child(heading(count_label, 16.0, k).pb(6.0));
-
     let total = indices.len();
-    for (pos, idx) in indices.into_iter().enumerate() {
-        list = list.child(audible_book_row(s, &s.books[idx], k, false, false));
-        if pos + 1 < total {
-            list = list.child(hairline(k));
-        }
-    }
+    let indexes = Arc::new(indices);
+    let keys = indexes.clone();
+    let k_row = k.clone();
 
-    viewport("collection-view", list)
+    col()
+        .key("collection-view")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .px(pad)
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .w_full()
+                .pt(12.0)
+                .pb(6.0)
+                .child(heading(count_label, 16.0, k)),
+        )
+        .child(
+            col()
+                .key("collection-book-rows")
+                .w_full()
+                .pb(bottom_pad)
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    total,
+                    86.0,
+                    move |s: &State, i| s.books[keys[i]].id.as_str().into(),
+                    move |s: &State, i| {
+                        let row = audible_book_row(s, &s.books[indexes[i]], &k_row, false, false);
+                        if i + 1 < total {
+                            col().w_full().child(row).child(hairline(&k_row))
+                        } else {
+                            row
+                        }
+                    },
+                ),
+        )
 }

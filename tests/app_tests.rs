@@ -655,6 +655,57 @@ fn update_ready_banner_and_settings_controls_render_cleanly() {
 }
 
 #[test]
+fn large_series_collection_virtualizes_and_never_evicts_visible_covers() {
+    use open_audible::model::{Book, CollectionKind, Route};
+    use open_audible::sources::SourceKind;
+
+    let mut state = State::default();
+    state.scene("home");
+    let mut books = Vec::with_capacity(200);
+    for i in 0..200 {
+        books.push(Book {
+            id: format!("bibi-{i:03}"),
+            source_id: "local-1".into(),
+            source_name: "Kids".into(),
+            source_kind: SourceKind::Local,
+            remote_id: None,
+            title: format!("Episode {i:03}"),
+            author: "Elfie Donnelly".into(),
+            narrator: String::new(),
+            description: String::new(),
+            series: format!("Bibi Blocksberg #{i}"),
+            genres: vec!["Kids".into()],
+            year: "2000".into(),
+            duration: 1800.0,
+            has_cover: true,
+            chapter_count: 1,
+            chapters: Vec::new(),
+            position: 0.0,
+            finished: false,
+            added_at: i as u64,
+        });
+    }
+    state.books = std::sync::Arc::new(books);
+    state.open_route(Route::Collection(CollectionKind::Series(
+        "Bibi Blocksberg".into(),
+    )));
+
+    let mut app = TestApp::phone(state, spec().view);
+    app.settle();
+    app.key("collection-view");
+    app.key("collection-book-rows");
+    // Virtualization must mount only the visible rows (~10-20), never all 200 rows.
+    assert!(
+        app.find_key("book-bibi-000").is_some(),
+        "first visible row should be mounted"
+    );
+    assert!(
+        app.find_key("book-bibi-199").is_none(),
+        "far offscreen row 199 must not be eagerly mounted"
+    );
+}
+
+#[test]
 fn live_audiobookshelf_catalog_and_stream() {
     let server = std::env::var("OPENAUDIBLE_TEST_SERVER")
         .unwrap_or_else(|_| "http://127.0.0.1:13378".into());

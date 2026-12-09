@@ -29,6 +29,7 @@ use crate::theme;
 use crate::State;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.begin_cover_frame();
     crate::i18n::sync_locale(s.language_mode, cx.system_languages());
     let k = theme::kit(s, cx);
     let width = cx.window_size().0;

@@ -147,6 +147,8 @@ pub struct State {
     covers_inflight: HashSet<String>,
     covers_missing: HashSet<String>,
     cover_demand: std::cell::RefCell<Vec<String>>,
+    cover_seen: std::cell::RefCell<HashSet<String>>,
+    cover_wake: Option<Waker>,
     detail_cache: HashMap<String, Book>,
     detail_order: VecDeque<String>,
     connection_seq: u64,
@@ -232,6 +234,8 @@ impl Default for State {
             covers_inflight: HashSet::new(),
             covers_missing: HashSet::new(),
             cover_demand: std::cell::RefCell::new(Vec::new()),
+            cover_seen: std::cell::RefCell::new(HashSet::new()),
+            cover_wake: None,
             detail_cache: HashMap::new(),
             detail_order: VecDeque::new(),
             connection_seq: 0,
@@ -257,6 +261,7 @@ fn initial_nav() -> TabNav<AppTab, Route> {
 impl State {
     pub fn setup(&mut self, wake: Waker) {
         self.images = ImageCache::new(wake.clone());
+        self.cover_wake = Some(wake.clone());
         self.player.setup(wake);
     }
 
@@ -436,7 +441,17 @@ impl State {
         })
     }
 
+    pub fn begin_cover_frame(&self) {
+        self.cover_seen.borrow_mut().clear();
+    }
+
     pub fn cover(&self, id: &str) -> Option<&Pixels> {
+        {
+            let mut seen = self.cover_seen.borrow_mut();
+            if seen.len() < 128 {
+                seen.insert(id.to_owned());
+            }
+        }
         if let Some(&idx) = self.cover_index.get(id)
             && let Some((_, image, _)) = self.covers.get(idx)
         {
@@ -449,8 +464,14 @@ impl State {
             && self.book(id).is_some_and(|b| b.has_cover)
         {
             let mut demand = self.cover_demand.borrow_mut();
-            if demand.len() < 48 && !demand.iter().any(|existing| existing == id) {
+            let was_empty = demand.is_empty();
+            if demand.len() < 32 && !demand.iter().any(|existing| existing == id) {
                 demand.push(id.to_owned());
+                if was_empty
+                    && let Some(wake) = &self.cover_wake
+                {
+                    wake();
+                }
             }
         }
         None
@@ -685,6 +706,7 @@ impl State {
         self.covers_inflight.clear();
         self.covers_missing.clear();
         self.cover_demand.borrow_mut().clear();
+        self.cover_seen.borrow_mut().clear();
         self.detail_cache.clear();
         self.detail_order.clear();
         self.swipe_rows.clear();

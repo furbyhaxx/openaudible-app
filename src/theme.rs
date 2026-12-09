@@ -322,7 +322,11 @@ pub fn cover_shadow(size: f32, dark: bool) -> Shadow {
 }
 
 pub fn cover_art(book: &Book, pixels: Option<&Pixels>, size: f32, k: &Kit) -> El {
-    let hue = book_hue(book, pixels);
+    let has_ready_pixels = pixels.is_some_and(|p| {
+        let (w, h) = p.size();
+        w > 0 && h > 0
+    });
+    let hue = deterministic_hue(book);
     let radius = (size * 0.075).clamp(6.0, 18.0);
     let rim = if k.dark {
         Color::WHITE.alpha(0.11)
@@ -344,10 +348,6 @@ pub fn cover_art(book: &Book, pixels: Option<&Pixels>, size: f32, k: &Kit) -> El
         outer
     };
 
-    let has_ready_pixels = pixels.is_some_and(|p| {
-        let (w, h) = p.size();
-        w > 0 && h > 0
-    });
     let inner = if let Some(pixels) = pixels.filter(|_| has_ready_pixels) {
         col()
             .size(size, size)
