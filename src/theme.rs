@@ -331,7 +331,7 @@ pub fn cover_art(book: &Book, pixels: Option<&Pixels>, size: f32, k: &Kit) -> El
     };
     let fill = oklch(0.28, 0.06, hue);
     let outer = col()
-        .key("cover-art")
+        .key(format!("cover-art-{}", book.id))
         .size(size, size)
         .min_w(size)
         .radius(radius)
@@ -344,7 +344,11 @@ pub fn cover_art(book: &Book, pixels: Option<&Pixels>, size: f32, k: &Kit) -> El
         outer
     };
 
-    let inner = if let Some(pixels) = pixels {
+    let has_ready_pixels = pixels.is_some_and(|p| {
+        let (w, h) = p.size();
+        w > 0 && h > 0
+    });
+    let inner = if let Some(pixels) = pixels.filter(|_| has_ready_pixels) {
         col()
             .size(size, size)
             .radius(radius)

@@ -144,6 +144,9 @@ pub struct State {
     images: ImageCache,
     covers: VecDeque<(String, Image, Arc<[u8]>)>,
     cover_index: HashMap<String, usize>,
+    covers_inflight: HashSet<String>,
+    covers_missing: HashSet<String>,
+    cover_demand: std::cell::RefCell<Vec<String>>,
     detail_cache: HashMap<String, Book>,
     detail_order: VecDeque<String>,
     connection_seq: u64,
@@ -226,6 +229,9 @@ impl Default for State {
             images: ImageCache::new(Arc::new(|| {})),
             covers: VecDeque::new(),
             cover_index: HashMap::new(),
+            covers_inflight: HashSet::new(),
+            covers_missing: HashSet::new(),
+            cover_demand: std::cell::RefCell::new(Vec::new()),
             detail_cache: HashMap::new(),
             detail_order: VecDeque::new(),
             connection_seq: 0,
@@ -431,10 +437,23 @@ impl State {
     }
 
     pub fn cover(&self, id: &str) -> Option<&Pixels> {
-        self.cover_index
-            .get(id)
-            .and_then(|&idx| self.covers.get(idx))
-            .map(|(_, image, _)| image.pixels())
+        if let Some(&idx) = self.cover_index.get(id)
+            && let Some((_, image, _)) = self.covers.get(idx)
+        {
+            return Some(image.pixels());
+        }
+        // Record on-demand cover requests for visible books so scrolled rows load their artwork
+        // without eagerly thrashing or evicting currently displayed covers.
+        if !self.covers_inflight.contains(id)
+            && !self.covers_missing.contains(id)
+            && self.book(id).is_some_and(|b| b.has_cover)
+        {
+            let mut demand = self.cover_demand.borrow_mut();
+            if demand.len() < 48 && !demand.iter().any(|existing| existing == id) {
+                demand.push(id.to_owned());
+            }
+        }
+        None
     }
 
     pub fn open_player(&mut self) {
@@ -631,6 +650,7 @@ impl State {
         if self.poll_updater(now, tx) {
             changed = true;
         }
+        self.flush_cover_demand();
         changed || action_changed
     }
 
@@ -662,6 +682,9 @@ impl State {
         self.book_index.clear();
         self.covers.clear();
         self.cover_index.clear();
+        self.covers_inflight.clear();
+        self.covers_missing.clear();
+        self.cover_demand.borrow_mut().clear();
         self.detail_cache.clear();
         self.detail_order.clear();
         self.swipe_rows.clear();

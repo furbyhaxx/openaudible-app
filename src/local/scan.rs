@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::Path;
 use std::time::{Instant, UNIX_EPOCH};
@@ -113,7 +113,7 @@ impl Directory {
     fn sibling_sidecar(&self, file: &FileHandle) -> Option<&Directory> {
         self.children.iter().find(|child| {
             child.name == stem(file)
-                && (child.has_book_sidecar() || sidecar::cover(&[&child.files]).is_some())
+                && (child.has_book_sidecar() || sidecar::cover(&[&child.files], None).is_some())
                 && !child.has_audio
         })
     }
@@ -175,6 +175,7 @@ pub(super) fn folder_progressive(
     source_id: &str,
     folder: &FolderHandle,
     grouping: GroupingMode,
+    existing: &HashMap<String, ScannedBook>,
     on_progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<Vec<ScannedBook>, String> {
     let mut counter = Some(WalkCounter {
@@ -194,32 +195,68 @@ pub(super) fn folder_progressive(
     scanner.visit(&root, &mut Vec::new());
 
     // Pass 1: fast index using directory layout, filenames, and sidecar JSON/NFO without opening
-    // audio files.
-    let quick_books: Vec<ScannedBook> = scanner
-        .entries
-        .iter()
-        .map(|entry| build_book_ref(source_id, entry, false))
-        .collect();
-    let total = quick_books.len();
-    on_progress(ScanProgress::Indexed { books: quick_books });
-
-    if total == 0 {
-        return Ok(Vec::new());
+    // audio files. Reuse persisted books whose track/cover fingerprint has not changed.
+    let total = scanner.entries.len();
+    let mut quick_books = Vec::with_capacity(total);
+    let mut to_enrich: Vec<(usize, BookEntry<'_>)> = Vec::new();
+    for (idx, entry) in scanner.entries.into_iter().enumerate() {
+        let quick = build_book_ref(source_id, &entry, false);
+        if let Some(cached) = existing.get(&quick.id)
+            && cached.metadata_complete
+            && cached.fingerprint != 0
+            && cached.fingerprint == quick.fingerprint
+        {
+            // Keep persisted metadata (title, author, narrator, duration, chapters,
+            // has_embedded_cover) while refreshing live file handles from this directory walk.
+            let mut merged = cached.clone();
+            merged.cover = quick.cover;
+            merged.cover_path = quick.cover_path;
+            merged.cover_uri = quick.cover_uri;
+            if merged.tracks.len() == quick.tracks.len() {
+                let live_by_path: HashMap<&str, &LocalTrack> = quick
+                    .tracks
+                    .iter()
+                    .map(|t| (t.path.as_str(), t))
+                    .collect();
+                for track in &mut merged.tracks {
+                    if let Some(live) = live_by_path.get(track.path.as_str()) {
+                        track.handle = live.handle.clone();
+                        track.uri = live.uri.clone();
+                        track.file_size = live.file_size;
+                        track.modified_ms = live.modified_ms;
+                    }
+                }
+            }
+            quick_books.push(merged);
+        } else {
+            quick_books.push(quick);
+            to_enrich.push((idx, entry));
+        }
     }
 
-    // Pass 2: deep audio probe (tags, duration, chapters, embedded cover) in responsive batches.
-    let mut final_books = Vec::with_capacity(total);
+    let total = quick_books.len();
+    on_progress(ScanProgress::Indexed {
+        books: quick_books.clone(),
+    });
+
+    if to_enrich.is_empty() {
+        return Ok(quick_books);
+    }
+
+    // Pass 2: deep audio probe ONLY for new or changed books, flushed in coarse batches so the
+    // UI thread stays responsive and never thrashes.
+    let mut final_books = quick_books;
+    let already_done = total.saturating_sub(to_enrich.len());
     let mut batch = Vec::new();
     let mut last_flush = Instant::now();
-    for (idx, entry) in scanner.entries.into_iter().enumerate() {
+    for (probed_idx, (slot, entry)) in to_enrich.into_iter().enumerate() {
         let book = build_book(source_id, entry, true);
-        final_books.push(book.clone());
+        final_books[slot] = book.clone();
         batch.push(book);
-        let completed = idx + 1;
+        let completed = already_done + probed_idx + 1;
         let should_flush = completed == total
-            || batch.len() >= 8
-            || (completed <= 4)
-            || last_flush.elapsed().as_millis() >= 180;
+            || batch.len() >= 16
+            || last_flush.elapsed().as_millis() >= 650;
         if should_flush {
             last_flush = Instant::now();
             on_progress(ScanProgress::Enriched {
@@ -490,7 +527,13 @@ fn build_book_ref(source_id: &str, entry: &BookEntry<'_>, probe_audio: bool) -> 
     let sibling_files = book
         .sibling
         .map_or(&[][..], |sibling| sibling.files.as_slice());
-    let cover = sidecar::cover(&[sibling_files, &dir.files]);
+    let stem_hint = if !book.owned && single {
+        Some(stem(first_file))
+    } else {
+        None
+    };
+    let cover = sidecar::cover(&[sibling_files, &dir.files], stem_hint);
+    let cover_uri = cover.and_then(|file| file.uri().map(str::to_owned));
     let cover_path = cover.map(|file| {
         let parent = book
             .sibling
@@ -561,9 +604,12 @@ fn build_book_ref(source_id: &str, entry: &BookEntry<'_>, probe_audio: bool) -> 
         );
         tracks.push(LocalTrack {
             path: path_for(track.file, &parent),
+            uri: track.file.uri().map(str::to_owned),
             title: title.clone(),
             start_offset: offset,
             duration: track_duration,
+            file_size: track.file.size(),
+            modified_ms: track.file.modified_ms(),
             handle: track.file.clone(),
         });
         if single {
@@ -598,6 +644,7 @@ fn build_book_ref(source_id: &str, entry: &BookEntry<'_>, probe_audio: bool) -> 
         };
     }
     let series = meta.series_label();
+    let fingerprint = compute_fingerprint(&tracks, cover_path.as_deref(), cover);
     ScannedBook {
         id: stable_id(source_id, &book_path, book.owned),
         source_id: source_id.into(),
@@ -616,6 +663,8 @@ fn build_book_ref(source_id: &str, entry: &BookEntry<'_>, probe_audio: bool) -> 
         has_embedded_cover,
         added_at,
         metadata_complete: probe_audio,
+        fingerprint,
+        cover_uri,
         cover: cover.cloned(),
     }
 }
@@ -756,6 +805,9 @@ fn stable_id(source: &str, path: &str, owned: bool) -> String {
 }
 
 fn timestamp(file: &FileHandle) -> Option<u64> {
+    if let Some(ms) = file.modified_ms() {
+        return Some(ms);
+    }
     let info = std::fs::metadata(file.path()?).ok()?;
     let time = info
         .created()
@@ -764,6 +816,41 @@ fn timestamp(file: &FileHandle) -> Option<u64> {
         .duration_since(UNIX_EPOCH)
         .ok()?;
     u64::try_from(time.as_millis()).ok()
+}
+
+fn compute_fingerprint(
+    tracks: &[LocalTrack],
+    cover_path: Option<&str>,
+    cover: Option<&FileHandle>,
+) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        }
+    };
+    // Schema bump for stem-matched covers & fingerprint v1.
+    feed(b"fp-v1\0");
+    let mut track_keys: Vec<(&str, Option<u64>, Option<u64>)> = tracks
+        .iter()
+        .map(|t| (t.path.as_str(), t.file_size, t.modified_ms))
+        .collect();
+    track_keys.sort_by(|a, b| a.0.cmp(b.0));
+    for (path, size, mtime) in track_keys {
+        feed(path.as_bytes());
+        feed(&[0]);
+        feed(&size.unwrap_or(0).to_le_bytes());
+        feed(&mtime.unwrap_or(0).to_le_bytes());
+    }
+    if let Some(cp) = cover_path {
+        feed(b"cover:");
+        feed(cp.as_bytes());
+    }
+    if let Some(c) = cover {
+        feed(&c.size().unwrap_or(0).to_le_bytes());
+        feed(&c.modified_ms().unwrap_or(0).to_le_bytes());
+    }
+    if hash == 0 { 1 } else { hash }
 }
 
 pub(super) fn read_limited(file: &FileHandle, limit: usize) -> Option<Vec<u8>> {

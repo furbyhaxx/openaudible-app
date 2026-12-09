@@ -3,6 +3,7 @@
 pub mod api;
 #[macro_use]
 pub mod i18n;
+pub mod library_db;
 pub mod local;
 pub mod model;
 pub mod player;

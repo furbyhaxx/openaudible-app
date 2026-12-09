@@ -92,6 +92,7 @@ pub(super) struct LoadedStorage {
     pub storage: Storage,
     pub settings: Settings,
     pub sessions: HashMap<String, AuthSession>,
+    pub library_db: crate::library_db::LibraryDb,
 }
 
 pub(super) fn load() -> LoadedStorage {
@@ -102,6 +103,7 @@ pub(super) fn load() -> LoadedStorage {
     let credentials = Credentials::system();
     let mut settings: Settings = prefs.get("settings").unwrap_or_default();
     let mut sessions = HashMap::new();
+    let library_db = crate::library_db::load_db();
 
     for srv in &settings.server_sources {
         let key = srv.credential_key();
@@ -145,6 +147,7 @@ pub(super) fn load() -> LoadedStorage {
         storage,
         settings,
         sessions,
+        library_db,
     }
 }
 
@@ -207,6 +210,47 @@ impl State {
         })));
     }
 
+    pub(super) fn flush_library_db_sync(&self) {
+        if self.demo_scene {
+            return;
+        }
+        let db = self.snapshot_library_db();
+        if let Err(err) = crate::library_db::save_db(&db) {
+            eprintln!("open-audible: failed flushing library db: {err}");
+        }
+    }
+
+    pub(crate) fn save_library_db(&self) {
+        if self.demo_scene {
+            return;
+        }
+        let db = self.snapshot_library_db();
+        background("save-library-db", async move {
+            if let Err(err) = crate::library_db::save_db(&db) {
+                eprintln!("open-audible: failed saving library db: {err}");
+            }
+        });
+    }
+
+    fn snapshot_library_db(&self) -> crate::library_db::LibraryDb {
+        let mut sources: HashMap<String, Vec<crate::library_db::PersistedBook>> = HashMap::new();
+        for local in &self.local_sources {
+            let entries: Vec<crate::library_db::PersistedBook> = self
+                .scanned_books
+                .values()
+                .filter(|b| b.source_id == local.id)
+                .map(crate::library_db::PersistedBook::from_scanned)
+                .collect();
+            if !entries.is_empty() {
+                sources.insert(local.id.clone(), entries);
+            }
+        }
+        crate::library_db::LibraryDb {
+            version: 1,
+            sources,
+        }
+    }
+
     pub(super) fn flush_storage(&mut self) {
         self.update_book_position();
         if let Some(book) = self.player.book().cloned()
@@ -246,6 +290,8 @@ impl State {
                 eprintln!("open-audible: failed flushing preferences: {err}");
             }
         }
+        drop(backend);
+        self.flush_library_db_sync();
     }
 
     fn snapshot_settings(&self) -> Settings {

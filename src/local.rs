@@ -52,21 +52,67 @@ pub struct LocalSourceConfig {
 pub struct LocalTrack {
     /// Native file path, or library-relative display path for a document provider.
     pub path: String,
+    /// Persistent Android SAF `content://` URI, if opened from a document provider.
+    pub uri: Option<String>,
     /// Tagged track title or cleaned filename.
     pub title: String,
     /// Start time within the book, in seconds.
     pub start_offset: f64,
     /// Track length in seconds, or zero if unknown.
     pub duration: f64,
+    /// File byte size at scan time (for incremental change detection).
+    pub file_size: Option<u64>,
+    /// File modification timestamp in Unix milliseconds at scan time.
+    pub modified_ms: Option<u64>,
     #[cfg(not(target_arch = "wasm32"))]
     handle: FileHandle,
 }
 
 impl LocalTrack {
+    /// Reconstructs a `LocalTrack` from the persisted library database.
+    pub fn from_persisted(
+        path: String,
+        uri: Option<String>,
+        title: String,
+        start_offset: f64,
+        duration: f64,
+        file_size: Option<u64>,
+        modified_ms: Option<u64>,
+    ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let handle = uri
+            .as_deref()
+            .and_then(|u| {
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&path);
+                FileHandle::from_uri(name, u)
+            })
+            .unwrap_or_else(|| FileHandle::from_path(&path));
+        Self {
+            path,
+            uri,
+            title,
+            start_offset,
+            duration,
+            file_size,
+            modified_ms,
+            #[cfg(not(target_arch = "wasm32"))]
+            handle,
+        }
+    }
+
     /// Returns the file to open for playback, including provider-backed files with no OS path.
     pub fn file_handle(&self) -> FileHandle {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if let Some(uri) = &self.uri
+                && self.handle.uri().is_none()
+                && let Some(reopened) = FileHandle::from_uri(self.handle.name(), uri)
+            {
+                return reopened;
+            }
             self.handle.clone()
         }
         #[cfg(target_arch = "wasm32")]
@@ -122,7 +168,11 @@ pub struct ScannedBook {
     pub added_at: u64,
     /// Whether the audio files have already been deeply probed for tags, duration, and chapters.
     pub metadata_complete: bool,
+    /// Fingerprint over track names, sizes, modified timestamps, and cover reference for
+    /// incremental rescan diffing.
+    pub fingerprint: u64,
     subtitle: String,
+    cover_uri: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     cover: Option<FileHandle>,
 }
@@ -139,6 +189,79 @@ impl PartialEq for ScannedBook {
 impl Eq for ScannedBook {}
 
 impl ScannedBook {
+    /// Reconstructs a `ScannedBook` from persisted database rows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_persisted(
+        id: String,
+        source_id: String,
+        title: String,
+        subtitle: String,
+        author: String,
+        narrator: String,
+        description: String,
+        series: String,
+        genres: Vec<String>,
+        year: String,
+        duration: f64,
+        chapters: Vec<LocalChapter>,
+        tracks: Vec<LocalTrack>,
+        cover_path: Option<String>,
+        cover_uri: Option<String>,
+        has_embedded_cover: bool,
+        added_at: u64,
+        metadata_complete: bool,
+        fingerprint: u64,
+    ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let cover = cover_uri
+            .as_deref()
+            .and_then(|u| {
+                let name = cover_path
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).file_name().and_then(|n| n.to_str()))
+                    .unwrap_or("cover.jpg");
+                FileHandle::from_uri(name, u)
+            })
+            .or_else(|| {
+                cover_path
+                    .as_deref()
+                    .filter(|p| std::path::Path::new(p).is_file())
+                    .map(FileHandle::from_path)
+            });
+        Self {
+            id,
+            source_id,
+            title,
+            author,
+            narrator,
+            description,
+            series,
+            genres,
+            year,
+            duration,
+            chapters,
+            tracks,
+            cover_path,
+            has_embedded_cover,
+            added_at,
+            metadata_complete,
+            fingerprint,
+            subtitle,
+            cover_uri,
+            #[cfg(not(target_arch = "wasm32"))]
+            cover,
+        }
+    }
+
+    /// Persistent Android SAF URI for the external cover file, if any.
+    pub fn cover_uri(&self) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(uri) = self.cover.as_ref().and_then(|c| c.uri()) {
+            return Some(uri.to_owned());
+        }
+        self.cover_uri.clone()
+    }
+
     /// An optional subtitle from the book's metadata.
     pub fn subtitle(&self) -> Option<&str> {
         (!self.subtitle.is_empty()).then_some(&self.subtitle)
@@ -197,25 +320,42 @@ pub fn scan_folder_handle(
     }
 }
 
-/// Two-pass progressive scan:
-/// 1. Quick index pass (directory walk + lightweight sidecars + filename/folder layout) -> emits
-///    `ScanProgress::Listing` updates and `ScanProgress::Indexed { books }` so the UI is usable
-///    immediately.
-/// 2. Background detail pass (audio tag/duration/chapter probing) -> emits batched
-///    `ScanProgress::Enriched` updates until complete.
+/// Two-pass incremental progressive scan:
+/// 1. Quick index pass (directory walk + lightweight sidecars + filename/folder layout), reusing
+///    any previously persisted book from `existing` whose file fingerprint is unchanged.
+/// 2. Background detail pass (audio tag/duration/chapter probing) that ONLY probes books that are
+///    new, changed, or not yet `metadata_complete`, emitting batched `ScanProgress::Enriched`
+///    updates until complete.
 pub fn scan_folder_progressive(
     source_id: &str,
     folder: &FolderHandle,
     grouping: GroupingMode,
     mut on_progress: impl FnMut(ScanProgress),
 ) -> Result<Vec<ScannedBook>, String> {
+    scan_folder_incremental(
+        source_id,
+        folder,
+        grouping,
+        &std::collections::HashMap::new(),
+        &mut on_progress,
+    )
+}
+
+/// Incremental two-pass progressive scan reusing unchanged books from `existing`.
+pub fn scan_folder_incremental(
+    source_id: &str,
+    folder: &FolderHandle,
+    grouping: GroupingMode,
+    existing: &std::collections::HashMap<String, ScannedBook>,
+    mut on_progress: impl FnMut(ScanProgress),
+) -> Result<Vec<ScannedBook>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        scan::folder_progressive(source_id, folder, grouping, &mut on_progress)
+        scan::folder_progressive(source_id, folder, grouping, existing, &mut on_progress)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (source_id, folder, grouping, &mut on_progress);
+        let _ = (source_id, folder, grouping, existing, &mut on_progress);
         Err(UNSUPPORTED.into())
     }
 }
@@ -223,6 +363,15 @@ pub fn scan_folder_progressive(
 /// Progressive scan of an enabled native directory path.
 pub fn scan_directory_progressive(
     source: &LocalSourceConfig,
+    mut on_progress: impl FnMut(ScanProgress),
+) -> Result<Vec<ScannedBook>, String> {
+    scan_directory_incremental(source, &std::collections::HashMap::new(), &mut on_progress)
+}
+
+/// Incremental progressive scan of an enabled native directory path reusing `existing` entries.
+pub fn scan_directory_incremental(
+    source: &LocalSourceConfig,
+    existing: &std::collections::HashMap<String, ScannedBook>,
     mut on_progress: impl FnMut(ScanProgress),
 ) -> Result<Vec<ScannedBook>, String> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -235,12 +384,13 @@ pub fn scan_directory_progressive(
             &source.id,
             &FolderHandle::from_path(&source.path),
             source.grouping,
+            existing,
             &mut on_progress,
         )
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (source, &mut on_progress);
+        let _ = (source, existing, &mut on_progress);
         Err(UNSUPPORTED.into())
     }
 }
@@ -262,14 +412,20 @@ pub fn probe_book_on_demand(book: &ScannedBook) -> ScannedBook {
 pub fn read_cover_bytes(book: &ScannedBook) -> Option<Vec<u8>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        book.cover
+        let cover_handle = book.cover.clone().or_else(|| {
+            book.cover_uri
+                .as_deref()
+                .and_then(|u| FileHandle::from_uri("cover.jpg", u))
+        });
+        cover_handle
             .as_ref()
             .and_then(|file| scan::read_limited(file, probe::COVER_LIMIT))
             .or_else(|| {
                 if book.has_embedded_cover {
-                    book.tracks
-                        .iter()
-                        .find_map(|track| probe::embedded_cover(&track.handle))
+                    book.tracks.iter().find_map(|track| {
+                        let handle = track.file_handle();
+                        probe::embedded_cover(&handle)
+                    })
                 } else {
                     None
                 }

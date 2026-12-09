@@ -385,6 +385,7 @@ impl State {
                     state
                         .source_statuses
                         .insert(source_id.clone(), SourceStatus::Ready { count: books.len() });
+                    state.save_library_db();
                     return true;
                 }
                 false

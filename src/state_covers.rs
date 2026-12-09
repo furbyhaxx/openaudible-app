@@ -2,28 +2,50 @@ use std::sync::Arc;
 
 use rune::ImageLimits;
 
-use super::storage::background;
 use super::State;
+use super::storage::background;
 use crate::api::Client;
+use crate::library_db::{read_cached_cover, write_cached_cover};
 use crate::local::ScannedBook;
 use crate::sources::SourceKind;
 
-pub(super) const MAX_COVERS: usize = 24;
-pub(super) const COVER_SIDE: u32 = 400;
+/// In-memory cover cache capacity (256x256 scaled thumbnails = ~340 KiB decoded each, so 96
+/// entries stay comfortably under ~32 MiB while covering Home, Series, and several screens of
+/// scrolled Library without evicting visible covers).
+pub(super) const MAX_COVERS: usize = 96;
+/// Preload window queued proactively on catalog load; additional covers load on demand as rows
+/// become visible in the viewport.
+const INITIAL_PRELOAD_COVERS: usize = 36;
+pub(super) const COVER_SIDE: u32 = 256;
 
 impl State {
+    pub(crate) fn has_loaded_cover(&self, id: &str) -> bool {
+        self.cover_index.contains_key(id)
+    }
+
     pub(crate) fn queue_cover_loads(&mut self) {
         let mut local_ids = Vec::new();
         let mut server_jobs: Vec<(String, String, String)> = Vec::new();
+        let mut queued = self.covers.len() + self.covers_inflight.len();
+        if queued >= INITIAL_PRELOAD_COVERS {
+            return;
+        }
         for book in self.books.iter() {
-            if !book.has_cover || self.cover(&book.id).is_some() {
+            if !book.has_cover
+                || self.cover_index.contains_key(&book.id)
+                || self.covers_inflight.contains(&book.id)
+                || self.covers_missing.contains(&book.id)
+            {
                 continue;
             }
-            if local_ids.len() + server_jobs.len() >= MAX_COVERS {
+            if queued >= INITIAL_PRELOAD_COVERS {
                 break;
             }
             match book.source_kind {
-                SourceKind::Local => local_ids.push(book.id.clone()),
+                SourceKind::Local => {
+                    local_ids.push(book.id.clone());
+                    queued += 1;
+                }
                 SourceKind::Server => {
                     if let Some(remote_id) = &book.remote_id {
                         server_jobs.push((
@@ -31,6 +53,45 @@ impl State {
                             book.source_id.clone(),
                             remote_id.clone(),
                         ));
+                        queued += 1;
+                    }
+                }
+                SourceKind::Demo => {}
+            }
+        }
+        self.fetch_local_covers(local_ids);
+        self.fetch_server_covers(server_jobs);
+    }
+
+    /// Dispatches any visible book covers requested during the last `view()` pass.
+    pub(crate) fn flush_cover_demand(&mut self) {
+        let demanded: Vec<String> = {
+            let mut demand = self.cover_demand.borrow_mut();
+            if demand.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *demand)
+        };
+        let mut local_ids = Vec::new();
+        let mut server_jobs = Vec::new();
+        for id in demanded {
+            if self.cover_index.contains_key(&id)
+                || self.covers_inflight.contains(&id)
+                || self.covers_missing.contains(&id)
+            {
+                continue;
+            }
+            let Some(book) = self.book(&id) else {
+                continue;
+            };
+            if !book.has_cover {
+                continue;
+            }
+            match book.source_kind {
+                SourceKind::Local => local_ids.push(id),
+                SourceKind::Server => {
+                    if let Some(remote_id) = &book.remote_id {
+                        server_jobs.push((id, book.source_id.clone(), remote_id.clone()));
                     }
                 }
                 SourceKind::Demo => {}
@@ -47,23 +108,57 @@ impl State {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        let items: Vec<(String, ScannedBook)> = ids
-            .into_iter()
-            .filter_map(|id| self.scanned_books.get(&id).cloned().map(|b| (id, b)))
-            .collect();
+        let mut items: Vec<(String, ScannedBook)> = Vec::new();
+        for id in ids {
+            if self.cover_index.contains_key(&id)
+                || self.covers_inflight.contains(&id)
+                || self.covers_missing.contains(&id)
+            {
+                continue;
+            }
+            if let Some(scanned) = self.scanned_books.get(&id).cloned() {
+                self.covers_inflight.insert(id.clone());
+                items.push((id, scanned));
+            }
+        }
         if items.is_empty() {
             return;
         }
         let attempt = self.connection_seq;
         background("local-covers", async move {
-            for (id, scanned) in items {
-                if let Some(bytes) = crate::local::read_cover_bytes(&scanned) {
+            let mut batch: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+            let mut last_flush = std::time::Instant::now();
+            let total = items.len();
+            for (idx, (id, scanned)) in items.into_iter().enumerate() {
+                let bytes = read_cached_cover(&id).or_else(|| {
+                    let loaded = crate::local::read_cover_bytes(&scanned)?;
+                    write_cached_cover(&id, &loaded);
+                    Some(loaded)
+                });
+                batch.push((id, bytes));
+                let flush =
+                    idx + 1 == total || batch.len() >= 6 || last_flush.elapsed().as_millis() >= 120;
+                if flush {
+                    last_flush = std::time::Instant::now();
+                    let ready = std::mem::take(&mut batch);
                     handle.update_if(move |state, _| {
-                        if state.connection_seq != attempt || state.cover(&id).is_some() {
+                        if state.connection_seq != attempt {
                             return false;
                         }
-                        state.store_cover(id, bytes);
-                        true
+                        let mut changed = false;
+                        for (book_id, maybe_bytes) in ready {
+                            state.covers_inflight.remove(&book_id);
+                            if state.cover_index.contains_key(&book_id) {
+                                continue;
+                            }
+                            if let Some(bytes) = maybe_bytes {
+                                state.store_cover(book_id, bytes);
+                                changed = true;
+                            } else {
+                                state.covers_missing.insert(book_id);
+                            }
+                        }
+                        changed
                     });
                 }
             }
@@ -77,33 +172,64 @@ impl State {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        let resolved: Vec<(String, Client, String)> = jobs
-            .into_iter()
-            .filter_map(|(book_id, source_id, remote_id)| {
-                self.client_for(&source_id)
-                    .map(|client| (book_id, client, remote_id))
-            })
-            .collect();
+        let mut resolved: Vec<(String, Client, String)> = Vec::new();
+        for (book_id, source_id, remote_id) in jobs {
+            if self.cover_index.contains_key(&book_id)
+                || self.covers_inflight.contains(&book_id)
+                || self.covers_missing.contains(&book_id)
+            {
+                continue;
+            }
+            if let Some(client) = self.client_for(&source_id) {
+                self.covers_inflight.insert(book_id.clone());
+                resolved.push((book_id, client, remote_id));
+            }
+        }
         if resolved.is_empty() {
             return;
         }
         let attempt = self.connection_seq;
         background("server-covers", async move {
             for (book_id, client, remote_id) in resolved {
-                if let Ok(bytes) = client.fetch_cover_bytes(&remote_id).await {
-                    handle.update_if(move |state, _| {
-                        if state.connection_seq != attempt || state.cover(&book_id).is_some() {
-                            return false;
+                let bytes = read_cached_cover(&book_id).or_else(|| None);
+                let bytes = match bytes {
+                    Some(b) => Some(b),
+                    None => match client.fetch_cover_bytes(&remote_id).await {
+                        Ok(b) => {
+                            write_cached_cover(&book_id, &b);
+                            Some(b)
                         }
+                        Err(_) => None,
+                    },
+                };
+                handle.update_if(move |state, _| {
+                    if state.connection_seq != attempt {
+                        return false;
+                    }
+                    state.covers_inflight.remove(&book_id);
+                    if state.cover_index.contains_key(&book_id) {
+                        return false;
+                    }
+                    if let Some(bytes) = bytes {
                         state.store_cover(book_id, bytes);
                         true
-                    });
-                }
+                    } else {
+                        state.covers_missing.insert(book_id);
+                        false
+                    }
+                });
             }
         });
     }
 
     pub(crate) fn store_cover(&mut self, id: String, bytes: Vec<u8>) {
+        if let Some(&idx) = self.cover_index.get(&id) {
+            if let Some(entry) = self.covers.remove(idx) {
+                self.covers.push_back(entry);
+                self.rebuild_cover_index();
+            }
+            return;
+        }
         let limits = ImageLimits::new()
             .with_max_side(1024)
             .with_max_pixels(1024 * 1024)
@@ -114,7 +240,18 @@ impl State {
             .images
             .load_scaled_with_limits(bytes.clone(), COVER_SIDE as f32, 1.0, limits);
         while self.covers.len() >= MAX_COVERS {
-            self.covers.pop_front();
+            // Never evict the currently playing book's cover.
+            let active_id = self.player.book().map(|b| b.id.as_str());
+            if let Some(front) = self.covers.front()
+                && active_id == Some(front.0.as_str())
+                && self.covers.len() > 1
+            {
+                let pinned = self.covers.pop_front().unwrap();
+                self.covers.pop_front();
+                self.covers.push_back(pinned);
+            } else {
+                self.covers.pop_front();
+            }
         }
         self.covers.push_back((id, image, bytes));
         self.rebuild_cover_index();

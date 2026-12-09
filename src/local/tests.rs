@@ -656,6 +656,65 @@ fn progressive_scan_indexes_fast_then_enriches_with_progress() {
 }
 
 #[test]
+fn incremental_scan_skips_unchanged_books_and_matches_stem_covers() {
+    let dir = Fixture::new();
+    dir.put("Bibi/001-Hexen.wav", wav_pcm(3.0, 8_000));
+    dir.put("Bibi/001-Hexen.jpg", b"jpeg-one");
+    dir.put("Bibi/002-Schule.wav", wav_pcm(4.0, 8_000));
+    dir.put("Bibi/002-Schule.jpg", b"jpeg-two");
+
+    let cfg = LocalSourceConfig {
+        id: "local-inc".into(),
+        name: "Kids".into(),
+        path: dir.0.to_string_lossy().into_owned(),
+        grouping: GroupingMode::Auto,
+        enabled: true,
+    };
+
+    let first = scan_directory_progressive(&cfg, |_| {}).unwrap();
+    assert_eq!(first.len(), 2);
+    let b1 = first.iter().find(|b| b.title == "Hexen").unwrap();
+    let b2 = first.iter().find(|b| b.title == "Schule").unwrap();
+    assert_eq!(
+        read_cover_bytes(b1).as_deref(),
+        Some(b"jpeg-one".as_slice())
+    );
+    assert_eq!(
+        read_cover_bytes(b2).as_deref(),
+        Some(b"jpeg-two".as_slice())
+    );
+    assert_ne!(b1.fingerprint, 0);
+
+    // Second scan with the persisted map must emit zero Enrichment batches because nothing changed.
+    let existing: std::collections::HashMap<String, _> =
+        first.into_iter().map(|b| (b.id.clone(), b)).collect();
+    let mut enriched_batches = 0usize;
+    let second = crate::local::scan_directory_incremental(&cfg, &existing, |ev| {
+        if let ScanProgress::Enriched { .. } = ev {
+            enriched_batches += 1;
+        }
+    })
+    .unwrap();
+    assert_eq!(second.len(), 2);
+    assert_eq!(enriched_batches, 0);
+    assert!(second
+        .iter()
+        .all(|b| b.metadata_complete && b.duration > 0.0));
+
+    // Adding a third book only probes the 1 new book.
+    dir.put("Bibi/003-Limonade.wav", wav_pcm(2.0, 8_000));
+    let mut newly_probed = 0usize;
+    let third = crate::local::scan_directory_incremental(&cfg, &existing, |ev| {
+        if let ScanProgress::Enriched { batch, .. } = ev {
+            newly_probed += batch.len();
+        }
+    })
+    .unwrap();
+    assert_eq!(third.len(), 3);
+    assert_eq!(newly_probed, 1);
+}
+
+#[test]
 fn mounted_library_smoke() {
     let Ok(root) = std::env::var("OPENAUDIBLE_TEST_LIBRARY") else {
         return;

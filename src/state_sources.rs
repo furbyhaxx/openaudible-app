@@ -119,11 +119,13 @@ impl State {
             let id = item.id.clone();
             let progress = self.local_progress.get(&id);
             let updated = book_from_scanned(&item, &source_name, progress);
-            if updated.has_cover && self.cover(&id).is_none() {
+            if updated.has_cover && !self.has_loaded_cover(&id) {
+                self.covers_missing.remove(&id);
                 newly_covered.push(id.clone());
             }
             updates.push((id, item, updated));
         }
+        let mut updated_ids: Vec<(String, Book)> = Vec::with_capacity(updates.len());
         if let Some(source_books) = self.source_books.get_mut(source_id) {
             for (id, item, updated) in updates {
                 if let Some(slot) = source_books.iter_mut().find(|b| b.id == id) {
@@ -132,8 +134,9 @@ impl State {
                     source_books.push(updated.clone());
                 }
                 if let Some(detail) = self.detail_cache.get_mut(&id) {
-                    *detail = updated;
+                    *detail = updated.clone();
                 }
+                updated_ids.push((id.clone(), updated));
                 self.scanned_books.insert(id, item);
             }
         }
@@ -143,11 +146,42 @@ impl State {
             SourceStatus::Enriching { completed, total }
         };
         self.source_statuses.insert(source_id.to_owned(), status);
-        self.rebuild_merged_catalog();
+
+        if completed >= total {
+            // Final pass: perform one clean sorted catalog rebuild and persist the DB.
+            self.rebuild_merged_catalog_inner(false);
+            self.save_library_db();
+        } else {
+            // Mid-scan: patch existing entries in-place so book positions never jump or flash
+            // covers while the user is browsing during enrichment.
+            let mut need_rebuild = false;
+            {
+                let books = Arc::make_mut(&mut self.books);
+                for (id, updated) in updated_ids {
+                    if let Some(&idx) = self.book_index.get(&id)
+                        && let Some(slot) = books.get_mut(idx)
+                    {
+                        *slot = updated;
+                    } else {
+                        need_rebuild = true;
+                    }
+                }
+            }
+            if need_rebuild {
+                self.rebuild_merged_catalog_inner(false);
+            }
+            if completed.is_multiple_of(32) {
+                self.save_library_db();
+            }
+        }
+
         if !newly_covered.is_empty() && self.covers.len() < super::covers::MAX_COVERS {
-            let room = super::covers::MAX_COVERS.saturating_sub(self.covers.len());
-            newly_covered.truncate(room);
-            self.fetch_local_covers(newly_covered);
+            let room = super::covers::MAX_COVERS
+                .saturating_sub(self.covers.len() + self.covers_inflight.len());
+            if room > 0 {
+                newly_covered.truncate(room.min(8));
+                self.fetch_local_covers(newly_covered);
+            }
         }
     }
 
@@ -220,6 +254,10 @@ impl State {
 
     /// Rebuilds the unified, deduplicated catalog across all enabled local and server sources.
     pub fn rebuild_merged_catalog(&mut self) {
+        self.rebuild_merged_catalog_inner(true);
+    }
+
+    fn rebuild_merged_catalog_inner(&mut self, queue_covers: bool) {
         let mut merged = Vec::new();
         let mut seen = std::collections::HashSet::new();
 
@@ -299,10 +337,22 @@ impl State {
             }
         }
 
-        self.queue_cover_loads();
+        if queue_covers {
+            self.queue_cover_loads();
+        }
     }
 
     pub fn scan_local_source(&mut self, source_id: &str, tx: &mut Tx) {
+        self.scan_local_source_mode(source_id, false, tx);
+    }
+
+    /// Runs an incremental background scan that keeps the hydrated DB visible without showing a
+    /// noisy "Scanning..." banner unless new or modified books actually need probing.
+    pub fn scan_local_source_quiet(&mut self, source_id: &str, tx: &mut Tx) {
+        self.scan_local_source_mode(source_id, true, tx);
+    }
+
+    fn scan_local_source_mode(&mut self, source_id: &str, quiet: bool, tx: &mut Tx) {
         let Some(config) = self
             .local_sources
             .iter()
@@ -318,9 +368,19 @@ impl State {
             self.rebuild_merged_catalog();
             return;
         }
+        let existing_for_source: std::collections::HashMap<String, ScannedBook> = self
+            .scanned_books
+            .iter()
+            .filter(|(_, b)| b.source_id == source_id)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let has_hydrated = !existing_for_source.is_empty();
         let Some(handle) = self.handle.clone() else {
             match crate::local::scan_directory(&config) {
-                Ok(scanned) => self.apply_local_scan(source_id, scanned),
+                Ok(scanned) => {
+                    self.apply_local_scan(source_id, scanned);
+                    self.save_library_db();
+                }
                 Err(err) => {
                     self.source_statuses
                         .insert(source_id.to_owned(), SourceStatus::Error(err));
@@ -340,13 +400,15 @@ impl State {
         });
         let sid = source_id.to_owned();
         let attempt = self.connection_seq;
-        self.source_statuses.insert(
-            sid.clone(),
-            SourceStatus::Listing {
-                folders: 0,
-                files: 0,
-            },
-        );
+        if !(quiet && has_hydrated) {
+            self.source_statuses.insert(
+                sid.clone(),
+                SourceStatus::Listing {
+                    folders: 0,
+                    files: 0,
+                },
+            );
+        }
         if !background("scan-local", async move {
             let sid_cb = sid.clone();
             let handle_cb = handle.clone();
@@ -360,21 +422,48 @@ impl State {
                     }
                     match progress {
                         ScanProgress::Listing { folders, files } => {
+                            if quiet && has_hydrated {
+                                return false;
+                            }
                             state
                                 .source_statuses
                                 .insert(sid_inner, SourceStatus::Listing { folders, files });
                         }
                         ScanProgress::Indexed { books } => {
                             let total = books.len();
-                            let status = if total == 0 {
-                                SourceStatus::Ready { count: 0 }
+                            let completed = books.iter().filter(|b| b.metadata_complete).count();
+                            let status = if completed >= total {
+                                SourceStatus::Ready { count: total }
                             } else {
-                                SourceStatus::Enriching {
-                                    completed: 0,
-                                    total,
-                                }
+                                SourceStatus::Enriching { completed, total }
                             };
+                            // Check if anything actually changed vs. hydrated DB before rebuilding.
+                            let unchanged = has_hydrated
+                                && state
+                                    .source_books
+                                    .get(&sid_inner)
+                                    .is_some_and(|cur| cur.len() == books.len())
+                                && books.iter().all(|b| {
+                                    b.metadata_complete
+                                        && state.scanned_books.get(&b.id).is_some_and(|old| {
+                                            old.metadata_complete
+                                                && old.fingerprint == b.fingerprint
+                                                && old.fingerprint != 0
+                                        })
+                                });
+                            if unchanged {
+                                // Still refresh live FileHandles in scanned_books without
+                                // touching UI catalog or covers.
+                                for item in books {
+                                    state.scanned_books.insert(item.id.clone(), item);
+                                }
+                                state.source_statuses.insert(sid_inner, status);
+                                return false;
+                            }
                             state.install_local_index(&sid_inner, books, status);
+                            if completed >= total {
+                                state.save_library_db();
+                            }
                         }
                         ScanProgress::Enriched {
                             completed,
@@ -388,13 +477,18 @@ impl State {
                 });
             };
             let result = match folder_handle {
-                Some(folder) => crate::local::scan_folder_progressive(
+                Some(folder) => crate::local::scan_folder_incremental(
                     &sid,
                     &folder,
                     config.grouping,
+                    &existing_for_source,
                     &mut on_progress,
                 ),
-                None => crate::local::scan_directory_progressive(&config, &mut on_progress),
+                None => crate::local::scan_directory_incremental(
+                    &config,
+                    &existing_for_source,
+                    &mut on_progress,
+                ),
             };
             handle.update_if(move |state, tx| {
                 if state.connection_seq != attempt {
@@ -405,6 +499,7 @@ impl State {
                         state
                             .source_statuses
                             .insert(sid.clone(), SourceStatus::Ready { count: books.len() });
+                        state.save_library_db();
                     }
                     Err(err) => {
                         state
@@ -567,6 +662,7 @@ impl State {
             self.sheet.close();
         }
         self.save_preferences();
+        self.save_library_db();
         self.rebuild_merged_catalog();
         if !self.has_configured_sources() && !self.demo_mode {
             self.open_onboarding_welcome();

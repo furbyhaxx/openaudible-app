@@ -109,7 +109,28 @@ pub(super) fn named_nfo(files: &[FileHandle], name: &str, fields: &[&str]) -> Op
     (!result.is_empty()).then_some(result)
 }
 
-pub(super) fn cover<'a>(directories: &[&'a [FileHandle]]) -> Option<&'a FileHandle> {
+const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
+
+pub(super) fn cover<'a>(
+    directories: &[&'a [FileHandle]],
+    stem_match: Option<&str>,
+) -> Option<&'a FileHandle> {
+    if let Some(stem) = stem_match
+        && !stem.is_empty()
+    {
+        for files in directories {
+            for ext in IMAGE_EXTS {
+                if let Some(file) = files.iter().find(|file| {
+                    let Some((base, suffix)) = file.name().rsplit_once('.') else {
+                        return false;
+                    };
+                    suffix.eq_ignore_ascii_case(ext) && base.eq_ignore_ascii_case(stem)
+                }) {
+                    return Some(file);
+                }
+            }
+        }
+    }
     COVERS.iter().find_map(|name| {
         directories
             .iter()

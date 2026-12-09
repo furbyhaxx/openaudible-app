@@ -68,6 +68,8 @@ impl State {
                 }
                 if state.has_configured_sources() {
                     state.onboarding.open = false;
+                    // Hydrate persisted local library entries immediately so the full library
+                    // appears on frame 1 without waiting for any filesystem/SAF scan.
                     let local_ids: Vec<String> = state
                         .local_sources
                         .iter()
@@ -80,8 +82,28 @@ impl State {
                         .filter(|s| s.enabled)
                         .map(|s| s.id.clone())
                         .collect();
+                    let mut hydrated_any = false;
+                    for id in &local_ids {
+                        if let Some(persisted) = loaded.library_db.sources.get(id)
+                            && !persisted.is_empty()
+                        {
+                            let scanned: Vec<crate::local::ScannedBook> = persisted
+                                .iter()
+                                .cloned()
+                                .map(crate::library_db::PersistedBook::into_scanned)
+                                .collect();
+                            let count = scanned.len();
+                            state.install_local_index(
+                                id,
+                                scanned,
+                                crate::sources::SourceStatus::Ready { count },
+                            );
+                            hydrated_any = true;
+                        }
+                    }
+                    let _ = hydrated_any;
                     for id in local_ids {
-                        state.scan_local_source(&id, tx);
+                        state.scan_local_source_quiet(&id, tx);
                     }
                     for id in server_ids {
                         state.refresh_server_source(&id, tx);
@@ -117,7 +139,8 @@ impl State {
         let Some(book) = self.book(&id).cloned() else {
             return;
         };
-        if book.has_cover && self.cover(&id).is_none() {
+        if book.has_cover && !self.has_loaded_cover(&id) {
+            self.covers_missing.remove(&id);
             match book.source_kind {
                 SourceKind::Local => self.fetch_local_covers(vec![id.clone()]),
                 SourceKind::Server => {
@@ -155,7 +178,8 @@ impl State {
                             &source_name,
                             state.local_progress.get(&enriched.id),
                         );
-                        if updated.has_cover && state.cover(&enriched.id).is_none() {
+                        if updated.has_cover && !state.has_loaded_cover(&enriched.id) {
+                            state.covers_missing.remove(&enriched.id);
                             state.fetch_local_covers(vec![enriched.id.clone()]);
                         }
                         if let Some(list) = state.source_books.get_mut(&source_id)
@@ -166,6 +190,7 @@ impl State {
                         state.scanned_books.insert(enriched.id.clone(), enriched);
                         state.cache_detail(updated);
                         state.rebuild_merged_catalog();
+                        state.save_library_db();
                         true
                     });
                 });
