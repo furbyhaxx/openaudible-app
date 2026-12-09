@@ -29,6 +29,8 @@ mod onboarding;
 mod sources;
 #[path = "state_storage.rs"]
 mod storage;
+#[path = "state_updater.rs"]
+mod updater;
 
 pub use onboarding::{OnboardingState, OnboardingStep};
 
@@ -119,6 +121,7 @@ pub struct State {
     pub audio_routes: Vec<AudioRouteDevice>,
     pub audio_routes_loading: bool,
     pub network_status: NetworkStatus,
+    pub updater: crate::updater::UpdaterState,
     pub theme_mode: ThemeMode,
     pub language_mode: LanguageMode,
     pub default_rate: f32,
@@ -200,6 +203,7 @@ impl Default for State {
             audio_routes: Vec::new(),
             audio_routes_loading: false,
             network_status: NetworkStatus::unknown(),
+            updater: crate::updater::UpdaterState::new(true),
             theme_mode: ThemeMode::System,
             language_mode: LanguageMode::System,
             default_rate: 1.0,
@@ -254,10 +258,12 @@ impl State {
         if !visible {
             self.flush_storage();
         }
+        self.on_updater_visibility(visible);
     }
 
     pub fn on_close(&mut self) {
         self.flush_storage();
+        self.apply_update_on_close();
     }
 
     pub fn is_library_ready(&self) -> bool {
@@ -620,6 +626,9 @@ impl State {
         }
         if self.clip_toast_until > 0.0 && now >= self.clip_toast_until {
             self.clip_toast_until = 0.0;
+            changed = true;
+        }
+        if self.poll_updater(now, tx) {
             changed = true;
         }
         changed || action_changed

@@ -622,6 +622,39 @@ fn multisource_merge_filter_local_multitrack_playback_and_server_merge() {
 }
 
 #[test]
+fn update_ready_banner_and_settings_controls_render_cleanly() {
+    use open_audible::updater::{ReleaseInfo, UpdateStatus};
+
+    let mut state = State::default();
+    state.scene("home");
+    state.updater.status = UpdateStatus::Ready {
+        release: ReleaseInfo {
+            version: "0.9.0".into(),
+            tag: "v0.9.0".into(),
+            notes: "New release".into(),
+            html_url: "https://github.com/furbyhaxx/openaudible-app/releases/tag/v0.9.0".into(),
+            asset_name: "open-audible-arm64-v8a.apk".into(),
+            download_url: "https://example.invalid/open-audible-arm64-v8a.apk".into(),
+            asset_size: 1024,
+            sha256: None,
+        },
+        staged_path: "/tmp/nonexistent-update.apk".into(),
+    };
+    let mut app = TestApp::phone(state, spec().view);
+    app.settle();
+    app.key("update-ready-banner");
+    app.key("home-install-update");
+    app.assert_a11y_guidelines();
+
+    app.tap_key("Profile");
+    app.settle();
+    app.key("settings-auto-update");
+    app.key("settings-install-update");
+    app.key("settings-check-updates");
+    app.assert_a11y_guidelines();
+}
+
+#[test]
 fn live_audiobookshelf_catalog_and_stream() {
     let server = std::env::var("OPENAUDIBLE_TEST_SERVER")
         .unwrap_or_else(|_| "http://127.0.0.1:13378".into());

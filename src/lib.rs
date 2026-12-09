@@ -9,6 +9,7 @@ pub mod player;
 pub mod sources;
 pub mod state;
 mod theme;
+pub mod updater;
 mod views;
 
 use rune::{App, AppSpec};

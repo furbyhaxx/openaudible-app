@@ -30,7 +30,7 @@ dependencies = [
 [[package]]
 name = "accesskit_android"
 version = "0.9.1"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -41,7 +41,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.21.1"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -64,7 +64,7 @@ dependencies = [
 [[package]]
 name = "accesskit_macos"
 version = "0.27.2"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -77,7 +77,7 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.24.1"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -94,7 +94,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.35.2"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -2074,7 +2074,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "naga"
 version = "30.0.1"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -2572,7 +2572,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "open-audible"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.22.1",
  "js-sys",
@@ -2714,7 +2714,7 @@ checksum = "9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3"
 [[package]]
 name = "parley_engine"
 version = "0.12.0"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "fontique",
  "harfrust",
@@ -3195,7 +3195,7 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -3274,7 +3274,7 @@ dependencies = [
 [[package]]
 name = "rune-core"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "js-sys",
  "libc",
@@ -3293,7 +3293,7 @@ dependencies = [
 [[package]]
 name = "rune-edit"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "js-sys",
  "parley",
@@ -3307,7 +3307,7 @@ dependencies = [
 [[package]]
 name = "rune-gpu"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3335,7 +3335,7 @@ dependencies = [
 [[package]]
 name = "rune-highlights"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "unicode-ident",
  "wasmparser",
@@ -3344,7 +3344,7 @@ dependencies = [
 [[package]]
 name = "rune-i18n"
 version = "0.1.2"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "fixed_decimal",
  "icu_decimal",
@@ -3364,7 +3364,7 @@ dependencies = [
 [[package]]
 name = "rune-icons"
 version = "0.1.2"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "rune-text",
 ]
@@ -3372,7 +3372,7 @@ dependencies = [
 [[package]]
 name = "rune-image"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "blake3",
  "image",
@@ -3390,7 +3390,7 @@ dependencies = [
 [[package]]
 name = "rune-kit"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "icu_normalizer",
  "rune",
@@ -3402,7 +3402,7 @@ dependencies = [
 [[package]]
 name = "rune-media"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "ash",
  "async-channel",
@@ -3444,12 +3444,12 @@ dependencies = [
 [[package]]
 name = "rune-motion"
 version = "0.1.2"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 
 [[package]]
 name = "rune-notify"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "async-channel",
  "async-io",
@@ -3470,7 +3470,7 @@ dependencies = [
 [[package]]
 name = "rune-spell"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "js-sys",
  "objc2-app-kit 0.3.2",
@@ -3489,7 +3489,7 @@ dependencies = [
 [[package]]
 name = "rune-staging"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "wgpu",
  "windows",
@@ -3498,7 +3498,7 @@ dependencies = [
 [[package]]
 name = "rune-taffy"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "stacker",
  "taffy",
@@ -3507,7 +3507,7 @@ dependencies = [
 [[package]]
 name = "rune-text"
 version = "0.0.3"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "bytemuck",
  "fontique",
@@ -3536,7 +3536,7 @@ dependencies = [
 [[package]]
 name = "rune-tiny-skia-path"
 version = "0.11.4"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "arrayref",
  "bytemuck",
@@ -3668,7 +3668,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sctk-adwaita"
 version = "0.10.1"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "ab_glyph",
  "log",
@@ -4898,7 +4898,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -5281,7 +5281,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.4#7327fc3e22c33f0b610b3c3135c3ecd282aff81d"
+source = "git+https://github.com/furbyhaxx/rune-framework.git?tag=v0.0.5#ed9bd4a1b3a252a8c4e917d9e801af8ec42105f6"
 dependencies = [
  "ahash",
  "android-activity",

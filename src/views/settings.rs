@@ -75,12 +75,23 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                 }),
             ));
 
-    let about = section(crate::t!("settings.about"), k).child(
-        text(crate::t!("settings.about_body"))
-            .font(TextStyle::new(14.0, 400.0).lh(20.0))
-            .color(k.c.text_muted)
-            .wrap(),
-    );
+    let updates_card = render_updates_section(s, k);
+
+    let about = section(crate::t!("settings.about"), k)
+        .child(
+            text(crate::tf!(
+                "settings.version_line",
+                "version" => crate::updater::CURRENT_VERSION
+            ))
+            .font(TextStyle::new(13.5, 600.0).lh(18.0))
+            .color(k.c.text_base),
+        )
+        .child(
+            text(crate::t!("settings.about_body"))
+                .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                .color(k.c.text_muted)
+                .wrap(),
+        );
 
     let stats = {
         let hours = s.stats.total_minutes / 60;
@@ -105,6 +116,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             .gap(14.0)
             .child(stats)
             .child(sources_card)
+            .child(updates_card)
             .child(language)
             .child(appearance)
             .child(rate)
@@ -122,6 +134,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                     .gap(16.0)
                     .child(stats)
                     .child(sources_card)
+                    .child(updates_card)
                     .child(about),
             )
             .child(
@@ -147,6 +160,101 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             .pb(bottom_pad)
             .child(sections),
     )
+}
+
+fn render_updates_section(s: &State, k: &Kit) -> El {
+    use crate::updater::UpdateStatus;
+
+    let web = cfg!(target_arch = "wasm32");
+    let mode_index = usize::from(s.updater.enabled);
+
+    let status_text = match &s.updater.status {
+        UpdateStatus::Idle => crate::tf!(
+            "updater.status_idle",
+            "version" => crate::updater::CURRENT_VERSION
+        ),
+        UpdateStatus::Checking => crate::t!("updater.status_checking").into(),
+        UpdateStatus::UpToDate => crate::tf!(
+            "updater.status_up_to_date",
+            "version" => crate::updater::CURRENT_VERSION
+        ),
+        UpdateStatus::Downloading { version } => {
+            crate::tf!("updater.status_downloading", "version" => version)
+        }
+        UpdateStatus::Ready { release, .. } => {
+            if cfg!(target_os = "android") {
+                crate::tf!("updater.status_ready_android", "version" => release.version)
+            } else {
+                crate::tf!("updater.status_ready_desktop", "version" => release.version)
+            }
+        }
+        UpdateStatus::PermissionNeeded { release, .. } => {
+            crate::tf!("updater.status_permission", "version" => release.version)
+        }
+        UpdateStatus::Installed { version } => {
+            crate::tf!("updater.status_installed", "version" => version)
+        }
+        UpdateStatus::Error(err) => err.clone(),
+    };
+
+    let status_color = match &s.updater.status {
+        UpdateStatus::Ready { .. }
+        | UpdateStatus::Downloading { .. }
+        | UpdateStatus::Installed { .. } => k.c.text_accent,
+        UpdateStatus::Error(_) | UpdateStatus::PermissionNeeded { .. } => k.c.danger.fg,
+        _ => k.c.text_muted,
+    };
+
+    let mut card = section(crate::t!("updater.title"), k)
+        .child(body(crate::t!("updater.desc"), k))
+        .child(
+            text(status_text)
+                .font(TextStyle::new(13.5, 600.0).lh(18.0))
+                .color(status_color)
+                .wrap(),
+        );
+
+    if !web {
+        card = card.child(
+            SegmentedControl::new(
+                &[
+                    crate::t!("updater.mode_manual"),
+                    crate::t!("updater.mode_auto"),
+                ],
+                Some(mode_index),
+            )
+            .label(crate::t!("updater.mode_label"))
+            .width(None)
+            .on_pick(|s: &mut State, index, tx| s.set_auto_update_enabled(index == 1, tx))
+            .build(k)
+            .key("settings-auto-update"),
+        );
+
+        let mut actions = row().pt(4.0).gap(8.0).flex_wrap();
+        if let Some((release, _)) = s.updater.ready_release() {
+            actions = actions.child(action(
+                "settings-install-update",
+                &crate::tf!("updater.install_version", "version" => release.version),
+                Some(&rune_icons::DOWNLOAD),
+                true,
+                k,
+                |s, tx| s.install_staged_update(tx),
+            ));
+        }
+        if !s.updater.is_busy() {
+            actions = actions.child(action(
+                "settings-check-updates",
+                crate::t!("updater.check_now"),
+                Some(&rune_icons::REFRESH_CW),
+                false,
+                k,
+                |s, tx| s.check_for_updates(true, tx),
+            ));
+        }
+        card = card.child(actions);
+    }
+
+    card
 }
 
 fn render_sources_section(s: &State, k: &Kit) -> El {

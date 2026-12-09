@@ -16,6 +16,10 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         content = content.child(super::scan_progress_banner(&name, &status, k));
     }
 
+    if let Some((release, _)) = s.updater.ready_release() {
+        content = content.child(update_ready_banner(&release.version, k));
+    }
+
     if let Some(first) = in_progress.first() {
         let mut section = col()
             .w_full()
@@ -487,4 +491,59 @@ fn compact_continue_card(s: &State, book: &Book, k: &Kit) -> El {
         2.0,
         -2.0,
     )
+}
+
+fn update_ready_banner(version: &str, k: &Kit) -> El {
+    let label = crate::tf!("updater.banner_title", "version" => version);
+    let hint = if cfg!(target_os = "android") {
+        crate::t!("updater.banner_hint_android")
+    } else {
+        crate::t!("updater.banner_hint_desktop")
+    };
+    row()
+        .key("update-ready-banner")
+        .w_full()
+        .px(14.0)
+        .py(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(14.0)
+        .continuous_corners()
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.bg_accent.alpha(0.55))
+        .child(
+            row()
+                .size(36.0, 36.0)
+                .center()
+                .radius(10.0)
+                .fill(k.c.bg_accent.alpha(0.18))
+                .a11y_hidden()
+                .child(icon(&rune_icons::DOWNLOAD, 18.0).color(k.c.text_accent)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(label)
+                        .font(TextStyle::new(14.5, 700.0).lh(19.0))
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text(hint)
+                        .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                        .color(k.c.text_muted)
+                        .wrap(),
+                ),
+        )
+        .child(super::action(
+            "home-install-update",
+            crate::t!("updater.install_short"),
+            None,
+            true,
+            k,
+            |s, tx| s.install_staged_update(tx),
+        ))
 }

@@ -30,11 +30,17 @@ pub(super) struct Backend {
     prefs_revision: u64,
 }
 
-#[derive(Default, serde::Deserialize, serde::Serialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub(super) struct Settings {
     pub theme: ThemeMode,
     pub language: LanguageMode,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
     pub rate: Option<f32>,
     pub skip: Option<(u32, u32)>,
     pub grid_mode: bool,
@@ -49,6 +55,30 @@ pub(super) struct Settings {
     pub local_sources: Vec<LocalSourceConfig>,
     pub server_sources: Vec<ServerSourceConfig>,
     pub local_progress: HashMap<String, LocalProgress>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::default(),
+            language: LanguageMode::default(),
+            auto_update: true,
+            rate: None,
+            skip: None,
+            grid_mode: false,
+            sort_by: SortBy::default(),
+            queue: Vec::new(),
+            favorites: Vec::new(),
+            custom_lists: Vec::new(),
+            stats: ListeningStats::default(),
+            demo_bookmarks: Vec::new(),
+            local_bookmarks: Vec::new(),
+            live_bookmarks: Vec::new(),
+            local_sources: Vec::new(),
+            server_sources: Vec::new(),
+            local_progress: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
@@ -134,6 +164,7 @@ impl State {
         self.storage.live_bookmarks = settings.live_bookmarks;
         self.theme_mode = settings.theme;
         self.language_mode = settings.language;
+        self.updater.enabled = settings.auto_update;
         crate::i18n::sync_locale(self.language_mode, &[]);
         self.default_rate = settings
             .rate
@@ -221,6 +252,7 @@ impl State {
         Settings {
             theme: self.theme_mode,
             language: self.language_mode,
+            auto_update: self.updater.enabled,
             rate: Some(self.default_rate),
             skip: Some(self.player.skip),
             grid_mode: self.grid_mode,

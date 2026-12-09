@@ -58,6 +58,7 @@ impl State {
             handle.update_if(move |state, tx| {
                 tx.instant();
                 state.apply_storage(loaded.storage, loaded.settings);
+                state.schedule_initial_update_check(tx);
                 state.server_sessions = loaded.sessions;
                 if state.connection_seq != attempt {
                     if state.demo_mode && state.bookmarks.is_empty() {
