@@ -1,0 +1,442 @@
+use rune::{col, el, icon, row, text, text_input, Color, Cursor, Cx, El, Icon, TextStyle, Tx};
+use rune_kit::{Dialog, Kit};
+
+use crate::model::{CollectionKind, Route, SortBy};
+use crate::state::ActiveDialog;
+use crate::theme::{body, cover_art, hairline};
+use crate::State;
+
+pub fn mount(s: &State, k: &Kit, cx: &mut Cx<State>) {
+    let Some(dialog) = s.active_dialog.as_ref() else {
+        return;
+    };
+    let mut layer = Vec::new();
+    match dialog {
+        ActiveDialog::Sort => build_sort_dialog(s, k, &mut layer),
+        ActiveDialog::BookMenu(id) => build_book_menu_dialog(s, id, k, &mut layer),
+        ActiveDialog::AddToList(ids) => build_add_to_list_dialog(s, ids, k, &mut layer),
+        ActiveDialog::NewList => build_list_name_dialog(s, None, k, &mut layer),
+        ActiveDialog::RenameList(list_id) => {
+            build_list_name_dialog(s, Some(list_id), k, &mut layer)
+        }
+    }
+    for overlay in layer {
+        cx.push_overlay(overlay);
+    }
+}
+
+fn build_sort_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let list = col()
+        .w_full()
+        .children(SortBy::ALL.into_iter().enumerate().map(|(i, sort)| {
+            let selected = s.sort_by == sort;
+            let item = k.focus_ring(
+                k.interactive(
+                    row()
+                        .key(format!("sort-opt-{i}"))
+                        .w_full()
+                        .min_h(50.0)
+                        .px(12.0)
+                        .center_y()
+                        .gap(12.0)
+                        .radius(10.0)
+                        .role("button")
+                        .label(sort.label())
+                        .cursor(Cursor::Pointer)
+                        .child(
+                            text(sort.label())
+                                .font(
+                                    TextStyle::new(15.0, if selected { 650.0 } else { 500.0 })
+                                        .lh(20.0),
+                                )
+                                .color(if selected {
+                                    k.c.text_accent
+                                } else {
+                                    k.c.text_base
+                                })
+                                .grow(1.0)
+                                .truncate()
+                                .a11y_hidden(),
+                        )
+                        .children(selected.then(|| {
+                            icon(&rune_icons::CHECK, 18.0)
+                                .color(k.c.text_accent)
+                                .a11y_hidden()
+                        }))
+                        .on_press(move |s: &mut State| s.set_sort(sort)),
+                ),
+                2.0,
+                -2.0,
+            );
+            if i + 1 == SortBy::ALL.len() {
+                item
+            } else {
+                col().w_full().child(item).child(hairline(k))
+            }
+        }));
+
+    Dialog::new("sort-dialog", crate::t!("sort.dialog_title"))
+        .open(true)
+        .bottom_aligned()
+        .fit()
+        .width(460.0)
+        .on_close(|s: &mut State| s.active_dialog = None)
+        .child(list)
+        .build(k, layer);
+}
+
+fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
+    let Some(book) = s.book(id) else {
+        return;
+    };
+    let fav = s.is_favorite(id);
+    let finished = book.finished;
+    let in_queue = s.queue.iter().any(|q| q == id);
+    let author = book.author.clone();
+
+    let header = row()
+        .w_full()
+        .center_y()
+        .gap(12.0)
+        .pb(10.0)
+        .child(cover_art(book, s.cover(id), 48.0, k))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(book.title.clone())
+                        .font(TextStyle::new(15.0, 650.0).lh(19.0))
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text(book.author.clone())
+                        .font(TextStyle::new(13.0, 450.0).lh(17.0))
+                        .color(k.c.text_muted)
+                        .truncate(),
+                ),
+        );
+
+    let id_detail = id.to_owned();
+    let id_next = id.to_owned();
+    let id_queue = id.to_owned();
+    let id_fav = id.to_owned();
+    let id_list = id.to_owned();
+    let id_fin = id.to_owned();
+    let id_share = id.to_owned();
+    let author_label = if author.is_empty() {
+        crate::t!("dialog.more_by_author").into()
+    } else {
+        crate::tf!("book.by_author", "author" => author)
+    };
+
+    let mut items = col()
+        .w_full()
+        .child(header)
+        .child(hairline(k))
+        .child(menu_row(
+            "bm-details",
+            crate::t!("dialog.book_details"),
+            &rune_icons::BOOK_OPEN,
+            k,
+            move |s, tx| s.open_book(id_detail.clone(), tx),
+        ));
+    if !author.is_empty() {
+        let author_nav = author.clone();
+        items = items.child(menu_row(
+            "bm-author",
+            &author_label,
+            &rune_icons::USER,
+            k,
+            move |s, _| s.open_author(author_nav.clone()),
+        ));
+    }
+    items = items
+        .child(menu_row(
+            "bm-play-next",
+            crate::t!("dialog.play_next"),
+            &rune_icons::LIST_ORDERED,
+            k,
+            move |s, tx| s.play_next(id_next.clone(), tx),
+        ))
+        .child(menu_row(
+            "bm-queue",
+            if in_queue {
+                crate::t!("dialog.remove_up_next")
+            } else {
+                crate::t!("dialog.add_to_queue")
+            },
+            &rune_icons::LIST_MUSIC,
+            k,
+            move |s, tx| {
+                if in_queue {
+                    s.remove_from_queue(&id_queue, tx);
+                    s.active_dialog = None;
+                } else {
+                    s.add_to_queue(vec![id_queue.clone()], tx);
+                }
+            },
+        ))
+        .child(menu_row(
+            "bm-fav",
+            if fav {
+                crate::t!("dialog.remove_favorites")
+            } else {
+                crate::t!("dialog.add_favorites")
+            },
+            &rune_icons::HEART,
+            k,
+            move |s, tx| s.toggle_favorite(&id_fav, tx),
+        ))
+        .child(menu_row(
+            "bm-list",
+            crate::t!("library.add_to_list"),
+            &rune_icons::FOLDER_PLUS,
+            k,
+            move |s, _| s.active_dialog = Some(ActiveDialog::AddToList(vec![id_list.clone()])),
+        ))
+        .child(menu_row(
+            "bm-finish",
+            if finished {
+                crate::t!("dialog.mark_unfinished")
+            } else {
+                crate::t!("dialog.mark_finished")
+            },
+            &rune_icons::CHECK_CIRCLE_2,
+            k,
+            move |s, tx| s.mark_finished(vec![id_fin.clone()], !finished, tx),
+        ))
+        .child(menu_row(
+            "bm-share",
+            crate::t!("app.share"),
+            &rune_icons::SHARE_2,
+            k,
+            move |s, tx| {
+                s.active_dialog = None;
+                s.share(&id_share, tx);
+            },
+        ));
+
+    Dialog::new("book-menu-dialog", crate::t!("dialog.book_options"))
+        .open(true)
+        .bottom_aligned()
+        .fit()
+        .width(460.0)
+        .on_close(|s: &mut State| s.active_dialog = None)
+        .child(items)
+        .build(k, layer);
+}
+
+fn build_add_to_list_dialog(s: &State, ids: &[String], k: &Kit, layer: &mut Vec<El>) {
+    let ids_fav = ids.to_vec();
+    let mut list = col().w_full().gap(4.0).child(menu_row(
+        "add-to-fav",
+        crate::t!("library.favorites"),
+        &rune_icons::HEART,
+        k,
+        move |s, tx| {
+            for id in &ids_fav {
+                if !s.is_favorite(id) {
+                    s.favorites.push(id.clone());
+                }
+            }
+            s.active_dialog = None;
+            s.select_mode = false;
+            s.selected_books.clear();
+            s.toast(crate::t!("toast.added_favorites"), tx);
+        },
+    ));
+
+    for custom in &s.custom_lists {
+        let list_id = custom.id.clone();
+        let target_ids = ids.to_vec();
+        list = list.child(menu_row(
+            &format!("add-list-{}", custom.id),
+            &format!("{} ({})", custom.name, custom.book_ids.len()),
+            &rune_icons::LIST,
+            k,
+            move |s, tx| s.add_books_to_list(&list_id, target_ids.clone(), tx),
+        ));
+    }
+
+    list = list.child(hairline(k)).child(menu_row(
+        "add-new-list",
+        crate::t!("dialog.create_new_list"),
+        &rune_icons::PLUS,
+        k,
+        |s, _| {
+            s.list_name_input = rune::TextEdit::new("");
+            s.active_dialog = Some(ActiveDialog::NewList);
+        },
+    ));
+
+    Dialog::new("add-to-list-dialog", crate::t!("library.add_to_list"))
+        .open(true)
+        .bottom_aligned()
+        .fit()
+        .width(460.0)
+        .on_close(|s: &mut State| s.active_dialog = None)
+        .child(list)
+        .build(k, layer);
+}
+
+fn build_list_name_dialog(s: &State, rename_id: Option<&str>, k: &Kit, layer: &mut Vec<El>) {
+    let title = if rename_id.is_some() {
+        crate::t!("dialog.rename_list")
+    } else {
+        crate::t!("library.new_list")
+    };
+    let rename_submit = rename_id.map(str::to_owned);
+    let rename_btn = rename_id.map(str::to_owned);
+
+    let input = text_input(&s.list_name_input, TextStyle::new(15.0, 450.0).lh(20.0))
+        .key("list-name-input")
+        .single_line()
+        .w_full()
+        .min_h(48.0)
+        .px(14.0)
+        .py(12.0)
+        .radius(12.0)
+        .fill(k.c.layer_02)
+        .color(k.c.text_base)
+        .placeholder(crate::t!("dialog.list_placeholder"), k.c.text_faint)
+        .caret(k.c.text_accent, k.selection())
+        .label(crate::t!("dialog.list_label"))
+        .on_edit(|s: &mut State| &mut s.list_name_input)
+        .on_submit(move |s: &mut State, tx| {
+            if let Some(id) = &rename_submit {
+                s.rename_list(id, tx);
+            } else {
+                s.create_list(tx);
+            }
+        });
+
+    let save_label = if rename_btn.is_some() {
+        crate::t!("app.save")
+    } else {
+        crate::t!("dialog.create_list")
+    };
+    let save = k.focus_ring(
+        k.interactive(
+            row()
+                .key("save-list-name")
+                .w_full()
+                .min_h(48.0)
+                .center()
+                .radius(999.0)
+                .fill(k.c.bg_accent)
+                .role("button")
+                .label(save_label)
+                .cursor(Cursor::Pointer)
+                .child(
+                    text(save_label)
+                        .font(TextStyle::new(15.0, 650.0).lh(20.0))
+                        .color(k.c.submit_fg)
+                        .a11y_hidden(),
+                )
+                .on_press_tx(move |s: &mut State, tx| {
+                    if let Some(id) = &rename_btn {
+                        s.rename_list(id, tx);
+                    } else {
+                        s.create_list(tx);
+                    }
+                }),
+        ),
+        2.0,
+        -2.0,
+    );
+
+    let content = col()
+        .w_full()
+        .gap(14.0)
+        .child(body(crate::t!("dialog.list_help"), k))
+        .child(input)
+        .child(save);
+
+    Dialog::new("list-name-dialog", title)
+        .open(true)
+        .fit()
+        .width(420.0)
+        .on_close(|s: &mut State| s.active_dialog = None)
+        .child(content)
+        .build(k, layer);
+}
+
+pub fn menu_row(
+    key: &str,
+    label: &str,
+    symbol: &'static Icon,
+    k: &Kit,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    k.focus_ring(
+        k.interactive(
+            row()
+                .key(key)
+                .w_full()
+                .min_h(50.0)
+                .px(10.0)
+                .gap(14.0)
+                .center_y()
+                .radius(10.0)
+                .role("button")
+                .label(label)
+                .cursor(Cursor::Pointer)
+                .child(icon(symbol, 20.0).color(k.c.text_base).a11y_hidden())
+                .child(
+                    text(label.to_string())
+                        .font(TextStyle::new(15.0, 500.0).lh(20.0))
+                        .color(k.c.text_base)
+                        .grow(1.0)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .on_press_tx(f),
+        ),
+        2.0,
+        -2.0,
+    )
+}
+
+pub fn collection_title(s: &State, kind: &CollectionKind) -> String {
+    match kind {
+        CollectionKind::Favorites => crate::t!("library.favorites").into(),
+        CollectionKind::Queue => crate::t!("library.up_next").into(),
+        CollectionKind::Finished => crate::t!("browse.route_finished").into(),
+        CollectionKind::InProgress => crate::t!("browse.route_in_progress").into(),
+        CollectionKind::Series(name) => name.clone(),
+        CollectionKind::Author(name) => name.clone(),
+        CollectionKind::Genre(name) => name.clone(),
+        CollectionKind::CustomList(id) => s
+            .custom_lists
+            .iter()
+            .find(|l| &l.id == id)
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| crate::t!("browse.route_custom_list").into()),
+    }
+}
+
+pub fn route_title(s: &State, route: &Route) -> String {
+    match route {
+        Route::Root | Route::BookDetail(_) => String::new(),
+        Route::Series => crate::t!("library.series").into(),
+        Route::Authors => crate::t!("library.authors").into(),
+        Route::Genres => crate::t!("library.genres").into(),
+        Route::Collection(kind) => collection_title(s, kind),
+    }
+}
+
+#[allow(dead_code)]
+pub fn subtle_badge(label: impl Into<String>, color: Color) -> El {
+    el().px(8.0)
+        .py(3.0)
+        .radius(999.0)
+        .fill(color.alpha(0.18))
+        .child(
+            text(label)
+                .font(TextStyle::new(11.5, 600.0).lh(14.0))
+                .color(color),
+        )
+}

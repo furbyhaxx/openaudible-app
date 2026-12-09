@@ -1,0 +1,671 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use open_audible::api::Client;
+use open_audible::i18n::LanguageMode;
+use open_audible::local::{GroupingMode, LocalSourceConfig, scan_directory};
+use open_audible::model::{AppTab, BookFilter, CollectionKind, LibrarySubTab, Route, SleepTimer, SortBy};
+use open_audible::sources::{LocalProgress, SourceKind};
+use open_audible::state::{ActiveDialog, OnboardingStep, PlayerPanel};
+use open_audible::{State, spec};
+use rune::test::TestApp;
+use rune::{App, Key};
+use rune_kit::SheetDetent;
+
+fn phone(scene: &str) -> TestApp<State> {
+    let mut state = State::default();
+    state.scene(scene);
+    TestApp::phone(state, spec().view)
+}
+
+#[test]
+fn scenes_render_with_accessible_phone_controls() {
+    let snap_dir = std::env::var("OPENAUDIBLE_SNAP_DIR").ok();
+    if let Some(dir) = &snap_dir {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let phone_scenes = [
+        ("home", "hero-resume", "phone-home.png"),
+        ("home-de", "home-series-section", "phone-home-de.png"),
+        ("library-listen", "listening-stats-card", "phone-library-listen.png"),
+        ("library-books", "library-action-strip", "phone-library-books.png"),
+        ("library-grid", "library-grid", "phone-library-grid.png"),
+        ("library-lists", "new-list-btn", "phone-library-lists.png"),
+        ("now-playing", "now-position", "phone-now-playing.png"),
+        ("chapters-queue", "tab-chapters", "phone-chapters-queue.png"),
+        ("car-mode", "car-play", "phone-car-mode.png"),
+        ("sort-sheet", "sort-opt-0", "phone-sort-sheet.png"),
+        ("detail", "detail-play", "phone-detail.png"),
+        ("settings", "settings-refresh", "phone-settings.png"),
+        ("onboarding-welcome", "onboard-local", "phone-onboarding-welcome.png"),
+        ("onboarding-local", "scan-add-local", "phone-onboarding-local.png"),
+        ("onboarding-server", "sign-in", "phone-onboarding-server.png"),
+        ("onboarding-ready", "start-listening", "phone-onboarding-ready.png"),
+        ("sources-settings", "settings-add-local", "phone-settings-sources.png"),
+    ];
+    for (scene, key, filename) in phone_scenes {
+        let mut app = phone(scene);
+        app.settle();
+        app.key(key);
+        app.assert_a11y_guidelines();
+        assert_eq!(app.render_rgba().unwrap().0, 780);
+        if let Some(dir) = &snap_dir {
+            let bytes = app.render_png_bytes().unwrap();
+            fs::write(format!("{dir}/{filename}"), bytes).unwrap();
+        }
+    }
+
+    for (scene, key, filename) in [
+        ("library-books", "library-action-strip", "desktop-library.png"),
+        ("now-playing", "now-position", "desktop-now-playing.png"),
+        ("onboarding-welcome", "onboard-local", "desktop-onboarding-welcome.png"),
+        ("sources-settings", "settings-add-local", "desktop-settings-sources.png"),
+    ] {
+        let mut state = State::default();
+        state.scene(scene);
+        let mut desktop = TestApp::new((1280.0, 800.0), state, spec().view).scale(1.0);
+        desktop.settle();
+        desktop.key(key);
+        let (width, height, _) = desktop.render_rgba().unwrap();
+        assert_eq!((width, height), (1280, 800));
+        if let Some(dir) = &snap_dir {
+            let bytes = desktop.render_png_bytes().unwrap();
+            fs::write(format!("{dir}/{filename}"), bytes).unwrap();
+        }
+    }
+
+    let mut light_state = State::default();
+    light_state.scene("home");
+    light_state.theme_mode = open_audible::state::ThemeMode::Light;
+    let mut light_home = TestApp::phone(light_state, spec().view);
+    light_home.settle();
+    light_home.key("hero-resume");
+    light_home.assert_a11y_guidelines();
+}
+
+#[test]
+fn onboarding_wizard_flow_and_server_keyboard_clearance() {
+    // First launch opens Welcome with accessible choice cards.
+    let mut app = TestApp::phone(State::default(), spec().view);
+    app.settle();
+    assert_eq!(app.state().onboarding.step, OnboardingStep::Welcome);
+    app.key("onboard-local");
+    app.key("onboard-server");
+    app.key("use-demo");
+    app.assert_a11y_guidelines();
+
+    // Navigate into Add Local Folder -> verify grouping buttons -> back.
+    app.tap_key("onboard-local");
+    app.settle();
+    assert_eq!(app.state().onboarding.step, OnboardingStep::AddLocal);
+    app.key("browse-local-folder");
+    app.key("local-folder-path");
+    app.key("scan-add-local");
+    app.assert_a11y_guidelines();
+    app.tap_key("grouping-Per Folder");
+    app.settle();
+    assert_eq!(app.state().onboarding.local_grouping, GroupingMode::PerDirectory);
+    app.tap_key("onboard-back");
+    app.settle();
+    assert_eq!(app.state().onboarding.step, OnboardingStep::Welcome);
+
+    // Navigate into Add Server -> verify a11y + 320pt keyboard clearance on Password.
+    let mut kbd_state = State::default();
+    kbd_state.scene("onboarding-server");
+    let mut connect_kbd = TestApp::phone(kbd_state, spec().view).keyboard_inset(320.0);
+    connect_kbd.settle();
+    connect_kbd.tap_key("password");
+    connect_kbd.settle();
+    let pw_rect = connect_kbd.key("password").rect;
+    assert!(
+        pw_rect[1] + pw_rect[3] <= 844.0 - 320.0,
+        "password input {pw_rect:?} should remain visible above 320pt keyboard"
+    );
+
+    // Demo launch from Welcome enters the library cleanly.
+    app.tap_key("use-demo");
+    app.settle();
+    assert!(app.state().is_library_ready());
+    app.key("hero-resume");
+}
+
+#[test]
+fn library_subtabs_sort_multiselect_and_drilldowns() {
+    let mut app = phone("home");
+    app.tap_key("Library");
+    app.settle();
+    assert_eq!(*app.state().nav.active_tab(), AppTab::Library);
+    assert_eq!(app.state().library_subtab, LibrarySubTab::Listen);
+
+    app.tap_key("subtab-Lists");
+    app.settle();
+    assert_eq!(app.state().library_subtab, LibrarySubTab::Lists);
+    app.tap_key("list-series");
+    app.settle();
+    assert!(app.state().nav.active_stack().can_pop());
+    app.tap_key("group-0");
+    app.settle();
+    app.key("collection-view");
+    app.press_back();
+    app.settle();
+    app.press_back();
+    app.settle();
+    assert!(!app.state().nav.active_stack().can_pop());
+
+    app.tap_key("subtab-Audiobooks");
+    app.settle();
+    assert_eq!(app.state().library_subtab, LibrarySubTab::Audiobooks);
+    app.tap_key("Finished");
+    app.settle();
+    assert_eq!(app.state().filter, BookFilter::Finished);
+    assert!(app.find_key("book-silver").is_some());
+    assert!(app.find_key("book-lantern").is_none());
+    app.tap_key("Finished");
+    app.settle();
+    assert_eq!(app.state().filter, BookFilter::All);
+
+    app.tap_key("open-sort");
+    app.settle();
+    assert_eq!(app.state().active_dialog, Some(ActiveDialog::Sort));
+    app.tap_key("sort-opt-5");
+    app.settle();
+    assert_eq!(app.state().sort_by, SortBy::TitleAsc);
+    assert_eq!(app.state().active_dialog, None);
+
+    app.tap_key("toggle-grid");
+    app.settle();
+    assert!(app.state().grid_mode);
+    app.key("library-grid");
+    app.tap_key("toggle-grid");
+    app.settle();
+    assert!(!app.state().grid_mode);
+
+    app.tap_key("toggle-select");
+    app.settle();
+    assert!(app.state().select_mode);
+    app.tap_key("select-atlas");
+    app.settle();
+    assert!(app.state().selected_books.contains("atlas"));
+    app.tap_key("bulk-queue");
+    app.settle();
+    assert!(!app.state().select_mode);
+    assert!(app.state().queue.contains(&"atlas".to_string()));
+
+    app.tap_key("book-menu-moths");
+    app.settle();
+    assert!(matches!(app.state().active_dialog, Some(ActiveDialog::BookMenu(_))));
+    app.tap_key("bm-play-next");
+    app.settle();
+    assert_eq!(app.state().queue.first().map(String::as_str), Some("moths"));
+
+    app.tap_key("subtab-Lists");
+    app.settle();
+    assert_eq!(app.state().library_subtab, LibrarySubTab::Lists);
+    app.tap_key("list-favorites");
+    app.settle();
+    app.key("collection-view");
+    app.press_back();
+    app.settle();
+
+    app.tap_key("Search");
+    app.settle();
+    app.tap_key("search-input");
+    app.type_text("eleanor");
+    app.key("book-lantern");
+    assert!(app.find_key("book-silver").is_none());
+    app.press_key(Key::Escape);
+
+    app.tap_key("Profile");
+    app.settle();
+    app.key("settings-refresh");
+    app.tap_key("Home");
+    app.settle();
+    app.key("hero-resume");
+    app.key("home-series-section");
+    app.tap_key("home-series-0");
+    app.settle();
+    assert!(matches!(
+        app.state().nav.active_stack().current(),
+        Route::Collection(CollectionKind::Series(_))
+    ));
+    app.key("collection-view");
+    app.press_back();
+    app.settle();
+    app.tap_key("all-series");
+    app.settle();
+    assert_eq!(app.state().nav.active_stack().current(), &Route::Series);
+    app.press_back();
+    app.settle();
+}
+
+#[test]
+fn scan_progress_banner_renders_during_background_enrichment() {
+    let mut state = State::default();
+    state.scene("home");
+    state.local_sources.push(LocalSourceConfig {
+        id: "local-1".into(),
+        name: "SD Card".into(),
+        path: "/storage/Audiobooks".into(),
+        grouping: GroupingMode::Auto,
+        enabled: true,
+    });
+    state.source_statuses.insert(
+        "local-1".into(),
+        open_audible::sources::SourceStatus::Enriching {
+            completed: 12,
+            total: 45,
+        },
+    );
+    let mut app = TestApp::phone(state, spec().view);
+    app.settle();
+    let banner = app.key("scan-progress-banner");
+    assert!(
+        banner
+            .label
+            .as_deref()
+            .is_some_and(|l| l.contains("12") && l.contains("45")),
+        "expected progress counts in banner label, got {:?}",
+        banner.label
+    );
+    app.assert_a11y_guidelines();
+}
+
+#[test]
+fn localization_switches_between_english_and_german() {
+    let mut app = phone("home");
+    app.settle();
+    assert_eq!(app.key("all-series").label.as_deref(), Some("View all series"));
+
+    app.runtime_mut().update(|s, _| s.set_language(LanguageMode::German));
+    app.settle();
+    assert_eq!(
+        app.key("all-series").label.as_deref(),
+        Some("Alle Serien anzeigen")
+    );
+    assert_eq!(app.key("Library").label.as_deref(), Some("Bibliothek"));
+    app.assert_a11y_guidelines();
+
+    app.runtime_mut().update(|s, _| s.set_language(LanguageMode::English));
+    app.settle();
+    assert_eq!(app.key("Library").label.as_deref(), Some("Library"));
+}
+
+#[test]
+fn playback_controls_car_mode_queue_clips_and_sheet_drag() {
+    let mut app = phone("home");
+    app.tap_key("open-now-playing");
+    app.settle();
+    assert_eq!(app.state().sheet.detent(), SheetDetent::Full);
+
+    app.tap_key("now-speed");
+    app.settle();
+    app.tap_key("rate-1.5");
+    app.settle();
+    assert!((app.state().player.rate - 1.5).abs() < 0.001);
+    app.tap_key("rate-inc");
+    app.settle();
+    assert!((app.state().player.rate - 1.55).abs() < 0.001);
+    // Drag down the compact Speed sheet to dismiss it back to Main.
+    let handle = app.key("sheet-handle").rect;
+    let from = (handle[0] + handle[2] / 2.0, handle[1] + handle[3] / 2.0);
+    app.drag(from, (from.0, from.1 + 260.0), 14);
+    app.settle();
+    assert_eq!(app.state().player_panel, PlayerPanel::Main);
+
+    let position = app.state().player.position();
+    app.tap_key("now-back");
+    assert_eq!(app.state().player.position(), position - 15.0);
+    app.tap_key("now-forward");
+    assert_eq!(app.state().player.position(), position + 15.0);
+
+    app.tap_key("now-chapters");
+    app.settle();
+    app.tap_key("jump-chapter-1");
+    assert_eq!(app.state().player.chapter_index(), Some(1));
+    app.tap_key("tab-up-next");
+    app.settle();
+    assert_eq!(app.state().player_panel, PlayerPanel::UpNext);
+    app.tap_key("panel-done");
+    app.settle();
+
+    app.tap_key("now-sleep");
+    app.settle();
+    app.tap_key("timer-End of chapter");
+    app.settle();
+    assert_eq!(app.state().player.sleep_timer(), SleepTimer::END_OF_CHAPTER);
+
+    app.tap_key("now-sleep");
+    app.settle();
+    app.tap_key("sleep-hours-inc");
+    app.tap_key("timer-apply-custom");
+    app.settle();
+    assert_eq!(app.state().player.sleep_timer(), SleepTimer::Minutes(80));
+
+    app.tap_key("now-sleep");
+    app.settle();
+    app.tap_key("timer-apply-chapters");
+    app.settle();
+    assert_eq!(app.state().player.sleep_timer(), SleepTimer::EndOfChapters(2));
+
+    app.tap_key("now-sleep");
+    app.settle();
+    app.tap_key("timer-End of book");
+    app.settle();
+    assert_eq!(app.state().player.sleep_timer(), SleepTimer::EndOfBook);
+
+    // Quick clip shows the white "Clip saved / Edit" snackbar over Now Playing.
+    let before_clips = app.state().bookmarks.len();
+    app.tap_key("now-quick-clip");
+    app.settle();
+    assert_eq!(app.state().bookmarks.len(), before_clips + 1);
+    app.key("clip-saved-snackbar");
+    app.tap_key("clip-saved-edit");
+    app.settle();
+    assert_eq!(app.state().player_panel, PlayerPanel::Bookmarks);
+    app.tap_key("clip-title-input");
+    app.type_text("Favorite quote");
+    app.tap_key("save-bookmark");
+    app.settle();
+    app.tap_key("panel-done");
+    app.settle();
+
+    // Car Mode shows the safety notice on first entry, then exposes the giant Play/Skip/Clip page.
+    app.tap_key("now-car-mode");
+    app.settle();
+    assert_eq!(app.state().player_panel, PlayerPanel::CarMode);
+    assert!(app.state().car_notice_open);
+    app.tap_key("car-safety-accept");
+    app.settle();
+    assert!(!app.state().car_notice_open);
+    app.key("car-play");
+    app.tap_key("car-exit");
+    app.settle();
+    assert_eq!(app.state().player_panel, PlayerPanel::Main);
+
+    // Collapse the full-screen Now Playing page back to the main shell.
+    app.tap_key("now-collapse");
+    app.settle();
+    assert_eq!(app.state().sheet.detent(), SheetDetent::Closed);
+}
+
+#[test]
+fn demo_playback_advances_only_while_playing_and_stops_at_chapter_end() {
+    let mut app = TestApp::from_app(App::new(spec()).init(|| {
+        let mut s = State::default();
+        s.scene("now-playing");
+        s
+    }));
+    let position = app.state().player.position();
+    app.advance(1.1);
+    assert_eq!(app.state().player.position(), position);
+    app.tap_key("now-play");
+    app.advance(1.1);
+    assert!(app.state().player.position() >= position + 1.0);
+    let end = app.state().player.book().unwrap().chapters[2].end;
+    app.runtime_mut().update(|s, tx| {
+        s.player.seek(end - 0.3);
+        s.player
+            .set_sleep_timer(SleepTimer::END_OF_CHAPTER, tx.clock());
+    });
+    app.advance(1.1);
+    assert!(!app.state().player.is_playing());
+    assert_eq!(app.state().player.position(), end);
+    assert_eq!(app.state().player.sleep_timer(), SleepTimer::Off);
+}
+
+struct TempLib(PathBuf);
+
+impl TempLib {
+    fn new(tag: &str) -> Self {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "oa-s2-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, rel: &str, bytes: &[u8]) {
+        let full = self.0.join(rel);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, bytes).unwrap();
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempLib {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wav_bytes(seconds: f64) -> Vec<u8> {
+    let sample_rate: u32 = 8_000;
+    let samples = (f64::from(sample_rate) * seconds).round() as u32;
+    let data_bytes = samples * 2;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16_u32.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    out.extend_from_slice(&2_u16.to_le_bytes());
+    out.extend_from_slice(&16_u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    out.resize(44 + data_bytes as usize, 0);
+    out
+}
+
+#[test]
+fn multisource_merge_filter_local_multitrack_playback_and_server_merge() {
+    let lib_a = TempLib::new("episodes");
+    lib_a.write("Radio Tales/001 - Midnight Express.wav", &wav_bytes(2.0));
+
+    let lib_b = TempLib::new("books");
+    lib_b.write(
+        "Ada Writer/Starlight Saga/01 - Dawn/01.wav",
+        &wav_bytes(2.0),
+    );
+    lib_b.write(
+        "Ada Writer/Starlight Saga/01 - Dawn/02.wav",
+        &wav_bytes(2.0),
+    );
+    lib_b.write(
+        "Ada Writer/Starlight Saga/01 - Dawn/metadata.json",
+        br#"{"title":"Dawn of Starlight","authors":["Ada Writer"],"narrators":["Sam Voice"]}"#,
+    );
+
+    let cfg_a = LocalSourceConfig {
+        id: "local-1".into(),
+        name: "Episodes Folder".into(),
+        path: lib_a.path().to_string_lossy().into_owned(),
+        grouping: GroupingMode::Auto,
+        enabled: true,
+    };
+    let cfg_b = LocalSourceConfig {
+        id: "local-2".into(),
+        name: "Novels Folder".into(),
+        path: lib_b.path().to_string_lossy().into_owned(),
+        grouping: GroupingMode::Auto,
+        enabled: true,
+    };
+
+    let scanned_a = scan_directory(&cfg_a).unwrap();
+    let scanned_b = scan_directory(&cfg_b).unwrap();
+    assert_eq!(scanned_a.len(), 1);
+    assert_eq!(scanned_b.len(), 1);
+    assert_eq!(scanned_b[0].tracks.len(), 2);
+
+    let mut state = State::default();
+    state.install_local_source(cfg_a.clone(), scanned_a.clone(), None);
+    state.install_local_source(cfg_b.clone(), scanned_b.clone(), None);
+    state.onboarding.open = false;
+    state.select_tab(AppTab::Library);
+    state.library_subtab = LibrarySubTab::Audiobooks;
+    assert_eq!(state.books.len(), 2);
+
+    let mut app = TestApp::phone(state, spec().view);
+    app.settle();
+    // Source filter pills appear because 2 sources are configured.
+    app.key("source-filter-pills");
+    app.key("src-filter-all");
+    app.key("src-filter-local-1");
+    app.key("src-filter-local-2");
+    app.assert_a11y_guidelines();
+
+    // Filter down to local-2 only.
+    app.tap_key("src-filter-local-2");
+    app.settle();
+    assert_eq!(app.state().source_filter.as_deref(), Some("local-2"));
+    assert_eq!(app.state().filtered_sorted_books().len(), 1);
+    assert_eq!(
+        app.state().books[app.state().filtered_sorted_books()[0]].title,
+        "Dawn of Starlight"
+    );
+
+    // Clear filter -> both books visible again.
+    app.tap_key("src-filter-all");
+    app.settle();
+    assert_eq!(app.state().filtered_sorted_books().len(), 2);
+
+    // Play the 2-track local book, seek into track 2, verify position & persistence across reload.
+    let multi_id = scanned_b[0].id.clone();
+    let multi_id_play = multi_id.clone();
+    app.runtime_mut().update(move |s, tx| {
+        s.play_book(&multi_id_play, Some(0.5), tx);
+        s.player.seek(2.5);
+        s.playback_changed(tx);
+    });
+    assert_eq!(
+        app.state().player.book().map(|b| b.id.as_str()),
+        Some(multi_id.as_str())
+    );
+    assert!((app.state().player.position() - 2.5).abs() < 0.01);
+
+    // Also verify `flush_storage()` persists local sources, settings, and playback progress
+    // synchronously into `Prefs` and restores them cleanly on a fresh `State`.
+    let prefs_dir = TempLib::new("prefs-persist");
+    let prefs_path = prefs_dir.path().join("prefs.json");
+    let mut persisted = State::default();
+    persisted.attach_prefs_for_test(rune::prefs::Prefs::at(&prefs_path));
+    persisted.set_language(LanguageMode::German);
+    persisted.record_local_progress(&multi_id, 2.5, false);
+    persisted.install_local_source(cfg_a.clone(), scanned_a.clone(), None);
+    persisted.on_close();
+    let reopened = rune::prefs::Prefs::at(&prefs_path);
+    let raw: serde_json::Value = reopened.get("settings").expect("saved settings");
+    assert_eq!(raw["language"], "German");
+    assert_eq!(raw["local_sources"].as_array().map(Vec::len), Some(1));
+    assert!(raw["local_progress"][&multi_id]["position"].as_f64().is_some_and(|p| (p - 2.5).abs() < 0.01));
+
+    // Simulate reload with persisted LocalProgress applied on rescan.
+    let mut reloaded = State::default();
+    reloaded.record_local_progress(&multi_id, 2.5, false);
+    reloaded.install_local_source(cfg_a, scanned_a, None);
+    reloaded.install_local_source(cfg_b, scanned_b, None);
+    let restored = reloaded.book(&multi_id).expect("restored book");
+    assert!((restored.position - 2.5).abs() < 0.01);
+    assert_eq!(restored.source_kind, SourceKind::Local);
+
+    // If live Audiobookshelf credentials are available, merge remote + local with zero ID collisions.
+    if let Ok(password) = std::env::var("OPENAUDIBLE_TEST_PASSWORD")
+        && !password.is_empty()
+    {
+        let server = std::env::var("OPENAUDIBLE_TEST_SERVER")
+            .unwrap_or_else(|_| "http://127.0.0.1:13378".into());
+        let username = std::env::var("OPENAUDIBLE_TEST_USERNAME").unwrap_or_else(|_| "dev".into());
+        let (account, library, remote_books) = pollster::block_on(async {
+            let account = Client::new(&server)
+                .unwrap()
+                .login(&username, &password)
+                .await
+                .unwrap();
+            let client = Client::authorized(&account.session).unwrap();
+            let libraries = client.fetch_libraries().await.unwrap();
+            let library = libraries
+                .into_iter()
+                .find(|l| l.name == "Kids Audiobooks")
+                .unwrap();
+            let books = client.fetch_library_items(&library.id).await.unwrap();
+            (account, library, books)
+        });
+        let remote_count = remote_books.len();
+        assert_eq!(remote_count, 45);
+        let srv_id = reloaded.add_server_source_from_catalog(
+            "Home ABS".into(),
+            account,
+            library,
+            remote_books,
+        );
+        assert_eq!(reloaded.books.len(), 2 + remote_count);
+        let unique_ids: std::collections::HashSet<&str> =
+            reloaded.books.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(unique_ids.len(), reloaded.books.len());
+        assert!(
+            reloaded
+                .books
+                .iter()
+                .any(|b| b.source_id == srv_id && b.source_kind == SourceKind::Server)
+        );
+        let _ = LocalProgress::default();
+    }
+}
+
+#[test]
+fn live_audiobookshelf_catalog_and_stream() {
+    let server = std::env::var("OPENAUDIBLE_TEST_SERVER")
+        .unwrap_or_else(|_| "http://127.0.0.1:13378".into());
+    let username = std::env::var("OPENAUDIBLE_TEST_USERNAME").unwrap_or_else(|_| "dev".into());
+    let Some(password) = std::env::var("OPENAUDIBLE_TEST_PASSWORD")
+        .ok()
+        .filter(|password| !password.is_empty())
+    else {
+        eprintln!("Set OPENAUDIBLE_TEST_PASSWORD to test the live Audiobookshelf service.");
+        return;
+    };
+    pollster::block_on(async {
+        let account = Client::new(&server)
+            .unwrap()
+            .login(&username, &password)
+            .await
+            .unwrap();
+        assert_eq!(account.session.username, username);
+        let client = Client::authorized(&account.session).unwrap();
+        let libraries = client.fetch_libraries().await.unwrap();
+        let library = libraries
+            .iter()
+            .find(|library| library.name == "Kids Audiobooks")
+            .unwrap();
+        let books = client.fetch_library_items(&library.id).await.unwrap();
+        assert_eq!(books.len(), 45);
+        let book = books.iter().find(|b| b.chapter_count > 0).unwrap();
+        let detail = client.fetch_item_detail(&book.id).await.unwrap();
+        assert!(!detail.chapters.is_empty());
+        let session = client.start_play_session(&book.id).await.unwrap();
+        assert!(!session.id.is_empty());
+        assert!(
+            session.audio_tracks[0]
+                .content_url
+                .starts_with("/api/items/")
+        );
+        assert!(session.audio_tracks[0].duration > 0.0);
+        let cover = books.iter().find(|book| book.has_cover).unwrap();
+        assert!(
+            !client
+                .fetch_cover_bytes(&cover.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    });
+}

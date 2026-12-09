@@ -1,0 +1,620 @@
+use rune::{col, el, icon, row, text, Align, Color, Cursor, El, GrowthSpec, TextStyle};
+use rune_kit::{EmptyState, Kit};
+
+use super::{margins, viewport};
+use crate::model::{fmt_duration_short, fmt_hms, AppTab, Book, CollectionKind, Route};
+use crate::sources::SourceKind;
+use crate::state::ActiveDialog;
+use crate::theme::{active_tab_blue, body, book_accent, cover_art, hairline, heading, numbers};
+use crate::State;
+
+pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_pad: f32) -> El {
+    let Some(book) = s.book(id) else {
+        return EmptyState::new(crate::t!("book.not_found")).build(k);
+    };
+    let pad = margins(width);
+    let compact = width < 640.0;
+    let pixels = s.cover(id);
+    let cover_size = if compact { 200.0 } else { 240.0 };
+    let (grad_top, grad_bottom) = book_accent(book, pixels, k);
+    let link_blue = active_tab_blue(k.dark);
+
+    let is_active = s.player.book().is_some_and(|active| active.id == book.id);
+    let playing = is_active && s.player.is_playing();
+    let position = if is_active {
+        s.player.position()
+    } else {
+        book.position
+    };
+
+    let play_label = if s.play_loading.as_deref() == Some(id) {
+        crate::t!("book.opening")
+    } else if playing {
+        crate::t!("app.pause")
+    } else if position > 0.0 && !book.finished {
+        crate::t!("book.continue_listening")
+    } else if book.finished {
+        crate::t!("book.listen_again")
+    } else {
+        crate::t!("app.play")
+    };
+
+    let play_bg = if k.dark { Color::WHITE } else { k.c.text_base };
+    let play_fg = if k.dark { k.c.bg_base } else { Color::WHITE };
+    let id_owned = book.id.clone();
+
+    let play_btn = k.focus_ring(
+        k.interactive(
+            row()
+                .key("detail-play")
+                .w_full()
+                .min_h(52.0)
+                .px(20.0)
+                .gap(10.0)
+                .center()
+                .radius(999.0)
+                .fill(play_bg)
+                .role("button")
+                .label(play_label)
+                .cursor(Cursor::Pointer)
+                .child(
+                    icon(
+                        if playing {
+                            &rune_icons::PAUSE
+                        } else {
+                            &rune_icons::PLAY
+                        },
+                        19.0,
+                    )
+                    .color(play_fg)
+                    .a11y_hidden(),
+                )
+                .child(
+                    text(play_label)
+                        .font(TextStyle::new(16.0, 700.0).lh(20.0))
+                        .color(play_fg)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .on_press_tx(move |s: &mut State, tx| {
+                    if s.player.book().is_some_and(|b| b.id == id_owned) && s.player.is_playing() {
+                        s.toggle_play(tx);
+                    } else {
+                        s.play_book(&id_owned, None, tx);
+                    }
+                }),
+        ),
+        2.0,
+        2.0,
+    );
+
+    let library_btn = outlined_action_pill(
+        "detail-show-library",
+        crate::t!("book.show_in_library"),
+        Some(&rune_icons::LIBRARY),
+        k,
+        |s, _| {
+            s.select_tab(AppTab::Library);
+        },
+    );
+
+    let menu_id = book.id.clone();
+    let more_btn = outlined_action_pill(
+        "detail-more-options",
+        crate::t!("book.more_options"),
+        None,
+        k,
+        move |s, _| {
+            s.active_dialog = Some(ActiveDialog::BookMenu(menu_id.clone()));
+        },
+    );
+
+    let actions_stack = col()
+        .w_full()
+        .gap(10.0)
+        .child(play_btn)
+        .child(library_btn)
+        .child(more_btn);
+
+    let mut sub_meta = Vec::new();
+    sub_meta.push(crate::t!("book.audiobook").to_string());
+    if book.duration > 0.0 {
+        sub_meta.push(fmt_duration_short(book.duration));
+    }
+    if !book.year.is_empty() {
+        sub_meta.push(book.year.clone());
+    }
+    let meta_line = sub_meta.join(" · ");
+
+    let source_pill = (!book.source_name.is_empty()).then(|| {
+        let sym = match book.source_kind {
+            SourceKind::Local => &rune_icons::FOLDER,
+            SourceKind::Server => &rune_icons::SERVER,
+            SourceKind::Demo => &rune_icons::BOOK_HEADPHONES,
+        };
+        let label = match book.source_kind {
+            SourceKind::Local => crate::tf!("book.local_source", "name" => book.source_name),
+            SourceKind::Server => book.source_name.clone(),
+            SourceKind::Demo => crate::t!("book.demo_library").into(),
+        };
+        row()
+            .key("detail-source-pill")
+            .px(10.0)
+            .py(4.0)
+            .gap(6.0)
+            .center_y()
+            .radius(999.0)
+            .fill(k.c.layer_02.alpha(0.85))
+            .child(icon(sym, 12.0).color(k.c.text_accent).a11y_hidden())
+            .child(
+                text(label)
+                    .font(TextStyle::new(11.5, 600.0).lh(15.0))
+                    .color(k.c.text_muted),
+            )
+    });
+
+    let credits = (!book.author.is_empty() || !book.narrator.is_empty()).then(|| {
+        let author_name = book.author.clone();
+        let author_col = (!book.author.is_empty()).then(|| {
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .items_center()
+                .gap(4.0)
+                .child(
+                    text(crate::t!("book.by_upper"))
+                        .font(TextStyle::new(11.5, 650.0).lh(15.0).tracking(0.6))
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    k.focus_ring(
+                        k.interactive(
+                            row()
+                                .key("detail-author-link")
+                                .min_w(44.0)
+                                .min_h(44.0)
+                                .px(8.0)
+                                .center()
+                                .radius(8.0)
+                                .role("button")
+                                .label(author_name.clone())
+                                .cursor(Cursor::Pointer)
+                                .child(
+                                    text(author_name.clone())
+                                        .font(TextStyle::new(15.5, 650.0).lh(20.0))
+                                        .color(link_blue)
+                                        .align(Align::Center)
+                                        .wrap()
+                                        .a11y_hidden(),
+                                )
+                                .on_press(move |s: &mut State| s.open_author(author_name.clone())),
+                        ),
+                        2.0,
+                        -2.0,
+                    ),
+                )
+        });
+        let narrator_col = (!book.narrator.is_empty()).then(|| {
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .items_center()
+                .gap(4.0)
+                .child(
+                    text(crate::t!("book.narrated_by_upper"))
+                        .font(TextStyle::new(11.5, 650.0).lh(15.0).tracking(0.6))
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    text(book.narrator.clone())
+                        .font(TextStyle::new(15.5, 650.0).lh(20.0))
+                        .color(link_blue)
+                        .align(Align::Center)
+                        .wrap(),
+                )
+        });
+        let mut r = row().w_full().max_w(460.0).center_y().gap(12.0).py(4.0);
+        if let Some(a) = author_col {
+            r = r.child(a);
+            if narrator_col.is_some() {
+                r = r.child(el().w(1.0).h(34.0).fill(k.c.border_muted).a11y_hidden());
+            }
+        }
+        if let Some(n) = narrator_col {
+            r = r.child(n);
+        }
+        r
+    });
+
+    let cover = cover_art(book, pixels, cover_size, k)
+        .matched(format!("cover-{id}"))
+        .matched_in_place();
+
+    let hero_top_pad = top_inset + if compact { 68.0 } else { 72.0 };
+    let hero = if compact {
+        let mut info = col().w_full().items_center().gap(6.0);
+        info = info.child(
+            heading(book.title.clone(), 24.0, k)
+                .w_full()
+                .align(Align::Center),
+        );
+        if !book.series.is_empty() {
+            info = info.child(
+                text(book.series.clone())
+                    .font(TextStyle::new(16.0, 500.0).lh(21.0))
+                    .color(k.c.text_base.alpha(0.88))
+                    .w_full()
+                    .align(Align::Center)
+                    .wrap(),
+            );
+        }
+        if !meta_line.is_empty() {
+            info = info.child(
+                text(meta_line)
+                    .font(TextStyle::new(14.0, 450.0).lh(19.0))
+                    .color(k.c.text_muted)
+                    .w_full()
+                    .wrap()
+                    .align(Align::Center),
+            );
+        }
+        if let Some(pill) = source_pill {
+            info = info.child(pill);
+        }
+        if let Some(c) = credits {
+            info = info.child(c);
+        }
+        col()
+            .w_full()
+            .pt(hero_top_pad)
+            .pb(20.0)
+            .px(pad)
+            .gap(18.0)
+            .items_center()
+            .gradient(grad_top, grad_bottom)
+            .child(cover)
+            .child(info)
+            .child(actions_stack)
+    } else {
+        let mut info = col().grow(1.0).min_w(0.0).gap(8.0);
+        info = info.child(heading(book.title.clone(), 34.0, k));
+        if !book.series.is_empty() {
+            info = info.child(
+                text(book.series.clone())
+                    .font(TextStyle::new(17.0, 500.0).lh(22.0))
+                    .color(k.c.text_base.alpha(0.88)),
+            );
+        }
+        if !meta_line.is_empty() {
+            info = info.child(
+                text(meta_line)
+                    .font(TextStyle::new(14.0, 450.0).lh(20.0))
+                    .color(k.c.text_muted)
+                    .wrap(),
+            );
+        }
+        if let Some(pill) = source_pill {
+            info = info.child(row().child(pill));
+        }
+        if let Some(c) = credits {
+            info = info.child(c);
+        }
+        info = info.child(col().w_full().max_w(360.0).pt(8.0).child(actions_stack));
+        col()
+            .w_full()
+            .pt(hero_top_pad)
+            .pb(32.0)
+            .px(pad)
+            .gradient(grad_top, grad_bottom)
+            .child(
+                row()
+                    .w_full()
+                    .max_w(960.0)
+                    .items_center()
+                    .gap(32.0)
+                    .child(cover)
+                    .child(info),
+            )
+    };
+
+    let long_desc = book.description.chars().count() > 160;
+    let desc_text = if book.description.is_empty() {
+        body(crate::t!("book.no_description"), k)
+    } else {
+        let mut t = body(&book.description, k);
+        if long_desc && !s.detail_desc_expanded {
+            t = t.max_lines(4);
+        }
+        t
+    };
+
+    let mut about = col()
+        .w_full()
+        .max_w(780.0)
+        .gap(10.0)
+        .child(heading(crate::t!("book.description"), 20.0, k))
+        .child(desc_text);
+
+    if long_desc {
+        let expanded = s.detail_desc_expanded;
+        about = about.child(
+            k.focus_ring(
+                k.interactive(
+                    row()
+                        .key("detail-desc-toggle")
+                        .min_h(44.0)
+                        .min_w(44.0)
+                        .gap(6.0)
+                        .center_y()
+                        .radius(8.0)
+                        .role("button")
+                        .label(if expanded {
+                            crate::t!("book.show_less")
+                        } else {
+                            crate::t!("book.show_more")
+                        })
+                        .cursor(Cursor::Pointer)
+                        .child(
+                            text(if expanded {
+                                crate::t!("book.show_less")
+                            } else {
+                                crate::t!("book.show_more")
+                            })
+                            .font(TextStyle::new(14.5, 700.0).lh(19.0))
+                            .color(k.c.text_base)
+                            .a11y_hidden(),
+                        )
+                        .child(
+                            icon(
+                                if expanded {
+                                    &rune_icons::CHEVRON_UP
+                                } else {
+                                    &rune_icons::CHEVRON_DOWN
+                                },
+                                16.0,
+                            )
+                            .color(k.c.text_base)
+                            .a11y_hidden(),
+                        )
+                        .on_press(|s: &mut State| s.detail_desc_expanded = !s.detail_desc_expanded),
+                ),
+                2.0,
+                -2.0,
+            ),
+        );
+    }
+
+    if !book.genres.is_empty() {
+        about = about.child(row().w_full().pt(6.0).gap(8.0).flex_wrap().children(
+            book.genres.iter().enumerate().map(|(i, genre)| {
+                let g = genre.clone();
+                k.focus_ring(
+                    k.interactive(
+                        row()
+                            .key(format!("detail-genre-{i}"))
+                            .min_w(44.0)
+                            .min_h(44.0)
+                            .px(14.0)
+                            .center()
+                            .radius(10.0)
+                            .border(1.25, k.c.border_strong)
+                            .role("button")
+                            .label(g.clone())
+                            .cursor(Cursor::Pointer)
+                            .child(
+                                text(g.clone())
+                                    .font(TextStyle::new(14.0, 650.0).lh(18.0))
+                                    .color(k.c.text_base)
+                                    .a11y_hidden(),
+                            )
+                            .on_press(move |s: &mut State| {
+                                s.open_route(Route::Collection(CollectionKind::Genre(g.clone())));
+                            }),
+                    ),
+                    2.0,
+                    -2.0,
+                )
+            }),
+        ));
+    }
+
+    let chapters = col()
+        .w_full()
+        .max_w(960.0)
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(heading(crate::t!("book.chapters"), 20.0, k))
+                .children(
+                    (book.chapter_count > 0)
+                        .then(|| numbers(book.chapter_count.to_string(), k.c.text_muted, 13.0)),
+                ),
+        )
+        .child(if s.detail_loading.as_deref() == Some(id) {
+            body(crate::t!("book.loading_chapters"), k)
+                .role("status")
+                .label(crate::t!("book.loading_chapters_a11y"))
+        } else if book.chapters.is_empty() {
+            body(crate::t!("book.no_chapters"), k)
+        } else {
+            chapter_rows(book, k, false)
+        });
+
+    viewport(
+        "book-detail",
+        col().w_full().child(hero).child(
+            col()
+                .w_full()
+                .px(pad)
+                .pt(8.0)
+                .pb(bottom_pad)
+                .gap(26.0)
+                .child(about)
+                .child(chapters),
+        ),
+    )
+}
+
+fn outlined_action_pill(
+    key: &str,
+    label: &str,
+    symbol: Option<&'static rune::Icon>,
+    k: &Kit,
+    f: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    k.focus_ring(
+        k.interactive(
+            row()
+                .key(key)
+                .w_full()
+                .min_h(52.0)
+                .px(20.0)
+                .gap(10.0)
+                .center()
+                .radius(999.0)
+                .border(1.25, k.c.border_strong)
+                .role("button")
+                .label(label)
+                .cursor(Cursor::Pointer)
+                .children(symbol.map(|sym| icon(sym, 18.0).color(k.c.text_base).a11y_hidden()))
+                .child(
+                    text(label.to_string())
+                        .font(TextStyle::new(15.5, 700.0).lh(20.0))
+                        .color(k.c.text_base)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .on_press_tx(f),
+        ),
+        2.0,
+        -2.0,
+    )
+}
+
+pub(super) fn chapter_rows(book: &Book, k: &Kit, from_player: bool) -> El {
+    let id = book.id.clone();
+    let target = id.clone();
+    let k = k.clone();
+    col()
+        .key("chapter-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            book.chapters.len(),
+            52.0,
+            move |s: &State, i| {
+                format!(
+                    "chapter-{}",
+                    if from_player {
+                        s.player.book()
+                    } else {
+                        s.book(&id)
+                    }
+                    .expect("book")
+                    .chapters[i]
+                        .id
+                )
+                .into()
+            },
+            move |s: &State, i| {
+                let book = if from_player {
+                    s.player.book()
+                } else {
+                    s.book(&target)
+                }
+                .expect("book");
+                let chapter = &book.chapters[i];
+                let active = s.player.book().is_some_and(|b| b.id == book.id)
+                    && s.player.chapter_index() == Some(i);
+                let id = target.clone();
+                let title = chapter.title.clone();
+                let position = chapter.start;
+                let last = i + 1 == book.chapters.len();
+
+                let stamp = numbers(
+                    fmt_hms_padded(chapter.start),
+                    if active {
+                        k.c.text_accent
+                    } else {
+                        k.c.text_accent.alpha(0.75)
+                    },
+                    12.0,
+                )
+                .w(64.0)
+                .a11y_hidden();
+
+                let display = row()
+                    .key(format!("jump-chapter-{i}"))
+                    .test_id(format!("jump-chapter-{i}"))
+                    .w_full()
+                    .min_h(51.5)
+                    .px(8.0)
+                    .gap(12.0)
+                    .center_y()
+                    .radius(10.0)
+                    .role("button")
+                    .label(crate::tf!("book.chapter_label", "number" => i + 1, "title" => title))
+                    .cursor(Cursor::Pointer)
+                    .child(stamp)
+                    .child(
+                        text(title)
+                            .font(if active {
+                                TextStyle::new(15.0, 650.0).lh(20.0)
+                            } else {
+                                TextStyle::new(15.0, 450.0).lh(20.0)
+                            })
+                            .color(if active {
+                                k.c.text_base
+                            } else {
+                                k.c.text_base.alpha(0.88)
+                            })
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate()
+                            .a11y_hidden(),
+                    )
+                    .children(active.then(|| {
+                        icon(&rune_icons::PLAY, 14.0)
+                            .color(k.c.text_accent)
+                            .a11y_hidden()
+                    }))
+                    .child(
+                        numbers(fmt_hms(chapter.end - chapter.start), k.c.text_muted, 12.0)
+                            .a11y_hidden(),
+                    )
+                    .on_press_tx(move |s: &mut State, tx| {
+                        if from_player {
+                            s.player.jump_to_chapter(i);
+                            s.playback_changed(tx);
+                        } else {
+                            s.play_book(&id, Some(position), tx);
+                        }
+                    });
+
+                let row_el = k.focus_ring(
+                    k.interactive(if active {
+                        display.fill(k.c.text_accent.alpha(if k.dark { 0.12 } else { 0.10 }))
+                    } else {
+                        display
+                    }),
+                    2.0,
+                    -2.0,
+                );
+
+                if last {
+                    row_el
+                } else {
+                    col().w_full().child(row_el).child(hairline(&k))
+                }
+            },
+        )
+}
+
+fn fmt_hms_padded(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
+    format!("{h:02}:{m:02}:{s:02}")
+}

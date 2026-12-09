@@ -1,0 +1,383 @@
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::Mutex;
+
+use rune::FileHandle;
+use symphonia::core::codecs::CODEC_TYPE_NULL;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::meta::{
+    Limit, MetadataOptions, MetadataRevision, StandardTagKey, StandardVisualKey, Value, Visual,
+};
+use symphonia::core::probe::{Hint, ProbeResult};
+
+use super::LocalChapter;
+use super::sidecar::{Metadata, series_parts, strip_html, year};
+use super::{asf, mp4_chapters};
+
+pub(super) const COVER_LIMIT: usize = 4 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct TrackProbe {
+    pub metadata: Metadata,
+    pub album: String,
+    pub disc: Option<u32>,
+    pub track: Option<u32>,
+    pub has_cover: bool,
+}
+
+pub(super) fn track(file: &FileHandle) -> TrackProbe {
+    if is_wma(file)
+        && let Some(probe) = asf::probe(file)
+    {
+        return probe;
+    }
+    let mp4 = file.extension().is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "m4b" | "m4a" | "mp4" | "alac"
+        )
+    });
+    let mut book = TrackProbe::default();
+    if mp4 && let Ok(mut reader) = open(file) {
+        let len = reader.byte_len();
+        let info = mp4_chapters::read(&mut reader, len);
+        book.metadata.chapters = info.chapters;
+        if let Some(mut result) = demux(file, info.front_loaded) {
+            inspect(&mut result, &mut book);
+        }
+    } else if let Some(mut result) = demux(file, false) {
+        inspect(&mut result, &mut book);
+    }
+    book
+}
+
+fn inspect(result: &mut ProbeResult, book: &mut TrackProbe) {
+    let mut tags = Vec::new();
+    if let Some(rev) = result.format.metadata().skip_to_latest() {
+        tags.extend_from_slice(rev.tags());
+        book.has_cover |= best_cover(rev).is_some();
+    }
+    if let Some(mut meta) = result.metadata.get()
+        && let Some(rev) = meta.skip_to_latest()
+    {
+        tags.extend_from_slice(rev.tags());
+        book.has_cover |= best_cover(rev).is_some();
+    }
+    let std = |key| {
+        tags.iter()
+            .filter(|tag| tag.std_key == Some(key))
+            .find_map(|tag| text(&tag.value))
+    };
+    let custom = |keys: &[&str]| {
+        tags.iter().find_map(|tag| {
+            let key = tag
+                .key
+                .rsplit(':')
+                .next()?
+                .trim()
+                .to_ascii_lowercase()
+                .replace(['_', ' '], "-");
+            keys.contains(&key.as_str())
+                .then(|| text(&tag.value))
+                .flatten()
+        })
+    };
+    use StandardTagKey as Key;
+    let (series, pos) = series_parts(
+        &custom(&["series"])
+            .or_else(|| std(Key::ContentGroup))
+            .unwrap_or_default(),
+    );
+    book.album = std(Key::Album).unwrap_or_default();
+    book.disc = std(Key::DiscNumber).and_then(|v| tag_number(&v));
+    book.track = std(Key::TrackNumber).and_then(|v| tag_number(&v));
+    let duration = result
+        .format
+        .tracks()
+        .iter()
+        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+        .and_then(|track| {
+            let params = &track.codec_params;
+            let frames = params.n_frames?;
+            if let Some(base) = params.time_base {
+                let time = base.calc_time(frames);
+                Some(time.seconds as f64 + time.frac)
+            } else {
+                let rate = params.sample_rate?.max(1);
+                Some(frames as f64 / f64::from(rate))
+            }
+        })
+        .unwrap_or(0.0);
+    let tags = Metadata {
+        title: std(Key::TrackTitle).unwrap_or_default(),
+        subtitle: std(Key::TrackSubtitle).unwrap_or_default(),
+        author: custom(&["author"])
+            .or_else(|| std(Key::AlbumArtist))
+            .or_else(|| std(Key::Artist))
+            .unwrap_or_default(),
+        narrator: custom(&["narrator", "narrators", "read-by"])
+            .or_else(|| std(Key::Composer))
+            .or_else(|| std(Key::Writer))
+            .unwrap_or_default(),
+        description: strip_html(
+            &std(Key::Description)
+                .or_else(|| std(Key::Comment))
+                .unwrap_or_default(),
+        ),
+        series,
+        series_position: custom(&[
+            "series-part",
+            "series-position",
+            "seriespart",
+            "seriesposition",
+        ])
+        .unwrap_or(pos),
+        genres: tags
+            .iter()
+            .filter(|tag| tag.std_key == Some(Key::Genre))
+            .filter_map(|tag| text(&tag.value))
+            .collect(),
+        year: year(
+            &std(Key::Date)
+                .or_else(|| std(Key::ReleaseDate))
+                .unwrap_or_default(),
+        ),
+        duration,
+        chapters: Vec::new(),
+    };
+    book.metadata.fill(tags);
+}
+
+fn text(value: &Value) -> Option<String> {
+    if matches!(value, Value::Binary(_) | Value::Flag) {
+        return None;
+    }
+    let val = value.to_string();
+    let val = val.trim_matches(['\0', ' ', '\t', '\r', '\n']);
+    (!val.is_empty()).then(|| val.to_owned())
+}
+
+pub(super) fn tag_number(value: &str) -> Option<u32> {
+    value
+        .split('/')
+        .next()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)
+}
+
+pub(super) fn embedded_cover(file: &FileHandle) -> Option<Vec<u8>> {
+    if is_wma(file)
+        && let Some(cover) = asf::cover(file)
+    {
+        return Some(cover);
+    }
+    let mp4 = file.extension().is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "m4b" | "m4a" | "mp4" | "alac"
+        )
+    });
+    let front_loaded = file.path().is_none()
+        && mp4
+        && open(file).is_ok_and(|mut input| {
+            let len = input.byte_len();
+            mp4_chapters::front_loaded(&mut input, len)
+        });
+    let mut result = demux(file, front_loaded)?;
+    let mut format_meta = result.format.metadata();
+    let meta = format_meta.skip_to_latest().and_then(best_cover);
+    let mut probe_meta = result.metadata.get();
+    let probe = probe_meta
+        .as_mut()
+        .and_then(|meta| meta.skip_to_latest())
+        .and_then(best_cover);
+    [meta, probe]
+        .into_iter()
+        .flatten()
+        .max_by_key(|visual| cover_rank(visual))
+        .map(|cover| cover.data.to_vec())
+}
+
+fn is_wma(file: &FileHandle) -> bool {
+    file.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wma"))
+}
+
+fn best_cover(rev: &MetadataRevision) -> Option<&Visual> {
+    rev.visuals()
+        .iter()
+        .filter(|visual| {
+            cover_rank(visual) > 0 && !visual.data.is_empty() && visual.data.len() <= COVER_LIMIT
+        })
+        .max_by_key(|visual| cover_rank(visual))
+}
+
+fn cover_rank(visual: &Visual) -> u8 {
+    match visual.usage {
+        Some(StandardVisualKey::FrontCover) => 2,
+        None => 1,
+        _ => 0,
+    }
+}
+
+fn demux(file: &FileHandle, front_loaded: bool) -> Option<ProbeResult> {
+    let mut media = open(file).ok()?;
+    if let Input::Provider(provider) = &mut media {
+        if front_loaded {
+            provider.seekable = false;
+        } else if provider.len.is_none() {
+            provider.seek(SeekFrom::End(0)).ok()?;
+            provider.seek(SeekFrom::Start(0)).ok()?;
+        }
+    }
+    let mut hint = Hint::new();
+    if let Some(ext) = file.extension() {
+        hint.with_extension(&ext.to_ascii_lowercase());
+    }
+    if let Some(mime) = file.mime() {
+        hint.mime_type(mime);
+    }
+    let options = MetadataOptions {
+        limit_metadata_bytes: Limit::Maximum(COVER_LIMIT),
+        limit_visual_bytes: Limit::Maximum(COVER_LIMIT),
+    };
+    let stream = MediaSourceStream::new(Box::new(media), MediaSourceStreamOptions::default());
+    symphonia::default::get_probe()
+        .format(&hint, stream, &FormatOptions::default(), &options)
+        .ok()
+}
+
+enum Input {
+    Path(File),
+    Provider(ProviderStream),
+}
+
+fn open(file: &FileHandle) -> io::Result<Input> {
+    if let Some(path) = file.path() {
+        return File::open(path).map(Input::Path);
+    }
+    Ok(Input::Provider(ProviderStream {
+        file: file.clone(),
+        reader: Mutex::new(file.reader()?),
+        len: file.size(),
+        pos: 0,
+        seekable: true,
+    }))
+}
+
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Path(file) => file.read(buf),
+            Self::Provider(file) => file.read(buf),
+        }
+    }
+}
+
+impl Seek for Input {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Path(file) => file.seek(to),
+            Self::Provider(file) => file.seek(to),
+        }
+    }
+}
+
+impl MediaSource for Input {
+    fn is_seekable(&self) -> bool {
+        match self {
+            Self::Path(_) => true,
+            Self::Provider(file) => file.seekable,
+        }
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        match self {
+            Self::Path(file) => file.metadata().ok().map(|m| m.len()),
+            Self::Provider(file) => file.len,
+        }
+    }
+}
+
+// Rune's provider readers expose Read, not Seek. Restart only for backward skips; never buffer a book.
+struct ProviderStream {
+    file: FileHandle,
+    reader: Mutex<Box<dyn Read + Send>>,
+    len: Option<u64>,
+    pos: u64,
+    seekable: bool,
+}
+
+impl Read for ProviderStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let bytes = self
+            .reader
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
+            .read(buf)?;
+        self.pos += bytes as u64;
+        Ok(bytes)
+    }
+}
+
+impl Seek for ProviderStream {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(pos) => Some(pos),
+            SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
+            SeekFrom::End(delta) => {
+                if self.len.is_none() {
+                    io::copy(self, &mut io::sink())?;
+                    self.len = Some(self.pos);
+                }
+                self.len.and_then(|len| len.checked_add_signed(delta))
+            }
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        if target < self.pos {
+            let reader = self.file.reader()?;
+            *self
+                .reader
+                .get_mut()
+                .unwrap_or_else(|error| error.into_inner()) = reader;
+            self.pos = 0;
+        }
+        if target > self.pos {
+            let skip = target - self.pos;
+            if io::copy(&mut self.take(skip), &mut io::sink())? != skip {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        Ok(self.pos)
+    }
+}
+
+pub(super) fn finish_chapters(mut chapters: Vec<LocalChapter>, duration: f64) -> Vec<LocalChapter> {
+    chapters.retain(|chapter| {
+        chapter.start.is_finite()
+            && chapter.start >= 0.0
+            && (duration == 0.0 || chapter.start < duration)
+    });
+    chapters.sort_by(|a, b| a.start.total_cmp(&b.start));
+    chapters.dedup_by(|a, b| a.start == b.start);
+    for index in 0..chapters.len() {
+        let boundary = chapters
+            .get(index + 1)
+            .map(|chapter| chapter.start)
+            .or_else(|| (duration > 0.0).then_some(duration));
+        let chapter = &mut chapters[index];
+        chapter.id = index as u32;
+        if chapter.title.is_empty() {
+            chapter.title = format!("Chapter {}", index + 1);
+        }
+        if chapter.end <= chapter.start || !chapter.end.is_finite() {
+            chapter.end = boundary.unwrap_or(chapter.start);
+        } else if let Some(boundary) = boundary {
+            chapter.end = chapter.end.min(boundary);
+        }
+    }
+    chapters
+}

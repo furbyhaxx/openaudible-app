@@ -1,0 +1,238 @@
+use rune::{col, icon, row, text, Cursor, El, Icon, TextStyle};
+use rune_kit::Kit;
+
+use super::{margins, viewport};
+use crate::model::{CollectionKind, Route};
+use crate::state::ActiveDialog;
+use crate::State;
+
+pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
+    let pad = margins(width);
+
+    let new_list_btn = k.focus_ring(
+        k.interactive(
+            row()
+                .key("new-list-btn")
+                .min_h(44.0)
+                .px(16.0)
+                .gap(8.0)
+                .center()
+                .radius(999.0)
+                .fill(k.c.layer_01)
+                .border(1.25, k.c.border_strong)
+                .role("button")
+                .label(crate::t!("library.new_list"))
+                .cursor(Cursor::Pointer)
+                .child(
+                    icon(&rune_icons::FOLDER_PLUS, 17.0)
+                        .color(k.c.text_base)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(crate::t!("library.new_list"))
+                        .font(TextStyle::new(14.0, 650.0).lh(18.0))
+                        .color(k.c.text_base)
+                        .a11y_hidden(),
+                )
+                .on_press(|s: &mut State| {
+                    s.list_name_input = rune::TextEdit::new("");
+                    s.active_dialog = Some(ActiveDialog::NewList);
+                }),
+        ),
+        2.0,
+        -2.0,
+    );
+
+    let mut rows = col()
+        .w_full()
+        .px(pad)
+        .pt(12.0)
+        .pb(bottom_pad)
+        .gap(14.0)
+        .child(row().w_full().center_y().child(new_list_btn))
+        .child(list_tile_card(
+            "list-favorites",
+            crate::t!("library.favorites"),
+            crate::tp!("count.titles", s.favorites.len()),
+            &rune_icons::HEART,
+            None,
+            k,
+            |s| s.open_route(Route::Collection(CollectionKind::Favorites)),
+        ))
+        .child(list_tile_card(
+            "list-queue",
+            crate::t!("library.up_next"),
+            crate::tp!("count.titles", s.queue.len()),
+            &rune_icons::LIST_MUSIC,
+            None,
+            k,
+            |s| s.open_route(Route::Collection(CollectionKind::Queue)),
+        ))
+        .child(list_tile_card(
+            "list-series",
+            crate::t!("library.series"),
+            crate::tp!("count.series", s.series_groups().len()),
+            &rune_icons::LAYOUT_GRID,
+            None,
+            k,
+            |s| s.open_route(Route::Series),
+        ))
+        .child(list_tile_card(
+            "list-authors",
+            crate::t!("library.authors"),
+            crate::tp!("count.authors", s.author_groups().len()),
+            &rune_icons::USER,
+            None,
+            k,
+            |s| s.open_route(Route::Authors),
+        ))
+        .child(list_tile_card(
+            "list-genres",
+            crate::t!("library.genres"),
+            crate::tp!("count.genres", s.genre_groups().len()),
+            &rune_icons::TAGS,
+            None,
+            k,
+            |s| s.open_route(Route::Genres),
+        ));
+
+    for custom in &s.custom_lists {
+        let id = custom.id.clone();
+        let rename_id = custom.id.clone();
+        let rename_name = custom.name.clone();
+        let del_id = custom.id.clone();
+        let trailing = row()
+            .center_y()
+            .gap(2.0)
+            .child(
+                k.focus_ring(
+                    k.interactive(
+                        row()
+                            .key(format!("rename-list-{rename_id}"))
+                            .size(44.0, 44.0)
+                            .center()
+                            .radius(999.0)
+                            .role("button")
+                            .label(crate::tf!("library.rename_item", "name" => custom.name))
+                            .cursor(Cursor::Pointer)
+                            .child(
+                                icon(&rune_icons::PENCIL, 16.0)
+                                    .color(k.c.icon_muted)
+                                    .a11y_hidden(),
+                            )
+                            .on_press(move |s: &mut State| {
+                                s.list_name_input = rune::TextEdit::new(&rename_name);
+                                s.active_dialog = Some(ActiveDialog::RenameList(rename_id.clone()));
+                            }),
+                    ),
+                    2.0,
+                    -2.0,
+                ),
+            )
+            .child(
+                k.focus_ring(
+                    k.interactive(
+                        row()
+                            .key(format!("delete-list-{del_id}"))
+                            .size(44.0, 44.0)
+                            .center()
+                            .radius(999.0)
+                            .role("button")
+                            .label(crate::tf!("library.delete_item", "name" => custom.name))
+                            .cursor(Cursor::Pointer)
+                            .child(
+                                icon(&rune_icons::TRASH_2, 16.0)
+                                    .color(k.c.icon_muted)
+                                    .a11y_hidden(),
+                            )
+                            .on_press_tx(move |s: &mut State, tx| s.delete_list(&del_id, tx)),
+                    ),
+                    2.0,
+                    -2.0,
+                ),
+            );
+
+        rows = rows.child(list_tile_card(
+            &format!("custom-list-{}", custom.id),
+            &custom.name,
+            crate::tp!("count.titles", custom.book_ids.len()),
+            &rune_icons::LIST,
+            Some(trailing),
+            k,
+            move |s| s.open_route(Route::Collection(CollectionKind::CustomList(id.clone()))),
+        ));
+    }
+
+    viewport("library-lists", rows)
+}
+
+fn list_tile_card(
+    key: &str,
+    title: &str,
+    subtitle: String,
+    symbol: &'static Icon,
+    trailing: Option<El>,
+    k: &Kit,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    let main = k.focus_ring(
+        k.interactive(
+            row()
+                .key(key)
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(64.0)
+                .gap(14.0)
+                .center_y()
+                .radius(14.0)
+                .role("button")
+                .label(title)
+                .cursor(Cursor::Pointer)
+                .child(
+                    row()
+                        .size(58.0, 58.0)
+                        .center()
+                        .radius(14.0)
+                        .continuous_corners()
+                        .gradient(k.c.layer_03, k.c.layer_01)
+                        .border(0.75, k.c.border_muted)
+                        .a11y_hidden()
+                        .child(icon(symbol, 24.0).color(k.c.text_base)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(
+                            text(title.to_string())
+                                .font(TextStyle::new(16.0, 650.0).lh(20.0))
+                                .color(k.c.text_base)
+                                .truncate()
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            text(subtitle)
+                                .font(TextStyle::new(13.0, 450.0).lh(17.0))
+                                .color(k.c.text_muted)
+                                .truncate()
+                                .a11y_hidden(),
+                        ),
+                )
+                .on_press(on_press),
+        ),
+        2.0,
+        -2.0,
+    );
+
+    row()
+        .w_full()
+        .center_y()
+        .gap(4.0)
+        .child(main)
+        .child(trailing.unwrap_or_else(|| {
+            icon(&rune_icons::CHEVRON_RIGHT, 18.0)
+                .color(k.c.icon_muted)
+                .a11y_hidden()
+        }))
+}

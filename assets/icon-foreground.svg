@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="amber" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FFC247"/>
+      <stop offset="52%" stop-color="#F7991C"/>
+      <stop offset="100%" stop-color="#D96E00"/>
+    </linearGradient>
+    <linearGradient id="pageLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF7EB"/>
+      <stop offset="100%" stop-color="#EAD8C0"/>
+    </linearGradient>
+    <linearGradient id="pageRight" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF4E3"/>
+      <stop offset="100%" stop-color="#DFC9AA"/>
+    </linearGradient>
+  </defs>
+  <!-- Scaled to Android adaptive icon safe zone (~66% center) -->
+  <g transform="translate(512 512) scale(0.72) translate(-512 -512)">
+    <path d="M 392 314 Q 512 246 632 314" fill="none" stroke="#FFA933" stroke-width="22" stroke-linecap="round" stroke-opacity="0.48"/>
+    <path d="M 432 372 Q 512 326 592 372" fill="none" stroke="#FFC247" stroke-width="22" stroke-linecap="round" stroke-opacity="0.78"/>
+    <path d="M 228 532 C 228 326, 354 198, 512 198 C 670 198, 796 326, 796 532"
+          fill="none" stroke="url(#amber)" stroke-width="62" stroke-linecap="round"/>
+    <rect x="172" y="486" width="108" height="236" rx="54" fill="url(#amber)"/>
+    <rect x="256" y="518" width="38" height="172" rx="19" fill="#0B1623" fill-opacity="0.6"/>
+    <rect x="744" y="486" width="108" height="236" rx="54" fill="url(#amber)"/>
+    <rect x="730" y="518" width="38" height="172" rx="19" fill="#0B1623" fill-opacity="0.6"/>
+    <path d="M 512 508 C 464 466, 386 458, 326 482 L 326 740 C 386 716, 464 724, 512 764 Z"
+          fill="url(#pageLeft)"/>
+    <path d="M 512 508 C 560 466, 638 458, 698 482 L 698 740 C 638 716, 560 724, 512 764 Z"
+          fill="url(#pageRight)"/>
+    <path d="M 512 508 L 512 764" stroke="#B58E63" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 314 756 C 382 732, 462 742, 512 786 C 562 742, 642 732, 710 756"
+          fill="none" stroke="url(#amber)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 564 562 L 642 610 L 564 658 Z" fill="#F7991C"/>
+  </g>
+</svg>

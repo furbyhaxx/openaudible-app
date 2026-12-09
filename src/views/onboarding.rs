@@ -1,0 +1,468 @@
+use rune::{col, icon, row, text, Cursor, El, TextStyle};
+use rune_kit::Kit;
+
+use super::onboarding_parts::{
+    back_bar, busy_status, choice_card, configured_pills, error_banner, form_field, hero_header,
+    primary_cta, secondary_btn, step_header,
+};
+use super::viewport;
+use crate::local::GroupingMode;
+use crate::sources::{grouping_hint, grouping_key, grouping_label, SourceKind, SourceStatus};
+use crate::state::OnboardingStep;
+use crate::theme::{active_tab_blue, body, heading};
+use crate::State;
+
+pub fn render(s: &State, k: &Kit, compact: bool) -> El {
+    let content = match s.onboarding.step {
+        OnboardingStep::Welcome => render_welcome(s, k, compact),
+        OnboardingStep::AddLocal => render_add_local(s, k, compact),
+        OnboardingStep::AddServer => render_add_server(s, k, compact),
+        OnboardingStep::Ready => render_ready(s, k, compact),
+    };
+
+    viewport(
+        "onboarding",
+        col()
+            .w_full()
+            .items_center()
+            .px(if compact { 20.0 } else { 40.0 })
+            .pt(if compact { 14.0 } else { 48.0 })
+            .pb(44.0)
+            .child(content),
+    )
+}
+
+fn render_welcome(s: &State, k: &Kit, compact: bool) -> El {
+    let sources = s.configured_sources();
+    let web = cfg!(target_arch = "wasm32");
+
+    let mut form = col()
+        .w_full()
+        .max_w(440.0)
+        .gap(if compact { 14.0 } else { 18.0 });
+
+    if s.onboarding.return_to_app {
+        form = form.child(back_bar(crate::t!("onboarding.back_to_library"), k, |s| {
+            s.close_onboarding()
+        }));
+    }
+
+    form = form
+        .child(hero_header(
+            crate::t!("app.name"),
+            crate::t!("onboarding.welcome_subtitle"),
+            k,
+            compact,
+        ))
+        .child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(choice_card(
+                    "onboard-local",
+                    crate::t!("onboarding.local_title"),
+                    if web {
+                        crate::t!("onboarding.local_web_desc")
+                    } else {
+                        crate::t!("onboarding.local_desc")
+                    },
+                    &rune_icons::FOLDER,
+                    web,
+                    k,
+                    |s| s.open_add_local_wizard(s.onboarding.return_to_app),
+                ))
+                .child(choice_card(
+                    "onboard-server",
+                    crate::t!("onboarding.server_title"),
+                    crate::t!("onboarding.server_desc"),
+                    &rune_icons::SERVER,
+                    false,
+                    k,
+                    |s| s.open_add_server_wizard(s.onboarding.return_to_app),
+                ))
+                .child(choice_card(
+                    "use-demo",
+                    crate::t!("onboarding.demo_title"),
+                    crate::t!("onboarding.demo_desc"),
+                    &rune_icons::BOOK_HEADPHONES,
+                    false,
+                    k,
+                    State::use_demo,
+                )),
+        );
+
+    if !sources.is_empty() {
+        form = form.child(configured_pills(&sources, k)).child(primary_cta(
+            "start-listening",
+            crate::t!("onboarding.start_listening"),
+            false,
+            k,
+            |s, _| s.close_onboarding(),
+        ));
+    }
+
+    form
+}
+
+fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
+    let busy = s.onboarding.busy;
+    let grouping = s.onboarding.local_grouping;
+    let blue = active_tab_blue(k.dark);
+
+    let browse_btn = k.focus_ring(
+        k.interactive(
+            row()
+                .key("browse-local-folder")
+                .w_full()
+                .min_h(48.0)
+                .px(16.0)
+                .gap(10.0)
+                .center()
+                .radius(14.0)
+                .continuous_corners()
+                .fill(k.c.layer_02)
+                .border(1.25, k.c.border_strong)
+                .role("button")
+                .label(crate::t!("onboarding.browse_folder"))
+                .disabled(busy)
+                .cursor(if busy {
+                    Cursor::Default
+                } else {
+                    Cursor::Pointer
+                })
+                .child(
+                    icon(&rune_icons::FOLDER_OPEN, 18.0)
+                        .color(k.c.text_accent)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(crate::t!("onboarding.browse_folder_ellipsis"))
+                        .font(TextStyle::new(15.0, 600.0).lh(20.0))
+                        .color(k.c.text_base)
+                        .a11y_hidden(),
+                )
+                .on_press_tx(State::browse_local_folder),
+        ),
+        2.0,
+        -2.0,
+    );
+
+    let modes = [
+        GroupingMode::Auto,
+        GroupingMode::PerFile,
+        GroupingMode::PerDirectory,
+    ];
+    let grouping_row = row()
+        .w_full()
+        .gap(8.0)
+        .children(modes.into_iter().map(|mode| {
+            let active = grouping == mode;
+            let key_suffix = grouping_key(mode);
+            let label = grouping_label(mode);
+            k.focus_ring(
+                k.interactive(
+                    row()
+                        .key(format!("grouping-{key_suffix}"))
+                        .grow(1.0)
+                        .min_h(44.0)
+                        .px(10.0)
+                        .center()
+                        .radius(12.0)
+                        .continuous_corners()
+                        .fill(if active {
+                            blue.alpha(if k.dark { 0.22 } else { 0.14 })
+                        } else {
+                            k.c.layer_02
+                        })
+                        .border(1.25, if active { blue } else { k.c.border_muted })
+                        .role("button")
+                        .label(crate::tf!("grouping.label_a11y", "label" => label))
+                        .checked(active)
+                        .cursor(Cursor::Pointer)
+                        .child(
+                            text(label)
+                                .font(TextStyle::new(13.5, 600.0).lh(18.0))
+                                .color(k.c.text_base)
+                                .truncate()
+                                .a11y_hidden(),
+                        )
+                        .on_press(move |s: &mut State| s.set_local_grouping(mode)),
+                ),
+                2.0,
+                -2.0,
+            )
+        }));
+
+    col()
+        .w_full()
+        .max_w(440.0)
+        .gap(if compact { 12.0 } else { 14.0 })
+        .child(back_bar(crate::t!("app.back"), k, State::onboarding_back))
+        .child(step_header(
+            &rune_icons::FOLDER,
+            crate::t!("onboarding.add_local_title"),
+            crate::t!("onboarding.add_local_subtitle"),
+            k,
+            compact,
+        ))
+        .child(browse_btn)
+        .child(form_field(
+            &s.onboarding.local_path,
+            crate::t!("onboarding.folder_path"),
+            crate::t!("onboarding.folder_path_placeholder"),
+            "local-folder-path",
+            false,
+            busy,
+            k,
+            |s| &mut s.onboarding.local_path,
+            Some(State::submit_local_source),
+        ))
+        .child(form_field(
+            &s.onboarding.local_name,
+            crate::t!("onboarding.library_name"),
+            crate::t!("onboarding.library_name_placeholder"),
+            "local-folder-name",
+            false,
+            busy,
+            k,
+            |s| &mut s.onboarding.local_name,
+            Some(State::submit_local_source),
+        ))
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(crate::t!("onboarding.layout_grouping"))
+                        .font(TextStyle::new(13.0, 500.0).lh(17.0))
+                        .color(k.c.text_muted),
+                )
+                .child(grouping_row)
+                .child(
+                    text(grouping_hint(grouping))
+                        .font(TextStyle::new(12.5, 400.0).lh(17.0))
+                        .color(k.c.text_muted)
+                        .wrap(),
+                ),
+        )
+        .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
+        .child(
+            col()
+                .w_full()
+                .pt(4.0)
+                .gap(8.0)
+                .child(primary_cta(
+                    "scan-add-local",
+                    if busy {
+                        crate::t!("onboarding.scanning")
+                    } else {
+                        crate::t!("onboarding.scan_add_folder")
+                    },
+                    busy,
+                    k,
+                    State::submit_local_source,
+                ))
+                .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k))),
+        )
+}
+
+fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
+    let busy = s.onboarding.busy;
+    let gap = if compact { 8.0 } else { 12.0 };
+
+    col()
+        .w_full()
+        .max_w(400.0)
+        .gap(gap)
+        .child(back_bar(crate::t!("app.back"), k, State::onboarding_back))
+        .child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(heading(
+                    crate::t!("onboarding.connect_server"),
+                    if compact { 22.0 } else { 26.0 },
+                    k,
+                ))
+                .child(body(crate::t!("onboarding.connect_server_subtitle"), k)),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(if compact { 8.0 } else { 10.0 })
+                .child(form_field(
+                    &s.onboarding.server_name,
+                    crate::t!("onboarding.server_name"),
+                    "Home ABS",
+                    "server-name",
+                    false,
+                    busy,
+                    k,
+                    |s| &mut s.onboarding.server_name,
+                    None,
+                ))
+                .child(form_field(
+                    &s.onboarding.server_url,
+                    crate::t!("onboarding.server_url"),
+                    "https://audiobooks.example.com",
+                    "server-url",
+                    false,
+                    busy,
+                    k,
+                    |s| &mut s.onboarding.server_url,
+                    None,
+                ))
+                .child(form_field(
+                    &s.onboarding.username,
+                    crate::t!("onboarding.username"),
+                    crate::t!("onboarding.username"),
+                    "username",
+                    false,
+                    busy,
+                    k,
+                    |s| &mut s.onboarding.username,
+                    None,
+                ))
+                .child(form_field(
+                    &s.onboarding.password,
+                    crate::t!("onboarding.password"),
+                    crate::t!("onboarding.password"),
+                    "password",
+                    true,
+                    busy,
+                    k,
+                    |s| &mut s.onboarding.password,
+                    Some(State::submit_server_source),
+                )),
+        )
+        .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
+        .child(
+            col()
+                .w_full()
+                .pt(4.0)
+                .gap(8.0)
+                .child(primary_cta(
+                    "sign-in",
+                    if busy {
+                        crate::t!("onboarding.connecting")
+                    } else {
+                        crate::t!("onboarding.test_connect")
+                    },
+                    busy,
+                    k,
+                    State::submit_server_source,
+                ))
+                .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k))),
+        )
+}
+
+fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
+    let sources = s.configured_sources();
+    let total: usize = sources
+        .iter()
+        .map(|src| match src.status {
+            SourceStatus::Ready { count } => count,
+            SourceStatus::Enriching { total, .. } => total,
+            _ => 0,
+        })
+        .sum();
+    let books_str = crate::tp!("count.audiobooks", total);
+    let sources_str = crate::tp!("count.sources", sources.len());
+    let subtitle = crate::tf!(
+        "onboarding.ready_subtitle",
+        "books" => books_str,
+        "sources" => sources_str,
+    );
+
+    let mut cards = col().w_full().gap(8.0);
+    for src in &sources {
+        let icon_sym = match src.kind {
+            SourceKind::Local => &rune_icons::FOLDER,
+            SourceKind::Server => &rune_icons::SERVER,
+            SourceKind::Demo => &rune_icons::BOOK_HEADPHONES,
+        };
+        cards = cards.child(
+            row()
+                .key(format!("ready-src-{}", src.id))
+                .w_full()
+                .px(14.0)
+                .py(12.0)
+                .gap(12.0)
+                .center_y()
+                .radius(14.0)
+                .continuous_corners()
+                .fill(k.c.layer_01)
+                .border(1.0, k.c.border_muted)
+                .child(
+                    row()
+                        .size(36.0, 36.0)
+                        .center()
+                        .radius(10.0)
+                        .fill(k.c.bg_accent.alpha(0.16))
+                        .a11y_hidden()
+                        .child(icon(icon_sym, 18.0).color(k.c.text_accent)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(src.name.clone())
+                                .font(TextStyle::new(15.0, 650.0).lh(19.0))
+                                .color(k.c.text_base)
+                                .truncate(),
+                        )
+                        .child(
+                            text(format!("{} · {}", src.status.summary(), src.detail))
+                                .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                                .color(k.c.text_muted)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    icon(&rune_icons::CHECK_CIRCLE_2, 18.0)
+                        .color(k.c.text_accent)
+                        .a11y_hidden(),
+                ),
+        );
+    }
+
+    col()
+        .w_full()
+        .max_w(440.0)
+        .gap(if compact { 14.0 } else { 18.0 })
+        .child(hero_header(
+            crate::t!("onboarding.ready_title"),
+            &subtitle,
+            k,
+            compact,
+        ))
+        .child(cards)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(secondary_btn(
+                    "ready-add-local",
+                    crate::t!("onboarding.add_another_local"),
+                    &rune_icons::FOLDER_PLUS,
+                    k,
+                    |s| s.open_add_local_wizard(false),
+                ))
+                .child(secondary_btn(
+                    "ready-add-server",
+                    crate::t!("onboarding.add_another_server"),
+                    &rune_icons::SERVER,
+                    k,
+                    |s| s.open_add_server_wizard(false),
+                )),
+        )
+        .child(primary_cta(
+            "start-listening",
+            crate::t!("onboarding.start_listening"),
+            false,
+            k,
+            |s, _| s.close_onboarding(),
+        ))
+}

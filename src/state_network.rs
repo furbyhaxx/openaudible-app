@@ -1,0 +1,582 @@
+use std::collections::VecDeque;
+
+use rune::{AppHandle, TextEdit, Tx};
+
+use super::storage::{self, background};
+use super::State;
+use crate::api::{Client, Error, PlaySession};
+use crate::model::Book;
+use crate::player::{local_track_at, resolve_local_track_path};
+use crate::sources::{SourceKind, tag_server_book};
+
+const MAX_DETAILS: usize = 24;
+
+#[derive(Default)]
+pub(super) struct ProgressSync {
+    pending: VecDeque<ProgressJob>,
+    inflight: bool,
+    last: Option<(String, i64, f64)>,
+}
+
+struct ProgressJob {
+    client: Client,
+    connection: u64,
+    remote_id: String,
+    position: f64,
+    duration: f64,
+    finished: Option<bool>,
+}
+
+impl State {
+    pub fn on_ready(&mut self, handle: AppHandle<Self>, _tx: &mut Tx) {
+        self.handle = Some(handle.clone());
+        self.network_status = rune::connectivity::current();
+        if self._net_sub.is_none() {
+            let wake = handle.clone();
+            self._net_sub = Some(rune::connectivity::subscribe(move || {
+                let status = rune::connectivity::current();
+                wake.update_if(move |state, _| {
+                    if state.network_status != status {
+                        state.network_status = status;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }));
+        }
+        if self.demo_scene {
+            return;
+        }
+        let attempt = self.connection_seq;
+        background("start", async move {
+            let loaded = storage::load();
+            let auto = std::env::var("OPENAUDIBLE_AUTO_LOGIN").as_deref() == Ok("1");
+            let password = auto
+                .then(|| std::env::var("OPENAUDIBLE_PASSWORD").ok())
+                .flatten();
+            handle.update_if(move |state, tx| {
+                tx.instant();
+                state.apply_storage(loaded.storage, loaded.settings);
+                state.server_sessions = loaded.sessions;
+                if state.connection_seq != attempt {
+                    if state.demo_mode && state.bookmarks.is_empty() {
+                        state.bookmarks = state.storage.demo_bookmarks.clone();
+                    }
+                    return true;
+                }
+                if state.has_configured_sources() {
+                    state.onboarding.open = false;
+                    let local_ids: Vec<String> = state
+                        .local_sources
+                        .iter()
+                        .filter(|s| s.enabled)
+                        .map(|s| s.id.clone())
+                        .collect();
+                    let server_ids: Vec<String> = state
+                        .server_sources
+                        .iter()
+                        .filter(|s| s.enabled)
+                        .map(|s| s.id.clone())
+                        .collect();
+                    for id in local_ids {
+                        state.scan_local_source(&id, tx);
+                    }
+                    for id in server_ids {
+                        state.refresh_server_source(&id, tx);
+                    }
+                } else if let Some(password) = password {
+                    state.onboarding.open = true;
+                    state.onboarding.step = super::OnboardingStep::AddServer;
+                    state.onboarding.server_url = TextEdit::new(crate::api::dev_server());
+                    state.onboarding.username = TextEdit::new("dev");
+                    state.onboarding.password = TextEdit::new(password).secure();
+                    state.submit_server_source(tx);
+                } else if auto {
+                    state.onboarding.open = true;
+                    state.onboarding.step = super::OnboardingStep::AddServer;
+                    state.onboarding.error =
+                        Some("Set OPENAUDIBLE_PASSWORD to use automatic sign-in.".into());
+                }
+                true
+            });
+        });
+    }
+
+    pub fn refresh_library(&mut self, tx: &mut Tx) {
+        self.refresh_all_sources(tx);
+    }
+
+    pub(super) fn request_detail(&mut self, id: String, tx: &mut Tx) {
+        self.detail_seq += 1;
+        self.detail_loading = None;
+        if self.detail_cache.contains_key(&id) {
+            return;
+        }
+        let Some(book) = self.book(&id).cloned() else {
+            return;
+        };
+        if book.has_cover && self.cover(&id).is_none() {
+            match book.source_kind {
+                SourceKind::Local => self.fetch_local_covers(vec![id.clone()]),
+                SourceKind::Server => {
+                    if let Some(remote_id) = &book.remote_id {
+                        self.fetch_server_covers(vec![(
+                            id.clone(),
+                            book.source_id.clone(),
+                            remote_id.clone(),
+                        )]);
+                    }
+                }
+                SourceKind::Demo => {}
+            }
+        }
+        if book.source_kind == SourceKind::Local {
+            if let Some(scanned) = self.scanned_books.get(&id).cloned()
+                && !scanned.metadata_complete
+                && let Some(handle) = self.handle.clone()
+            {
+                let attempt = self.detail_seq;
+                let source_id = book.source_id.clone();
+                let source_name = book.source_name.clone();
+                self.detail_loading = Some(id.clone());
+                background("local-detail", async move {
+                    let enriched = crate::local::probe_book_on_demand(&scanned);
+                    handle.update_if(move |state, _| {
+                        if state.detail_seq == attempt {
+                            state.detail_loading = None;
+                        }
+                        if !state.local_sources.iter().any(|s| s.id == source_id) {
+                            return false;
+                        }
+                        let updated = crate::sources::book_from_scanned(
+                            &enriched,
+                            &source_name,
+                            state.local_progress.get(&enriched.id),
+                        );
+                        if updated.has_cover && state.cover(&enriched.id).is_none() {
+                            state.fetch_local_covers(vec![enriched.id.clone()]);
+                        }
+                        if let Some(list) = state.source_books.get_mut(&source_id)
+                            && let Some(slot) = list.iter_mut().find(|b| b.id == enriched.id)
+                        {
+                            *slot = updated.clone();
+                        }
+                        state.scanned_books.insert(enriched.id.clone(), enriched);
+                        state.cache_detail(updated);
+                        state.rebuild_merged_catalog();
+                        true
+                    });
+                });
+            }
+            return;
+        }
+        if book.source_kind != SourceKind::Server {
+            return;
+        }
+        let Some(remote_id) = book.remote_id.clone() else {
+            return;
+        };
+        let (Some(handle), Some(client)) = (self.handle.clone(), self.client_for(&book.source_id))
+        else {
+            return;
+        };
+        let source_id = book.source_id.clone();
+        let source_name = book.source_name.clone();
+        let attempt = self.detail_seq;
+        self.detail_loading = Some(id.clone());
+        if !background("detail", async move {
+            let result = client.fetch_item_detail(&remote_id).await;
+            handle.update_if(move |state, tx| {
+                if state.detail_seq != attempt {
+                    return false;
+                }
+                state.detail_loading = None;
+                match result {
+                    Ok(raw) => state.cache_detail(tag_server_book(raw, &source_id, &source_name)),
+                    Err(error) => state.toast(error.to_string(), tx),
+                }
+                true
+            });
+        }) {
+            self.detail_loading = None;
+            self.toast(crate::t!("toast.could_not_load_details"), tx);
+        }
+    }
+
+    fn cache_detail(&mut self, mut detail: Book) {
+        if let Some(book) = self.books.iter().find(|book| book.id == detail.id) {
+            detail.position = book.position;
+            detail.finished = book.finished;
+        }
+        self.detail_order.retain(|id| *id != detail.id);
+        while self.detail_order.len() >= MAX_DETAILS {
+            if let Some(id) = self.detail_order.pop_front() {
+                self.detail_cache.remove(&id);
+            }
+        }
+        self.detail_order.push_back(detail.id.clone());
+        self.detail_cache.insert(detail.id.clone(), detail);
+    }
+
+    pub fn play_book(&mut self, id: &str, at: Option<f64>, tx: &mut Tx) {
+        if self.play_loading.as_deref() == Some(id) {
+            return;
+        }
+        request_playback_notification_permission();
+        if self.player.book().is_some_and(|book| book.id == id) && self.player.error.is_none() {
+            self.play_seq += 1;
+            self.play_loading = None;
+            if let Some(at) = at {
+                self.player.seek(at);
+            }
+            self.player.play(tx.clock());
+            self.playback_changed(tx);
+            return;
+        }
+        let Some(book) = self.book(id).cloned() else {
+            return;
+        };
+        self.update_book_position();
+        self.sync_progress(tx.clock(), true);
+        match book.source_kind {
+            SourceKind::Demo => {
+                self.player.load_demo(book, tx.clock(), true);
+                if let Some(at) = at {
+                    self.player.seek(at);
+                }
+                self.playback_changed(tx);
+            }
+            SourceKind::Local => self.play_local(book, at, tx),
+            SourceKind::Server => self.play_server(book, at, tx),
+        }
+    }
+
+    fn play_local(&mut self, book: Book, at: Option<f64>, tx: &mut Tx) {
+        let Some(scanned) = self.scanned_books.get(&book.id).cloned() else {
+            self.toast(crate::t!("toast.local_files_missing"), tx);
+            return;
+        };
+        if scanned.tracks.is_empty() {
+            self.toast(crate::t!("toast.no_playable_files"), tx);
+            return;
+        }
+        let start_pos = at
+            .unwrap_or(if book.finished { 0.0 } else { book.position })
+            .clamp(0.0, book.duration.max(0.0));
+        let track_idx = local_track_at(&scanned.tracks, start_pos);
+        let tracks = scanned.tracks.clone();
+        let target_track = tracks[track_idx].clone();
+
+        let Some(handle) = self.handle.clone() else {
+            match resolve_local_track_path(&target_track) {
+                Ok(resolved) => {
+                    if let Err(err) = self.player.play_local_book(
+                        book.clone(),
+                        tracks,
+                        resolved,
+                        track_idx,
+                        at,
+                        tx.clock(),
+                    ) {
+                        self.toast(err, tx);
+                    } else {
+                        self.attach_cached_artwork(&book.id);
+                        self.playback_changed(tx);
+                    }
+                }
+                Err(err) => self.toast(err, tx),
+            }
+            return;
+        };
+
+        let id = book.id.clone();
+        self.play_seq += 1;
+        let attempt = self.play_seq;
+        self.play_loading = Some(id.clone());
+        if !background("play-local", async move {
+            let scanned = if scanned.metadata_complete {
+                scanned
+            } else {
+                crate::local::probe_book_on_demand(&scanned)
+            };
+            let source_name = book.source_name.clone();
+            let source_id = book.source_id.clone();
+            let start_pos = at
+                .unwrap_or(if book.finished { 0.0 } else { book.position })
+                .clamp(0.0, scanned.duration.max(book.duration).max(0.0));
+            let track_idx = local_track_at(&scanned.tracks, start_pos);
+            let tracks = scanned.tracks.clone();
+            let target_track = tracks[track_idx].clone();
+            let resolved = resolve_local_track_path(&target_track);
+            let cover = crate::local::read_cover_bytes(&scanned);
+            handle.update_if(move |state, tx| {
+                if state.play_seq != attempt {
+                    return false;
+                }
+                state.play_loading = None;
+                let updated_book = crate::sources::book_from_scanned(
+                    &scanned,
+                    &source_name,
+                    state.local_progress.get(&scanned.id),
+                );
+                if let Some(list) = state.source_books.get_mut(&source_id)
+                    && let Some(slot) = list.iter_mut().find(|b| b.id == scanned.id)
+                {
+                    *slot = updated_book.clone();
+                }
+                state.scanned_books.insert(scanned.id.clone(), scanned);
+                state.cache_detail(updated_book.clone());
+                state.rebuild_merged_catalog();
+                match resolved {
+                    Ok(path) => {
+                        if let Err(err) = state.player.play_local_book(
+                            updated_book,
+                            tracks,
+                            path,
+                            track_idx,
+                            at,
+                            tx.clock(),
+                        ) {
+                            state.toast(err, tx);
+                        } else {
+                            if let Some(bytes) = cover {
+                                state.store_cover(id.clone(), bytes);
+                            } else {
+                                state.attach_cached_artwork(&id);
+                            }
+                            state.playback_changed(tx);
+                        }
+                    }
+                    Err(err) => state.toast(err, tx),
+                }
+                true
+            });
+        }) {
+            self.play_loading = None;
+            self.toast(crate::t!("toast.could_not_start_local"), tx);
+        }
+    }
+
+    fn play_server(&mut self, book: Book, at: Option<f64>, tx: &mut Tx) {
+        let Some(remote_id) = book.remote_id.clone() else {
+            return;
+        };
+        let (Some(handle), Some(client)) = (self.handle.clone(), self.client_for(&book.source_id))
+        else {
+            self.toast(crate::t!("toast.sign_in_to_play"), tx);
+            return;
+        };
+        let id = book.id.clone();
+        let source_id = book.source_id.clone();
+        let source_name = book.source_name.clone();
+        self.play_seq += 1;
+        let attempt = self.play_seq;
+        self.play_loading = Some(id.clone());
+        if !background("play", async move {
+            let result = prepare_play(&client, book, &remote_id, &source_id, &source_name).await;
+            handle.update_if(move |state, tx| {
+                if state.play_seq != attempt {
+                    return false;
+                }
+                state.play_loading = None;
+                match result {
+                    Ok((book, play)) => {
+                        let id = book.id.clone();
+                        state.cache_detail(book);
+                        let book = state.book(&id).expect("fetched book").clone();
+                        if let Err(error) =
+                            state.player.play_book(book, client, play, at, tx.clock())
+                        {
+                            state.toast(error.to_string(), tx);
+                        } else {
+                            state.attach_cached_artwork(&id);
+                            state.playback_changed(tx);
+                        }
+                    }
+                    Err(error) => state.toast(error.to_string(), tx),
+                }
+                true
+            });
+        }) {
+            self.play_loading = None;
+            self.toast(crate::t!("toast.could_not_start_play"), tx);
+        }
+    }
+
+    fn attach_cached_artwork(&mut self, id: &str) {
+        if let Some((_, _, bytes)) = self.covers.iter().find(|(key, _, _)| key == id) {
+            self.player.set_artwork(id, bytes.to_vec());
+        }
+    }
+
+    pub fn sync_now(&mut self, tx: &mut Tx) {
+        self.update_book_position();
+        self.progress.last = None;
+        self.sync_progress(tx.clock(), true);
+        let has_server = self.player.book().is_some_and(|b| {
+            b.source_kind == SourceKind::Server && self.client_for(&b.source_id).is_some()
+        });
+        self.toast(
+            if has_server {
+                crate::t!("toast.progress_synced")
+            } else {
+                crate::t!("toast.local_progress_saved")
+            },
+            tx,
+        );
+    }
+
+    pub(super) fn sync_explicit_progress(
+        &mut self,
+        id: String,
+        position: f64,
+        duration: f64,
+        finished: Option<bool>,
+    ) {
+        let Some(book) = self.book(&id).cloned() else {
+            return;
+        };
+        if book.source_kind == SourceKind::Local {
+            self.record_local_progress(
+                &id,
+                position,
+                finished.unwrap_or(duration > 0.0 && position >= duration),
+            );
+            return;
+        }
+        if book.source_kind != SourceKind::Server {
+            return;
+        }
+        let (Some(client), Some(remote_id)) = (self.client_for(&book.source_id), book.remote_id)
+        else {
+            return;
+        };
+        let connection = self.connection_seq;
+        self.enqueue_progress(ProgressJob {
+            client,
+            connection,
+            remote_id,
+            position,
+            duration,
+            finished,
+        });
+    }
+
+    pub(super) fn sync_progress(&mut self, now: f64, force: bool) {
+        let Some(book) = self.player.book().cloned() else {
+            return;
+        };
+        let position = self.player.position();
+        let finished = book.duration > 0.0 && position >= book.duration;
+        if book.source_kind == SourceKind::Local {
+            if force
+                || self
+                    .progress
+                    .last
+                    .as_ref()
+                    .is_none_or(|(last_id, sec, time)| {
+                        *last_id != book.id
+                            || (*sec != position.floor() as i64 && now - time >= 5.0)
+                    })
+            {
+                self.progress.last = Some((book.id.clone(), position.floor() as i64, now));
+                self.record_local_progress(&book.id, position, finished);
+            }
+            return;
+        }
+        if book.source_kind != SourceKind::Server {
+            return;
+        }
+        let (Some(client), Some(remote_id)) = (self.client_for(&book.source_id), book.remote_id)
+        else {
+            return;
+        };
+        if self
+            .progress
+            .last
+            .as_ref()
+            .is_some_and(|(last_id, second, time)| {
+                *last_id == book.id
+                    && (*second == position.floor() as i64 || (!force && now - time < 15.0))
+            })
+        {
+            return;
+        }
+        let connection = self.connection_seq;
+        self.progress.last = Some((book.id.clone(), position.floor() as i64, now));
+        self.enqueue_progress(ProgressJob {
+            client,
+            connection,
+            remote_id,
+            position,
+            duration: book.duration,
+            finished: None,
+        });
+    }
+
+    fn enqueue_progress(&mut self, job: ProgressJob) {
+        if let Some(queued) = self.progress.pending.iter_mut().find(|queued| {
+            queued.connection == job.connection && queued.remote_id == job.remote_id
+        }) {
+            *queued = job;
+        } else {
+            self.progress.pending.push_back(job);
+        }
+        self.flush_progress();
+    }
+
+    fn flush_progress(&mut self) {
+        if self.progress.inflight {
+            return;
+        }
+        let (Some(handle), Some(job)) = (self.handle.clone(), self.progress.pending.pop_front())
+        else {
+            return;
+        };
+        self.progress.inflight = background("progress", async move {
+            let result = job
+                .client
+                .sync_progress(&job.remote_id, job.position, job.duration, job.finished)
+                .await;
+            handle.update_if(move |state, tx| {
+                state.progress.inflight = false;
+                state.flush_progress();
+                if result.is_err() && state.connection_seq == job.connection {
+                    state.progress.last = None;
+                    state.toast(crate::t!("toast.progress_save_failed"), tx);
+                    return true;
+                }
+                false
+            });
+        });
+    }
+}
+
+fn request_playback_notification_permission() {
+    #[cfg(target_os = "android")]
+    {
+        use rune::android::permissions::{PermissionStatus, query, request};
+        const POST_NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
+        if query(POST_NOTIFICATIONS) == PermissionStatus::Undetermined {
+            request(POST_NOTIFICATIONS, |_| {});
+        }
+    }
+}
+
+async fn prepare_play(
+    client: &Client,
+    book: Book,
+    remote_id: &str,
+    source_id: &str,
+    source_name: &str,
+) -> Result<(Book, PlaySession), Error> {
+    let book = if book.chapters.is_empty() {
+        let raw = client.fetch_item_detail(remote_id).await?;
+        tag_server_book(raw, source_id, source_name)
+    } else {
+        book
+    };
+    let play = client.start_play_session(remote_id).await?;
+    Ok((book, play))
+}

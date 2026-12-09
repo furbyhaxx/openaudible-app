@@ -1,0 +1,654 @@
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rune::Tx;
+
+use super::storage::background;
+use super::State;
+use crate::api::{Account, Client, Error};
+use crate::local::{LocalSourceConfig, ScanProgress, ScannedBook};
+use crate::model::{AuthSession, Book, Library};
+use crate::sources::{
+    LibrarySource, LocalProgress, ServerSourceConfig, SourceStatus, book_from_scanned,
+    build_source_list, next_source_id, tag_server_book,
+};
+
+impl State {
+    pub fn configured_sources(&self) -> Vec<LibrarySource> {
+        build_source_list(
+            &self.local_sources,
+            &self.server_sources,
+            &self.source_statuses,
+        )
+    }
+
+    pub fn has_configured_sources(&self) -> bool {
+        !self.local_sources.is_empty() || !self.server_sources.is_empty()
+    }
+
+    pub fn enabled_sources(&self) -> Vec<LibrarySource> {
+        self.configured_sources()
+            .into_iter()
+            .filter(|src| src.enabled)
+            .collect()
+    }
+
+    pub fn set_source_filter(&mut self, source_id: Option<String>) {
+        self.source_filter = source_id;
+    }
+
+    pub fn client_for(&self, source_id: &str) -> Option<Client> {
+        self.server_sessions
+            .get(source_id)
+            .and_then(|session| Client::authorized(session).ok())
+    }
+
+    /// Add or update a local folder source from a scanned result.
+    pub fn install_local_source(
+        &mut self,
+        config: LocalSourceConfig,
+        books: Vec<ScannedBook>,
+        handle: Option<rune::FolderHandle>,
+    ) {
+        let id = config.id.clone();
+        if let Some(existing) = self.local_sources.iter_mut().find(|s| s.id == id) {
+            *existing = config;
+        } else {
+            self.local_sources.push(config);
+        }
+        if let Some(folder) = handle {
+            self.folder_handles.insert(id.clone(), folder);
+        }
+        self.apply_local_scan(&id, books);
+        self.demo_mode = false;
+        self.save_preferences();
+    }
+
+    pub(crate) fn apply_local_scan(&mut self, source_id: &str, scanned: Vec<ScannedBook>) {
+        let count = scanned.len();
+        self.install_local_index(source_id, scanned, SourceStatus::Ready { count });
+    }
+
+    /// Replaces a local source's catalog with the quick-indexed (or completed) books and sets status.
+    pub(crate) fn install_local_index(
+        &mut self,
+        source_id: &str,
+        scanned: Vec<ScannedBook>,
+        status: SourceStatus,
+    ) {
+        self.scanned_books
+            .retain(|_, book| book.source_id != source_id);
+        let source_name = self
+            .local_sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Local Folder".into());
+
+        let mut books = Vec::with_capacity(scanned.len());
+        for item in scanned {
+            let progress = self.local_progress.get(&item.id);
+            let book = book_from_scanned(&item, &source_name, progress);
+            self.scanned_books.insert(item.id.clone(), item);
+            books.push(book);
+        }
+        self.source_books.insert(source_id.to_owned(), books);
+        self.source_statuses.insert(source_id.to_owned(), status);
+        self.rebuild_merged_catalog();
+    }
+
+    /// Merges a batch of deeply probed local books into an already-indexed source without
+    /// flickering the rest of the library.
+    pub(crate) fn apply_local_enrichment(
+        &mut self,
+        source_id: &str,
+        batch: Vec<ScannedBook>,
+        completed: usize,
+        total: usize,
+    ) {
+        let source_name = self
+            .local_sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Local Folder".into());
+
+        let mut newly_covered = Vec::new();
+        let mut updates = Vec::with_capacity(batch.len());
+        for item in batch {
+            let id = item.id.clone();
+            let progress = self.local_progress.get(&id);
+            let updated = book_from_scanned(&item, &source_name, progress);
+            if updated.has_cover && self.cover(&id).is_none() {
+                newly_covered.push(id.clone());
+            }
+            updates.push((id, item, updated));
+        }
+        if let Some(source_books) = self.source_books.get_mut(source_id) {
+            for (id, item, updated) in updates {
+                if let Some(slot) = source_books.iter_mut().find(|b| b.id == id) {
+                    *slot = updated.clone();
+                } else {
+                    source_books.push(updated.clone());
+                }
+                if let Some(detail) = self.detail_cache.get_mut(&id) {
+                    *detail = updated;
+                }
+                self.scanned_books.insert(id, item);
+            }
+        }
+        let status = if completed >= total {
+            SourceStatus::Ready { count: total }
+        } else {
+            SourceStatus::Enriching { completed, total }
+        };
+        self.source_statuses.insert(source_id.to_owned(), status);
+        self.rebuild_merged_catalog();
+        if !newly_covered.is_empty() && self.covers.len() < super::covers::MAX_COVERS {
+            let room = super::covers::MAX_COVERS.saturating_sub(self.covers.len());
+            newly_covered.truncate(room);
+            self.fetch_local_covers(newly_covered);
+        }
+    }
+
+    /// Active scan banner descriptor `(source_name, status)` if any local source is indexing/enriching.
+    pub fn active_scan_banner(&self) -> Option<(String, SourceStatus)> {
+        for local in &self.local_sources {
+            if !local.enabled {
+                continue;
+            }
+            if let Some(status) = self.source_statuses.get(&local.id)
+                && matches!(
+                    status,
+                    SourceStatus::Listing { .. } | SourceStatus::Enriching { .. }
+                )
+            {
+                return Some((local.name.clone(), status.clone()));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn apply_server_catalog(
+        &mut self,
+        source_id: &str,
+        account: Account,
+        library: Library,
+        raw_books: Vec<Book>,
+    ) {
+        if let Some(cfg) = self.server_sources.iter_mut().find(|s| s.id == source_id) {
+            cfg.library_id = Some(library.id.clone());
+            cfg.library_name = Some(library.name.clone());
+            cfg.username = account.session.username.clone();
+            cfg.server = account.session.server.clone();
+        }
+        let source_name = self
+            .server_sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| library.name.clone());
+
+        self.server_sessions
+            .insert(source_id.to_owned(), account.session.clone());
+        self.save_server_credential(source_id, Some(account.session.clone()));
+
+        let mut books = Vec::with_capacity(raw_books.len());
+        for raw in raw_books {
+            let mut book = tag_server_book(raw, source_id, &source_name);
+            account.apply_progress(&mut book);
+            books.push(book);
+        }
+        let count = books.len();
+        self.source_books.insert(source_id.to_owned(), books);
+        self.source_statuses
+            .insert(source_id.to_owned(), SourceStatus::Ready { count });
+
+        for mut mark in account.bookmarks {
+            mark.library_item_id = format!("{source_id}:{}", mark.library_item_id);
+            if !self.bookmarks.iter().any(|existing| {
+                existing.library_item_id == mark.library_item_id
+                    && existing.time.floor() == mark.time.floor()
+            }) {
+                self.bookmarks.push(mark);
+            }
+        }
+        self.demo_mode = false;
+        self.save_preferences();
+        self.rebuild_merged_catalog();
+    }
+
+    /// Rebuilds the unified, deduplicated catalog across all enabled local and server sources.
+    pub fn rebuild_merged_catalog(&mut self) {
+        let mut merged = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for local in &self.local_sources {
+            if !local.enabled {
+                continue;
+            }
+            if let Some(books) = self.source_books.get(&local.id) {
+                for book in books {
+                    if seen.insert(book.id.clone()) {
+                        let mut book = book.clone();
+                        if let Some(progress) = self.local_progress.get(&book.id) {
+                            book.position = if book.duration > 0.0 {
+                                progress.position.clamp(0.0, book.duration)
+                            } else {
+                                progress.position.max(0.0)
+                            };
+                            book.finished = progress.finished;
+                        }
+                        merged.push(book);
+                    }
+                }
+            }
+        }
+
+        for srv in &self.server_sources {
+            if !srv.enabled {
+                continue;
+            }
+            if let Some(books) = self.source_books.get(&srv.id) {
+                for book in books {
+                    if seen.insert(book.id.clone()) {
+                        merged.push(book.clone());
+                    }
+                }
+            }
+        }
+
+        merged.sort_by(|a, b| {
+            b.in_progress()
+                .cmp(&a.in_progress())
+                .then_with(|| b.added_at.cmp(&a.added_at))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+
+        self.books = Arc::new(merged);
+        self.rebuild_book_index();
+
+        if let Some(filter_id) = &self.source_filter {
+            let still_enabled = self
+                .enabled_sources()
+                .iter()
+                .any(|src| &src.id == filter_id);
+            if !still_enabled {
+                self.source_filter = None;
+            }
+        }
+
+        self.detail_cache.retain(|id, detail| {
+            if let Some(book) = self.books.iter().find(|book| book.id == *id) {
+                detail.position = book.position;
+                detail.finished = book.finished;
+                true
+            } else {
+                false
+            }
+        });
+
+        if !self.demo_mode && !self.storage.local_bookmarks.is_empty() {
+            for mark in &self.storage.local_bookmarks {
+                if !self.bookmarks.iter().any(|existing| {
+                    existing.library_item_id == mark.library_item_id
+                        && existing.time.floor() == mark.time.floor()
+                }) {
+                    self.bookmarks.push(mark.clone());
+                }
+            }
+        }
+
+        self.queue_cover_loads();
+    }
+
+    pub fn scan_local_source(&mut self, source_id: &str, tx: &mut Tx) {
+        let Some(config) = self
+            .local_sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .cloned()
+        else {
+            return;
+        };
+        if !config.enabled {
+            self.source_books.remove(source_id);
+            self.source_statuses
+                .insert(source_id.to_owned(), SourceStatus::Idle);
+            self.rebuild_merged_catalog();
+            return;
+        }
+        let Some(handle) = self.handle.clone() else {
+            match crate::local::scan_directory(&config) {
+                Ok(scanned) => self.apply_local_scan(source_id, scanned),
+                Err(err) => {
+                    self.source_statuses
+                        .insert(source_id.to_owned(), SourceStatus::Error(err));
+                }
+            }
+            return;
+        };
+        let folder_handle = self.folder_handles.get(source_id).cloned().or_else(|| {
+            if config.path.starts_with("content://") {
+                let reopened = rune::FolderHandle::from_uri(&config.path)?;
+                self.folder_handles
+                    .insert(source_id.to_owned(), reopened.clone());
+                Some(reopened)
+            } else {
+                None
+            }
+        });
+        let sid = source_id.to_owned();
+        let attempt = self.connection_seq;
+        self.source_statuses.insert(
+            sid.clone(),
+            SourceStatus::Listing {
+                folders: 0,
+                files: 0,
+            },
+        );
+        if !background("scan-local", async move {
+            let sid_cb = sid.clone();
+            let handle_cb = handle.clone();
+            let mut on_progress = move |progress: ScanProgress| {
+                let sid_inner = sid_cb.clone();
+                handle_cb.update_if(move |state, _| {
+                    if state.connection_seq != attempt
+                        || !state.local_sources.iter().any(|s| s.id == sid_inner)
+                    {
+                        return false;
+                    }
+                    match progress {
+                        ScanProgress::Listing { folders, files } => {
+                            state
+                                .source_statuses
+                                .insert(sid_inner, SourceStatus::Listing { folders, files });
+                        }
+                        ScanProgress::Indexed { books } => {
+                            let total = books.len();
+                            let status = if total == 0 {
+                                SourceStatus::Ready { count: 0 }
+                            } else {
+                                SourceStatus::Enriching {
+                                    completed: 0,
+                                    total,
+                                }
+                            };
+                            state.install_local_index(&sid_inner, books, status);
+                        }
+                        ScanProgress::Enriched {
+                            completed,
+                            total,
+                            batch,
+                        } => {
+                            state.apply_local_enrichment(&sid_inner, batch, completed, total);
+                        }
+                    }
+                    true
+                });
+            };
+            let result = match folder_handle {
+                Some(folder) => crate::local::scan_folder_progressive(
+                    &sid,
+                    &folder,
+                    config.grouping,
+                    &mut on_progress,
+                ),
+                None => crate::local::scan_directory_progressive(&config, &mut on_progress),
+            };
+            handle.update_if(move |state, tx| {
+                if state.connection_seq != attempt {
+                    return false;
+                }
+                match result {
+                    Ok(books) => {
+                        state
+                            .source_statuses
+                            .insert(sid.clone(), SourceStatus::Ready { count: books.len() });
+                    }
+                    Err(err) => {
+                        state
+                            .source_statuses
+                            .insert(sid.clone(), SourceStatus::Error(err.clone()));
+                        state.toast(
+                            crate::tf!("toast.could_not_scan", "name" => config.name, "err" => err),
+                            tx,
+                        );
+                    }
+                }
+                true
+            });
+        }) {
+            self.source_statuses.insert(
+                source_id.to_owned(),
+                SourceStatus::Error(crate::t!("toast.scan_start_error").into()),
+            );
+            self.toast(crate::t!("toast.scan_start_error"), tx);
+        }
+    }
+
+    pub fn refresh_server_source(&mut self, source_id: &str, tx: &mut Tx) {
+        let Some(cfg) = self
+            .server_sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .cloned()
+        else {
+            return;
+        };
+        if !cfg.enabled {
+            self.source_books.remove(source_id);
+            self.source_statuses
+                .insert(source_id.to_owned(), SourceStatus::Idle);
+            self.rebuild_merged_catalog();
+            return;
+        }
+        let Some(session) = self.server_sessions.get(source_id).cloned() else {
+            self.source_statuses.insert(
+                source_id.to_owned(),
+                SourceStatus::Error(crate::t!("toast.sign_in_reconnect").into()),
+            );
+            return;
+        };
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        let sid = source_id.to_owned();
+        let attempt = self.connection_seq;
+        self.source_statuses
+            .insert(sid.clone(), SourceStatus::Loading);
+        if !background("refresh-server", async move {
+            let result = fetch_server_catalog(session, cfg.library_id.clone()).await;
+            handle.update_if(move |state, tx| {
+                if state.connection_seq != attempt {
+                    return false;
+                }
+                state.refresh.complete();
+                match result {
+                    Ok((account, library, books)) => {
+                        state.apply_server_catalog(&sid, account, library, books);
+                        state.update_book_position();
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        state
+                            .source_statuses
+                            .insert(sid.clone(), SourceStatus::Error(msg.clone()));
+                        state.toast(format!("{}: {msg}", cfg.name), tx);
+                    }
+                }
+                true
+            });
+        }) {
+            self.source_statuses.insert(
+                source_id.to_owned(),
+                SourceStatus::Error(crate::t!("toast.sync_start_error").into()),
+            );
+            self.toast(crate::t!("toast.sync_start_error"), tx);
+        }
+    }
+
+    pub fn refresh_all_sources(&mut self, tx: &mut Tx) {
+        if self.demo_mode && !self.has_configured_sources() {
+            self.refresh.complete();
+            self.toast(crate::t!("toast.demo_up_to_date"), tx);
+            return;
+        }
+        let local_ids: Vec<String> = self
+            .local_sources
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.clone())
+            .collect();
+        let server_ids: Vec<String> = self
+            .server_sources
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in local_ids {
+            self.scan_local_source(&id, tx);
+        }
+        for id in server_ids {
+            self.refresh_server_source(&id, tx);
+        }
+        if self.server_sources.iter().all(|s| !s.enabled) {
+            self.refresh.complete();
+        }
+        self.toast(crate::t!("toast.refreshing_sources"), tx);
+    }
+
+    pub fn toggle_source_enabled(&mut self, source_id: &str, tx: &mut Tx) {
+        if let Some(local) = self.local_sources.iter_mut().find(|s| s.id == source_id) {
+            local.enabled = !local.enabled;
+            let enabled = local.enabled;
+            let name = local.name.clone();
+            self.save_preferences();
+            if enabled {
+                self.scan_local_source(source_id, tx);
+                self.toast(crate::tf!("toast.enabled_source", "name" => name), tx);
+            } else {
+                self.rebuild_merged_catalog();
+                self.toast(crate::tf!("toast.paused_source", "name" => name), tx);
+            }
+            return;
+        }
+        if let Some(srv) = self.server_sources.iter_mut().find(|s| s.id == source_id) {
+            srv.enabled = !srv.enabled;
+            let enabled = srv.enabled;
+            let name = srv.name.clone();
+            self.save_preferences();
+            if enabled {
+                self.refresh_server_source(source_id, tx);
+                self.toast(crate::tf!("toast.enabled_source", "name" => name), tx);
+            } else {
+                self.rebuild_merged_catalog();
+                self.toast(crate::tf!("toast.paused_source", "name" => name), tx);
+            }
+        }
+    }
+
+    pub fn remove_source(&mut self, source_id: &str, tx: &mut Tx) {
+        let mut removed_name = None;
+        if let Some(pos) = self.local_sources.iter().position(|s| s.id == source_id) {
+            removed_name = Some(self.local_sources.remove(pos).name);
+            self.folder_handles.remove(source_id);
+            self.scanned_books.retain(|_, b| b.source_id != source_id);
+        } else if let Some(pos) = self.server_sources.iter().position(|s| s.id == source_id) {
+            removed_name = Some(self.server_sources.remove(pos).name);
+            self.server_sessions.remove(source_id);
+            self.save_server_credential(source_id, None);
+        }
+        let Some(name) = removed_name else { return };
+        self.source_books.remove(source_id);
+        self.source_statuses.remove(source_id);
+        if self.player.book().is_some_and(|b| b.source_id == source_id) {
+            self.player.stop();
+            self.sheet.close();
+        }
+        self.save_preferences();
+        self.rebuild_merged_catalog();
+        if !self.has_configured_sources() && !self.demo_mode {
+            self.open_onboarding_welcome();
+        }
+        self.toast(crate::tf!("toast.removed_source", "name" => name), tx);
+    }
+
+    pub fn record_local_progress(&mut self, id: &str, position: f64, finished: bool) {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.local_progress.insert(
+            id.to_owned(),
+            LocalProgress {
+                position,
+                finished,
+                updated_at: now_ms,
+            },
+        );
+        self.save_preferences();
+    }
+
+    pub fn add_server_source_from_catalog(
+        &mut self,
+        name: String,
+        account: Account,
+        library: Library,
+        books: Vec<Book>,
+    ) -> String {
+        let id = next_source_id("srv", self.server_sources.iter().map(|s| s.id.clone()));
+        let cfg = ServerSourceConfig {
+            id: id.clone(),
+            name,
+            server: account.session.server.clone(),
+            username: account.session.username.clone(),
+            library_id: Some(library.id.clone()),
+            library_name: Some(library.name.clone()),
+            enabled: true,
+        };
+        self.server_sources.push(cfg);
+        self.apply_server_catalog(&id, account, library, books);
+        id
+    }
+}
+
+pub(crate) async fn fetch_server_catalog(
+    session: AuthSession,
+    preferred_library_id: Option<String>,
+) -> Result<(Account, Library, Vec<Book>), Error> {
+    let client = Client::authorized(&session)?;
+    let account = client.authorize().await?;
+    load_library_from_account(account, preferred_library_id).await
+}
+
+pub(crate) async fn login_and_fetch_catalog(
+    server: String,
+    username: String,
+    password: String,
+) -> Result<(Account, Library, Vec<Book>), Error> {
+    let account = Client::new(&server)?.login(&username, &password).await?;
+    load_library_from_account(account, None).await
+}
+
+async fn load_library_from_account(
+    account: Account,
+    preferred_library_id: Option<String>,
+) -> Result<(Account, Library, Vec<Book>), Error> {
+    let client = Client::authorized(&account.session)?;
+    let libraries: Vec<Library> = client
+        .fetch_libraries()
+        .await?
+        .into_iter()
+        .filter(|lib| lib.media_type == "book")
+        .collect();
+    let library = preferred_library_id
+        .and_then(|wanted| libraries.iter().find(|l| l.id == wanted).cloned())
+        .or_else(|| {
+            libraries
+                .into_iter()
+                .min_by_key(|library| library.name != "Kids Audiobooks")
+        })
+        .ok_or_else(crate::api::no_libraries)?;
+    let books = client.fetch_library_items(&library.id).await?;
+    Ok((account, library, books))
+}

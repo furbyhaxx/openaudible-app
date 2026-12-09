@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#132234"/>
+      <stop offset="55%" stop-color="#0B1623"/>
+      <stop offset="100%" stop-color="#070D14"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#F7991C" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#F7991C" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#F7991C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="amber" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FFC247"/>
+      <stop offset="52%" stop-color="#F7991C"/>
+      <stop offset="100%" stop-color="#D96E00"/>
+    </linearGradient>
+    <linearGradient id="pageLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF7EB"/>
+      <stop offset="100%" stop-color="#EAD8C0"/>
+    </linearGradient>
+    <linearGradient id="pageRight" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF4E3"/>
+      <stop offset="100%" stop-color="#DFC9AA"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed rounded background (works cleanly for Android adaptive/legacy & desktop) -->
+  <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
+  <rect width="1024" height="1024" rx="224" fill="url(#glow)"/>
+  <rect x="20" y="20" width="984" height="984" rx="208" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="6"/>
+
+  <!-- Subtle acoustic waves radiating from the open book -->
+  <path d="M 392 314 Q 512 246 632 314" fill="none" stroke="#FFA933" stroke-width="20" stroke-linecap="round" stroke-opacity="0.45"/>
+  <path d="M 432 372 Q 512 326 592 372" fill="none" stroke="#FFC247" stroke-width="20" stroke-linecap="round" stroke-opacity="0.72"/>
+
+  <!-- Headphone arch wrapping the open audiobook -->
+  <path d="M 228 532 C 228 326, 354 198, 512 198 C 670 198, 796 326, 796 532"
+        fill="none" stroke="url(#amber)" stroke-width="58" stroke-linecap="round"/>
+
+  <!-- Left & right headphone earcups -->
+  <rect x="172" y="486" width="108" height="236" rx="54" fill="url(#amber)"/>
+  <rect x="256" y="518" width="38" height="172" rx="19" fill="#0B1623" fill-opacity="0.55"/>
+  <rect x="744" y="486" width="108" height="236" rx="54" fill="url(#amber)"/>
+  <rect x="730" y="518" width="38" height="172" rx="19" fill="#0B1623" fill-opacity="0.55"/>
+
+  <!-- Open book pages centered between earcups -->
+  <path d="M 512 508 C 464 466, 386 458, 326 482 L 326 740 C 386 716, 464 724, 512 764 Z"
+        fill="url(#pageLeft)"/>
+  <path d="M 512 508 C 560 466, 638 458, 698 482 L 698 740 C 638 716, 560 724, 512 764 Z"
+        fill="url(#pageRight)"/>
+  <!-- Book spine crease -->
+  <path d="M 512 508 L 512 764" stroke="#B58E63" stroke-width="10" stroke-linecap="round"/>
+  <!-- Bottom book cover accent -->
+  <path d="M 314 756 C 382 732, 462 742, 512 786 C 562 742, 642 732, 710 756"
+        fill="none" stroke="url(#amber)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Subtle play-triangle audio bookmark notch on right page -->
+  <path d="M 564 562 L 642 610 L 564 658 Z" fill="#F7991C"/>
+</svg>

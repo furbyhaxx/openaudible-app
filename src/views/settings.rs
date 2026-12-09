@@ -1,0 +1,436 @@
+use rune::{col, icon, row, text, Cursor, El, Icon, TextStyle, Tx};
+use rune_kit::{Chip, ChipVariant, Kit, SegmentedControl};
+
+use super::{action, margins, viewport};
+use crate::i18n::LanguageMode;
+use crate::player::RATES;
+use crate::sources::{grouping_label, LibrarySource, SourceKind, SourceStatus};
+use crate::state::ThemeMode;
+use crate::theme::{body, eyebrow, hairline, heading, surface};
+use crate::State;
+
+pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
+    let themes = [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light];
+    let selected = themes.iter().position(|mode| *mode == s.theme_mode);
+
+    let appearance = section(crate::t!("settings.appearance"), k)
+        .child(body(crate::t!("settings.appearance_desc"), k))
+        .child(
+            SegmentedControl::new(
+                &[
+                    crate::t!("settings.theme_system"),
+                    crate::t!("settings.theme_dark"),
+                    crate::t!("settings.theme_light"),
+                ],
+                selected,
+            )
+            .label(crate::t!("settings.color_scheme"))
+            .width(None)
+            .on_pick(move |s: &mut State, index, _| s.set_theme(themes[index]))
+            .build(k),
+        );
+
+    let languages = LanguageMode::ALL;
+    let language = section(crate::t!("settings.language"), k)
+        .child(body(crate::t!("settings.language_desc"), k))
+        .child(
+            SegmentedControl::new(
+                &[crate::t!("settings.language_system"), "English", "Deutsch"],
+                Some(s.language_mode.index()),
+            )
+            .label(crate::t!("settings.language"))
+            .width(None)
+            .on_pick(move |s: &mut State, index, _| s.set_language(languages[index]))
+            .build(k)
+            .key("settings-language"),
+        );
+
+    let sources_card = render_sources_section(s, k);
+
+    let rate = section(crate::t!("settings.default_speed"), k)
+        .child(body(crate::t!("settings.default_speed_desc"), k))
+        .child(
+            row()
+                .pt(2.0)
+                .gap(6.0)
+                .flex_wrap()
+                .children(RATES.map(|rate| {
+                    chip(format!("{rate}×"), s.default_rate == rate, k, move |s| {
+                        s.set_default_rate(rate)
+                    })
+                })),
+        );
+
+    let intervals =
+        section(crate::t!("settings.skip_intervals"), k)
+            .child(body(crate::t!("settings.skip_intervals_desc"), k))
+            .child(row().pt(2.0).gap(6.0).flex_wrap().children(
+                [(10, 15), (15, 30), (30, 60)].map(|skip| {
+                    chip(
+                        format!("−{}s / +{}s", skip.0, skip.1),
+                        s.player.skip == skip,
+                        k,
+                        move |s| s.set_skip(skip),
+                    )
+                }),
+            ));
+
+    let about = section(crate::t!("settings.about"), k).child(
+        text(crate::t!("settings.about_body"))
+            .font(TextStyle::new(14.0, 400.0).lh(20.0))
+            .color(k.c.text_muted)
+            .wrap(),
+    );
+
+    let stats = {
+        let hours = s.stats.total_minutes / 60;
+        let mins = s.stats.total_minutes % 60;
+        let finished_count = s.books.iter().filter(|b| b.finished).count();
+        section(crate::t!("settings.listening_stats"), k).child(body(
+            crate::tf!(
+                "settings.stats_line",
+                "streak" => s.stats.streak_days,
+                "hours" => hours,
+                "mins" => mins,
+                "finished" => finished_count,
+                "queued" => s.queue.len(),
+            ),
+            k,
+        ))
+    };
+
+    let sections = if width < 780.0 {
+        col()
+            .w_full()
+            .gap(14.0)
+            .child(stats)
+            .child(sources_card)
+            .child(language)
+            .child(appearance)
+            .child(rate)
+            .child(intervals)
+            .child(about)
+    } else {
+        row()
+            .w_full()
+            .items_start()
+            .gap(16.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(16.0)
+                    .child(stats)
+                    .child(sources_card)
+                    .child(about),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(16.0)
+                    .child(language)
+                    .child(appearance)
+                    .child(rate)
+                    .child(intervals),
+            )
+    };
+
+    let pad = margins(width);
+    viewport(
+        "settings",
+        col()
+            .w_full()
+            .max_w(1040.0)
+            .px(pad)
+            .pt(8.0)
+            .pb(bottom_pad)
+            .child(sections),
+    )
+}
+
+fn render_sources_section(s: &State, k: &Kit) -> El {
+    let sources = s.configured_sources();
+    let web = cfg!(target_arch = "wasm32");
+
+    let mut card = section(crate::t!("settings.library_sources"), k);
+    if sources.is_empty() {
+        card = card
+            .child(eyebrow(crate::t!("settings.demo_eyebrow"), k))
+            .child(body(crate::t!("settings.demo_desc"), k));
+    } else {
+        let mut list = col().w_full().gap(10.0);
+        for (idx, src) in sources.iter().enumerate() {
+            list = list.child(source_row(src, k));
+            if idx + 1 < sources.len() {
+                list = list.child(hairline(k));
+            }
+        }
+        card = card.child(list);
+    }
+
+    let mut add_row = row().pt(6.0).gap(8.0).flex_wrap();
+    if !web {
+        add_row = add_row.child(action(
+            "settings-add-local",
+            crate::t!("settings.add_local"),
+            Some(&rune_icons::FOLDER_PLUS),
+            false,
+            k,
+            |s, _| s.open_add_local_wizard(true),
+        ));
+    }
+    add_row = add_row
+        .child(action(
+            "settings-add-server",
+            crate::t!("settings.add_server"),
+            Some(&rune_icons::SERVER),
+            false,
+            k,
+            |s, _| s.open_add_server_wizard(true),
+        ))
+        .child(action(
+            "settings-refresh",
+            if sources.is_empty() {
+                crate::t!("home.refresh_library")
+            } else {
+                crate::t!("settings.refresh_all")
+            },
+            Some(&rune_icons::REFRESH_CW),
+            false,
+            k,
+            State::refresh_library,
+        ));
+
+    card.child(add_row)
+}
+
+fn source_row(src: &LibrarySource, k: &Kit) -> El {
+    let (badge_icon, kind_meta) = match src.kind {
+        SourceKind::Local => (
+            &rune_icons::FOLDER,
+            src.grouping
+                .map(|g| crate::tf!("settings.source_local_grouped", "grouping" => grouping_label(g)))
+                .unwrap_or_else(|| crate::t!("settings.source_local").into()),
+        ),
+        SourceKind::Server => {
+            let mut parts = vec![crate::t!("settings.source_server").to_string()];
+            if let Some(lib) = &src.library_name {
+                parts.push(lib.clone());
+            }
+            if let Some(user) = &src.username {
+                parts.push(format!("@{user}"));
+            }
+            (&rune_icons::SERVER, parts.join(" · "))
+        }
+        SourceKind::Demo => (&rune_icons::BOOK_HEADPHONES, crate::t!("app.demo").into()),
+    };
+
+    let status_text = if !src.enabled {
+        crate::t!("app.paused").into()
+    } else {
+        src.status.summary()
+    };
+    let status_color = match &src.status {
+        SourceStatus::Error(_) if src.enabled => k.c.danger.fg,
+        SourceStatus::Ready { .. } | SourceStatus::Enriching { .. } if src.enabled => {
+            k.c.text_accent
+        }
+        _ => k.c.text_muted,
+    };
+    let progress_bar = src
+        .enabled
+        .then(|| src.status.progress_ratio())
+        .flatten()
+        .map(|frac| {
+            row()
+                .w_full()
+                .h(4.0)
+                .radius(999.0)
+                .fill(k.c.layer_03)
+                .a11y_hidden()
+                .child(
+                    rune::el()
+                        .w_frac(frac.max(0.03))
+                        .h_full()
+                        .radius(999.0)
+                        .fill(k.c.bg_accent),
+                )
+        });
+
+    let toggle_id = src.id.clone();
+    let refresh_id = src.id.clone();
+    let remove_id = src.id.clone();
+    let is_local = src.kind == SourceKind::Local;
+    let enabled = src.enabled;
+
+    col()
+        .key(format!("source-row-{}", src.id))
+        .w_full()
+        .gap(8.0)
+        .py(4.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(12.0)
+                .child(
+                    row()
+                        .size(38.0, 38.0)
+                        .center()
+                        .radius(11.0)
+                        .continuous_corners()
+                        .fill(if enabled {
+                            k.c.bg_accent.alpha(0.16)
+                        } else {
+                            k.c.layer_02
+                        })
+                        .a11y_hidden()
+                        .child(icon(badge_icon, 18.0).color(if enabled {
+                            k.c.text_accent
+                        } else {
+                            k.c.icon_muted
+                        })),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .gap(8.0)
+                                .child(
+                                    text(src.name.clone())
+                                        .font(TextStyle::new(15.0, 650.0).lh(19.0))
+                                        .color(if enabled {
+                                            k.c.text_base
+                                        } else {
+                                            k.c.text_muted
+                                        })
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(status_text)
+                                        .font(TextStyle::new(12.0, 600.0).lh(16.0))
+                                        .color(status_color)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            text(format!("{kind_meta} · {}", src.detail))
+                                .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                                .color(k.c.text_muted)
+                                .truncate(),
+                        ),
+                ),
+        )
+        .children(progress_bar)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .flex_wrap()
+                .child(small_action_btn(
+                    &format!("src-toggle-{}", src.id),
+                    if enabled {
+                        crate::t!("app.pause")
+                    } else {
+                        crate::t!("app.enable")
+                    },
+                    if enabled {
+                        &rune_icons::EYE_OFF
+                    } else {
+                        &rune_icons::EYE
+                    },
+                    false,
+                    k,
+                    move |s, tx| s.toggle_source_enabled(&toggle_id, tx),
+                ))
+                .child(small_action_btn(
+                    &format!("src-refresh-{}", src.id),
+                    if is_local {
+                        crate::t!("app.rescan")
+                    } else {
+                        crate::t!("app.refresh")
+                    },
+                    &rune_icons::REFRESH_CW,
+                    false,
+                    k,
+                    move |s, tx| {
+                        if is_local {
+                            s.scan_local_source(&refresh_id, tx);
+                        } else {
+                            s.refresh_server_source(&refresh_id, tx);
+                        }
+                    },
+                ))
+                .child(small_action_btn(
+                    &format!("src-remove-{}", src.id),
+                    crate::t!("app.remove"),
+                    &rune_icons::TRASH_2,
+                    true,
+                    k,
+                    move |s, tx| s.remove_source(&remove_id, tx),
+                )),
+        )
+}
+
+fn small_action_btn(
+    key: &str,
+    label: &str,
+    symbol: &'static Icon,
+    danger: bool,
+    k: &Kit,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let fg = if danger { k.c.danger.fg } else { k.c.text_base };
+    let bg = if danger { k.c.danger.bg } else { k.c.layer_02 };
+    k.focus_ring(
+        k.interactive(
+            row()
+                .key(key)
+                .min_h(44.0)
+                .min_w(44.0)
+                .px(12.0)
+                .gap(6.0)
+                .center()
+                .radius(10.0)
+                .continuous_corners()
+                .fill(bg)
+                .role("button")
+                .label(label)
+                .cursor(Cursor::Pointer)
+                .child(icon(symbol, 14.0).color(fg).a11y_hidden())
+                .child(
+                    text(label.to_string())
+                        .font(TextStyle::new(13.0, 600.0).lh(17.0))
+                        .color(fg)
+                        .a11y_hidden(),
+                )
+                .on_press_tx(f),
+        ),
+        2.0,
+        -2.0,
+    )
+}
+
+fn section(title: &str, k: &Kit) -> El {
+    surface(k)
+        .padding(18.0)
+        .gap(8.0)
+        .child(heading(title, 18.0, k))
+}
+
+fn chip(label: String, selected: bool, k: &Kit, f: impl Fn(&mut State) + 'static) -> El {
+    Chip::new(label.clone())
+        .variant(ChipVariant::Filter)
+        .selected(selected)
+        .on_press(f)
+        .build(k)
+        .key(label)
+        .min_h(44.0)
+        .min_w(44.0)
+}

@@ -1,0 +1,488 @@
+use std::collections::HashMap;
+use std::fmt;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use url::Url;
+
+use crate::model::{AuthSession, Book, Bookmark, Chapter, Library};
+use crate::sources::SourceKind;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "api_native.rs"]
+mod transport;
+#[cfg(target_arch = "wasm32")]
+#[path = "api_web.rs"]
+mod transport;
+
+const JSON_LIMIT: usize = 16 * 1024 * 1024;
+pub(crate) const COVER_LIMIT: usize = 2 * 1024 * 1024;
+
+#[derive(Debug)]
+pub struct Error(String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub fn dev_server() -> &'static str {
+    if cfg!(target_os = "android") {
+        "http://10.0.2.2:13378"
+    } else {
+        "http://127.0.0.1:13378"
+    }
+}
+
+#[derive(Clone)]
+pub struct Client {
+    base: Url,
+    token: Option<String>,
+}
+
+pub struct Account {
+    pub session: AuthSession,
+    pub bookmarks: Vec<Bookmark>,
+    progress: HashMap<String, Progress>,
+}
+
+impl Account {
+    pub fn apply_progress(&self, book: &mut Book) {
+        let lookup = book.remote_id.as_deref().unwrap_or(&book.id);
+        if let Some(progress) = self.progress.get(lookup) {
+            book.position = progress.current_time.clamp(0.0, book.duration);
+            book.finished = progress.is_finished;
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaySession {
+    pub id: String,
+    pub audio_tracks: Vec<AudioTrack>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTrack {
+    pub content_url: String,
+    pub duration: f64,
+    #[serde(default)]
+    pub start_offset: f64,
+    #[serde(default)]
+    pub mime_type: String,
+}
+
+pub(crate) struct Stream {
+    pub url: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub authorization: String,
+}
+
+impl Client {
+    pub fn new(server: &str) -> Result<Self> {
+        let mut base = Url::parse(server.trim()).map_err(|_| invalid_server())?;
+        if !matches!(base.scheme(), "http" | "https")
+            || base.host().is_none()
+            || !base.username().is_empty()
+            || base.password().is_some()
+            || base.query().is_some()
+            || base.fragment().is_some()
+        {
+            return Err(invalid_server());
+        }
+        if !base.path().ends_with('/') {
+            let path = format!("{}/", base.path());
+            base.set_path(&path);
+        }
+        Ok(Self { base, token: None })
+    }
+
+    pub fn authorized(session: &AuthSession) -> Result<Self> {
+        let mut client = Self::new(&session.server)?;
+        client.token = Some(session.token.clone());
+        Ok(client)
+    }
+
+    pub async fn login(&self, username: &str, password: &str) -> Result<Account> {
+        let url = self.url(&["login"]);
+        let response: UserResponse = self
+            .json(
+                "POST",
+                url,
+                Some(json!({"username": username, "password": password})),
+            )
+            .await?;
+        let token = response
+            .user
+            .token
+            .clone()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| Error("Audiobookshelf did not return a login token.".into()))?;
+        Ok(self.account(response.user, token))
+    }
+
+    pub async fn authorize(&self) -> Result<Account> {
+        let token = self
+            .token
+            .clone()
+            .ok_or_else(|| Error("Sign in first.".into()))?;
+        let response: UserResponse = self
+            .json("POST", self.url(&["api", "authorize"]), None)
+            .await?;
+        Ok(self.account(response.user, token))
+    }
+
+    pub async fn fetch_libraries(&self) -> Result<Vec<Library>> {
+        #[derive(Deserialize)]
+        struct Response {
+            libraries: Vec<Library>,
+        }
+        let response: Response = self
+            .json("GET", self.url(&["api", "libraries"]), None)
+            .await?;
+        Ok(response.libraries)
+    }
+
+    pub async fn fetch_library_items(&self, id: &str) -> Result<Vec<Book>> {
+        #[derive(Deserialize)]
+        struct Response {
+            results: Vec<Item>,
+            total: Option<usize>,
+        }
+        let mut books = Vec::new();
+        for page in 0..50 {
+            let mut url = self.url(&["api", "libraries", id, "items"]);
+            url.query_pairs_mut()
+                .append_pair("limit", "200")
+                .append_pair("page", &page.to_string());
+            let response: Response = self.json("GET", url, None).await?;
+            let count = response.results.len();
+            books.extend(response.results.into_iter().map(Item::into_book));
+            if count < 200 || response.total.is_some_and(|total| books.len() >= total) {
+                books.sort_by_key(|book| std::cmp::Reverse(book.added_at));
+                return Ok(books);
+            }
+        }
+        Err(Error("This library exceeds the 10,000-item limit.".into()))
+    }
+
+    pub async fn fetch_item_detail(&self, id: &str) -> Result<Book> {
+        let mut url = self.url(&["api", "items", id]);
+        url.query_pairs_mut().append_pair("expanded", "1");
+        let item: Item = self.json("GET", url, None).await?;
+        Ok(item.into_book())
+    }
+
+    pub async fn start_play_session(&self, id: &str) -> Result<PlaySession> {
+        let url = self.url(&["api", "items", id, "play"]);
+        let mut play: PlaySession = self.json("POST", url, Some(json!({
+            "deviceInfo": {"deviceId": "openaudible", "clientName": "OpenAudible"},
+            "forceDirectPlay": true,
+            "supportedMimeTypes": ["audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/wav", "audio/flac"],
+        }))).await?;
+        if play.audio_tracks.is_empty() {
+            return Err(Error("This audiobook has no playable audio tracks.".into()));
+        }
+        for track in &play.audio_tracks {
+            self.stream(&track.content_url)?;
+        }
+        play.audio_tracks
+            .sort_by(|a, b| a.start_offset.total_cmp(&b.start_offset));
+        Ok(play)
+    }
+
+    pub async fn sync_progress(
+        &self,
+        id: &str,
+        position: f64,
+        duration: f64,
+        finished: Option<bool>,
+    ) -> Result<()> {
+        let progress = if finished == Some(true) {
+            1.0
+        } else if duration > 0.0 {
+            (position / duration).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let is_finished = finished.unwrap_or(progress >= 1.0);
+        let url = self.url(&["api", "me", "progress", id]);
+        self.bytes(
+            "PATCH",
+            url,
+            Some(json!({
+                "currentTime": if is_finished { duration } else { position },
+                "duration": duration,
+                "progress": progress,
+                "isFinished": is_finished,
+            })),
+            JSON_LIMIT,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn fetch_cover_bytes(&self, id: &str) -> Result<Vec<u8>> {
+        let mut url = self.url(&["api", "items", id, "cover"]);
+        url.query_pairs_mut().append_pair("width", "400");
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.append_token(&mut url)?;
+            return transport::request("GET", url, None, None, COVER_LIMIT).await;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.bytes("GET", url, None, COVER_LIMIT).await
+    }
+
+    pub fn share_url(&self, id: &str) -> String {
+        self.url(&["item", id]).into()
+    }
+
+    pub(crate) fn stream(&self, path: &str) -> Result<Stream> {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        if !path.starts_with("api/") {
+            return Err(Error(
+                "Audiobookshelf returned an invalid stream URL.".into(),
+            ));
+        }
+        let url = self
+            .base
+            .join(path)
+            .map_err(|_| Error("Audiobookshelf returned an invalid stream URL.".into()))?;
+        if url.origin() != self.base.origin() || !url.path().starts_with(self.base.path()) {
+            return Err(Error(
+                "Audiobookshelf returned an invalid stream URL.".into(),
+            ));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut url = url;
+            self.append_token(&mut url)?;
+            Ok(Stream { url: url.into() })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Ok(Stream {
+            url: url.into(),
+            authorization: format!(
+                "Bearer {}",
+                self.token
+                    .as_deref()
+                    .ok_or_else(|| Error("Sign in first.".into()))?
+            ),
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn append_token(&self, url: &mut Url) -> Result<()> {
+        let token = self
+            .token
+            .as_ref()
+            .ok_or_else(|| Error("Sign in first.".into()))?;
+        url.query_pairs_mut().append_pair("token", token);
+        Ok(())
+    }
+
+    fn url(&self, segments: &[&str]) -> Url {
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .expect("HTTP URL")
+            .pop_if_empty()
+            .extend(segments);
+        url
+    }
+
+    async fn json<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        url: Url,
+        body: Option<Value>,
+    ) -> Result<T> {
+        let bytes = self.bytes(method, url, body, JSON_LIMIT).await?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| Error(format!("Unexpected Audiobookshelf response: {error}")))
+    }
+
+    async fn bytes(
+        &self,
+        method: &str,
+        url: Url,
+        body: Option<Value>,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        transport::request(
+            method,
+            url,
+            self.token.as_deref(),
+            body.map(|value| value.to_string()),
+            limit,
+        )
+        .await
+    }
+
+    fn account(&self, user: User, token: String) -> Account {
+        Account {
+            session: AuthSession {
+                server: self.base.as_str().trim_end_matches('/').into(),
+                username: user.username,
+                token,
+            },
+            bookmarks: user.bookmarks,
+            progress: user
+                .media_progress
+                .into_iter()
+                .map(|p| (p.library_item_id.clone(), p))
+                .collect(),
+        }
+    }
+}
+
+fn invalid_server() -> Error {
+    Error("Enter a full HTTP or HTTPS server address without a username, password or query.".into())
+}
+
+pub(crate) fn no_libraries() -> Error {
+    Error("This account has no audiobook libraries.".into())
+}
+
+fn status_error(status: u16) -> Error {
+    match status {
+        401 | 403 => {
+            Error("Audiobookshelf rejected these credentials or the session has expired.".into())
+        }
+        404 => Error("This resource was not found on the Audiobookshelf server.".into()),
+        _ => Error(format!("Audiobookshelf returned HTTP {status}.")),
+    }
+}
+
+#[derive(Deserialize)]
+struct UserResponse {
+    user: User,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct User {
+    username: String,
+    token: Option<String>,
+    #[serde(default)]
+    media_progress: Vec<Progress>,
+    #[serde(default)]
+    bookmarks: Vec<Bookmark>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Progress {
+    #[serde(default)]
+    library_item_id: String,
+    #[serde(default)]
+    current_time: f64,
+    #[serde(default)]
+    is_finished: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Item {
+    id: String,
+    media: Media,
+    user_media_progress: Option<Progress>,
+    #[serde(default)]
+    added_at: u64,
+}
+
+impl Item {
+    fn into_book(self) -> Book {
+        let Media {
+            metadata,
+            duration,
+            cover_path,
+            num_chapters,
+            mut chapters,
+        } = self.media;
+        let duration = duration.unwrap_or(0.0).max(0.0);
+        chapters.retain(|chapter| chapter.start >= 0.0 && chapter.start < chapter.end);
+        chapters.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let position = self
+            .user_media_progress
+            .as_ref()
+            .map_or(0.0, |p| p.current_time.clamp(0.0, duration));
+        let finished = self.user_media_progress.is_some_and(|p| p.is_finished);
+        Book {
+            id: self.id.clone(),
+            source_id: String::new(),
+            source_name: String::new(),
+            source_kind: SourceKind::Server,
+            remote_id: Some(self.id),
+            title: metadata.title.unwrap_or_else(|| "Untitled".into()),
+            author: metadata.author_name.unwrap_or_default(),
+            narrator: metadata.narrator_name.unwrap_or_default(),
+            description: plain_description(metadata.description.unwrap_or_default()),
+            series: metadata.series_name.unwrap_or_default(),
+            genres: metadata.genres,
+            year: metadata.published_year.unwrap_or_default(),
+            duration,
+            has_cover: cover_path.is_some_and(|path| !path.is_empty()),
+            chapter_count: num_chapters.unwrap_or(chapters.len()),
+            chapters,
+            position,
+            finished,
+            added_at: self.added_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Media {
+    metadata: Metadata,
+    duration: Option<f64>,
+    cover_path: Option<String>,
+    num_chapters: Option<usize>,
+    #[serde(default)]
+    chapters: Vec<Chapter>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Metadata {
+    title: Option<String>,
+    author_name: Option<String>,
+    narrator_name: Option<String>,
+    description: Option<String>,
+    series_name: Option<String>,
+    #[serde(default)]
+    genres: Vec<String>,
+    published_year: Option<String>,
+}
+
+fn plain_description(value: String) -> String {
+    let mut out = String::new();
+    let mut pending = value.as_str();
+    while let Some((text, tag)) = pending.split_once('<') {
+        let Some((tag, rest)) = tag.split_once('>') else {
+            break;
+        };
+        out.push_str(text);
+        if matches!(tag.trim(), "/p" | "/div" | "br" | "br/" | "br /") {
+            out.push('\n');
+        }
+        pending = rest;
+    }
+    out.push_str(pending);
+    out.trim()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}

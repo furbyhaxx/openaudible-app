@@ -1,0 +1,4 @@
+[dev]
+patch = ["src/theme.rs", "src/views/**/*.rs"]
+features = []
+bin = "open-audible"
