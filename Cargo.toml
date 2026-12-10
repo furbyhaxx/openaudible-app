@@ -4,19 +4,19 @@ version = "0.1.10"
 edition = "2024"
 
 [features]
-hot = ["rune/hot"]
+hot = ["hobel/hot"]
 
 [dependencies]
-rune = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6", features = ["webgl"] }
-rune-i18n = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6", default-features = false }
-rune-kit = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-rune-icons = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
+hobel = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206", features = ["webgl"] }
+hobel-i18n = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206", default-features = false }
+hobel-kit = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+hobel-icons = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 
 [build-dependencies]
-rune-i18n = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6", features = ["codegen"] }
+hobel-i18n = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206", features = ["codegen"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = "0.4"
@@ -25,30 +25,30 @@ symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "a
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
-rune = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6", features = ["native-file-dialog"] }
+hobel = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206", features = ["native-file-dialog"] }
 
-# Cargo does not inherit [patch.crates-io] from dependencies; match Rune's root Cargo.toml.
+# Cargo does not inherit [patch.crates-io] from dependencies; match Hobel's root Cargo.toml.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-naga = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-winit = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-sctk-adwaita = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-parley_engine = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-accesskit_windows = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-accesskit_atspi_common = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-accesskit_unix = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-accesskit_macos = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
-accesskit_android = { git = "https://github.com/furbyhaxx/rune-framework.git", tag = "v0.0.6" }
+wgpu-hal = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+naga = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+winit = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+sctk-adwaita = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+parley_engine = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+accesskit_windows = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+accesskit_atspi_common = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+accesskit_unix = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+accesskit_macos = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
+accesskit_android = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "7c7c76f7ca0e291c2598bbd58dadc3bb95acf206" }
 
-[profile.rune-hot]
+[profile.hobel-hot]
 inherits = "dev"
 debug = 0
 incremental = true
 
-[profile.rune-hot.package.png]
+[profile.hobel-hot.package.png]
 opt-level = 3
 
-[profile.rune-hot.package.fdeflate]
+[profile.hobel-hot.package.fdeflate]
 opt-level = 3
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -56,7 +56,7 @@ base64 = "0.22"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "RequestInit", "Headers", "Response", "RequestRedirect"] }
+web-sys = { version = "0.3", features = ["Window", "RequestInit", "Headers", "Response", "RequestRedirect", "Storage"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]

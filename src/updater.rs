@@ -5,7 +5,7 @@
 //! - Desktop (Linux/macOS): atomically swaps the running executable on app close (`on_close`) or
 //!   on demand from Settings.
 //! - Android: stages the `.apk` into the cache directory and launches Android's package installer
-//!   (`rune::android::install_apk`) when idle or when the user taps "Install update".
+//!   (`hobel::android::install_apk`) when idle or when the user taps "Install update".
 
 use serde::Deserialize;
 
@@ -416,7 +416,7 @@ pub fn check_latest_release(_current_version: &str) -> Result<Option<ReleaseInfo
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn update_cache_dir() -> Result<std::path::PathBuf, String> {
-    let dir = rune::dirs::AppDirs::new("dev.rune.openaudible")
+    let dir = hobel::dirs::AppDirs::new("dev.rune.openaudible")
         .map(|dirs| dirs.cache().join("updates"))
         .ok_or_else(|| "Cache directory is unavailable for updates.".to_string())?;
     std::fs::create_dir_all(&dir)
@@ -566,7 +566,7 @@ pub enum ApplyOutcome {
 
 #[cfg(target_os = "android")]
 pub fn apply_staged_update(staged_path: &str) -> Result<ApplyOutcome, String> {
-    match rune::android::install_apk(std::path::Path::new(staged_path)) {
+    match hobel::android::install_apk(std::path::Path::new(staged_path)) {
         Ok(()) => Ok(ApplyOutcome::LaunchedInstaller),
         Err(msg) if msg == "permission_required" => Ok(ApplyOutcome::PermissionNeeded),
         Err(err) => Err(err),

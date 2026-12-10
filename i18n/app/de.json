@@ -302,7 +302,7 @@
   "settings.skip_intervals_desc": "Schritte zum Zurück- und Vorspringen anpassen.",
   "settings.about": "Über",
   "settings.version_line": "Version {{version}}",
-  "settings.about_body": "OpenAudible — Hörbuch-Player für lokale Ordner und Audiobookshelf, gebaut mit Rune.",
+  "settings.about_body": "OpenAudible — Hörbuch-Player für lokale Ordner und Audiobookshelf, gebaut mit Hobel.",
 
   "updater.title": "App-Updates",
   "updater.desc": "Lädt neue GitHub-Releases im Leerlauf herunter und installiert beim Beenden (Desktop) oder öffnet den Paketinstaller (Android).",

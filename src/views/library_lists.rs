@@ -1,5 +1,5 @@
-use rune::{col, icon, row, text, Cursor, El, Icon, TextStyle};
-use rune_kit::Kit;
+use hobel::{col, icon, row, text, Cursor, El, Icon, TextStyle};
+use hobel_kit::Kit;
 
 use super::{margins, viewport};
 use crate::model::{CollectionKind, Route};
@@ -24,7 +24,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                 .label(crate::t!("library.new_list"))
                 .cursor(Cursor::Pointer)
                 .child(
-                    icon(&rune_icons::FOLDER_PLUS, 17.0)
+                    icon(&hobel_icons::FOLDER_PLUS, 17.0)
                         .color(k.c.text_base)
                         .a11y_hidden(),
                 )
@@ -35,7 +35,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                         .a11y_hidden(),
                 )
                 .on_press(|s: &mut State| {
-                    s.list_name_input = rune::TextEdit::new("");
+                    s.list_name_input = hobel::TextEdit::new("");
                     s.active_dialog = Some(ActiveDialog::NewList);
                 }),
         ),
@@ -54,7 +54,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "list-favorites",
             crate::t!("library.favorites"),
             crate::tp!("count.titles", s.favorites.len()),
-            &rune_icons::HEART,
+            &hobel_icons::HEART,
             None,
             k,
             |s| s.open_route(Route::Collection(CollectionKind::Favorites)),
@@ -63,7 +63,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "list-queue",
             crate::t!("library.up_next"),
             crate::tp!("count.titles", s.queue.len()),
-            &rune_icons::LIST_MUSIC,
+            &hobel_icons::LIST_MUSIC,
             None,
             k,
             |s| s.open_route(Route::Collection(CollectionKind::Queue)),
@@ -72,7 +72,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "list-series",
             crate::t!("library.series"),
             crate::tp!("count.series", s.series_groups().len()),
-            &rune_icons::LAYOUT_GRID,
+            &hobel_icons::LAYOUT_GRID,
             None,
             k,
             |s| s.open_route(Route::Series),
@@ -81,7 +81,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "list-authors",
             crate::t!("library.authors"),
             crate::tp!("count.authors", s.author_groups().len()),
-            &rune_icons::USER,
+            &hobel_icons::USER,
             None,
             k,
             |s| s.open_route(Route::Authors),
@@ -90,7 +90,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "list-genres",
             crate::t!("library.genres"),
             crate::tp!("count.genres", s.genre_groups().len()),
-            &rune_icons::TAGS,
+            &hobel_icons::TAGS,
             None,
             k,
             |s| s.open_route(Route::Genres),
@@ -116,12 +116,12 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                             .label(crate::tf!("library.rename_item", "name" => custom.name))
                             .cursor(Cursor::Pointer)
                             .child(
-                                icon(&rune_icons::PENCIL, 16.0)
+                                icon(&hobel_icons::PENCIL, 16.0)
                                     .color(k.c.icon_muted)
                                     .a11y_hidden(),
                             )
                             .on_press(move |s: &mut State| {
-                                s.list_name_input = rune::TextEdit::new(&rename_name);
+                                s.list_name_input = hobel::TextEdit::new(&rename_name);
                                 s.active_dialog = Some(ActiveDialog::RenameList(rename_id.clone()));
                             }),
                     ),
@@ -141,7 +141,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                             .label(crate::tf!("library.delete_item", "name" => custom.name))
                             .cursor(Cursor::Pointer)
                             .child(
-                                icon(&rune_icons::TRASH_2, 16.0)
+                                icon(&hobel_icons::TRASH_2, 16.0)
                                     .color(k.c.icon_muted)
                                     .a11y_hidden(),
                             )
@@ -156,7 +156,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             &format!("custom-list-{}", custom.id),
             &custom.name,
             crate::tp!("count.titles", custom.book_ids.len()),
-            &rune_icons::LIST,
+            &hobel_icons::LIST,
             Some(trailing),
             k,
             move |s| s.open_route(Route::Collection(CollectionKind::CustomList(id.clone()))),
@@ -231,7 +231,7 @@ fn list_tile_card(
         .gap(4.0)
         .child(main)
         .child(trailing.unwrap_or_else(|| {
-            icon(&rune_icons::CHEVRON_RIGHT, 18.0)
+            icon(&hobel_icons::CHEVRON_RIGHT, 18.0)
                 .color(k.c.icon_muted)
                 .a11y_hidden()
         }))

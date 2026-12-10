@@ -1,5 +1,5 @@
-use rune::{col, icon, row, text, Color, Cursor, El, Shadow, TextStyle};
-use rune_kit::{EmptyState, Kit, ProgressButton, PullToRefresh};
+use hobel::{col, icon, row, text, Color, Cursor, El, Shadow, TextStyle};
+use hobel_kit::{EmptyState, Kit, ProgressButton, PullToRefresh};
 
 use super::{library, margins};
 use crate::model::{fmt_remaining, AppTab, Book, CollectionKind, Route};
@@ -115,7 +115,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
 
     let recent_body = if s.books.is_empty() {
         EmptyState::new(crate::t!("home.no_books_title"))
-            .icon(&rune_icons::BOOK_OPEN)
+            .icon(&hobel_icons::BOOK_OPEN)
             .description(crate::t!("home.no_books_desc"))
             .build(k)
     } else {
@@ -177,7 +177,7 @@ fn section_link(
                         .a11y_hidden(),
                 )
                 .child(
-                    icon(&rune_icons::CHEVRON_RIGHT, 15.0)
+                    icon(&hobel_icons::CHEVRON_RIGHT, 15.0)
                         .color(k.c.text_accent)
                         .a11y_hidden(),
                 )
@@ -312,9 +312,9 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
 
     let cta = ProgressButton::new(cta_label)
         .icon(if playing {
-            &rune_icons::PAUSE
+            &hobel_icons::PAUSE
         } else {
-            &rune_icons::PLAY
+            &hobel_icons::PLAY
         })
         .progress(ratio)
         .tint(tint)
@@ -478,7 +478,7 @@ fn compact_continue_card(s: &State, book: &Book, k: &Kit) -> El {
                                 .fill(k.c.layer_03)
                                 .a11y_hidden()
                                 .child(
-                                    rune::el()
+                                    hobel::el()
                                         .w_frac(ratio.max(0.03))
                                         .h_full()
                                         .radius(999.0)
@@ -518,7 +518,7 @@ fn update_ready_banner(version: &str, k: &Kit) -> El {
                 .radius(10.0)
                 .fill(k.c.bg_accent.alpha(0.18))
                 .a11y_hidden()
-                .child(icon(&rune_icons::DOWNLOAD, 18.0).color(k.c.text_accent)),
+                .child(icon(&hobel_icons::DOWNLOAD, 18.0).color(k.c.text_accent)),
         )
         .child(
             col()

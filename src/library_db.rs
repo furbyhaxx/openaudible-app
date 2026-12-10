@@ -178,7 +178,7 @@ impl PersistedBook {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn db_path() -> Option<PathBuf> {
-    let dirs = rune::dirs::AppDirs::new(APP_ID)?;
+    let dirs = hobel::dirs::AppDirs::new(APP_ID)?;
     Some(dirs.data().join("library_index.json"))
 }
 
@@ -245,7 +245,7 @@ pub fn save_db_to(path: &std::path::Path, db: &LibraryDb) -> Result<(), String> 
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn cover_cache_dir() -> Option<PathBuf> {
-    let dirs = rune::dirs::AppDirs::new(APP_ID)?;
+    let dirs = hobel::dirs::AppDirs::new(APP_ID)?;
     Some(dirs.cache().join("covers"))
 }
 

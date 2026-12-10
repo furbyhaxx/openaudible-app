@@ -1,5 +1,5 @@
-use rune::{icon, row, text, Cursor, El, Icon, TextStyle, Tx};
-use rune_kit::{ControlSize, Kit, Slider};
+use hobel::{icon, row, text, Cursor, El, Icon, TextStyle, Tx};
+use hobel_kit::{ControlSize, Kit, Slider};
 
 use crate::model::fmt_hms;
 use crate::State;

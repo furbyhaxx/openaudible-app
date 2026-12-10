@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use rune::{FileHandle, FolderHandle};
+use hobel::{FileHandle, FolderHandle};
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]

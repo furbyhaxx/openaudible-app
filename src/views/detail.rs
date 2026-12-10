@@ -1,5 +1,5 @@
-use rune::{col, el, icon, row, text, Align, Color, Cursor, El, GrowthSpec, TextStyle};
-use rune_kit::{EmptyState, Kit};
+use hobel::{col, el, icon, row, text, Align, Color, Cursor, El, GrowthSpec, TextStyle};
+use hobel_kit::{EmptyState, Kit};
 
 use super::{margins, viewport};
 use crate::model::{fmt_duration_short, fmt_hms, AppTab, Book, CollectionKind, Route};
@@ -60,9 +60,9 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                 .child(
                     icon(
                         if playing {
-                            &rune_icons::PAUSE
+                            &hobel_icons::PAUSE
                         } else {
-                            &rune_icons::PLAY
+                            &hobel_icons::PLAY
                         },
                         19.0,
                     )
@@ -91,7 +91,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
     let library_btn = outlined_action_pill(
         "detail-show-library",
         crate::t!("book.show_in_library"),
-        Some(&rune_icons::LIBRARY),
+        Some(&hobel_icons::LIBRARY),
         k,
         |s, _| {
             s.select_tab(AppTab::Library);
@@ -128,9 +128,9 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
 
     let source_pill = (!book.source_name.is_empty()).then(|| {
         let sym = match book.source_kind {
-            SourceKind::Local => &rune_icons::FOLDER,
-            SourceKind::Server => &rune_icons::SERVER,
-            SourceKind::Demo => &rune_icons::BOOK_HEADPHONES,
+            SourceKind::Local => &hobel_icons::FOLDER,
+            SourceKind::Server => &hobel_icons::SERVER,
+            SourceKind::Demo => &hobel_icons::BOOK_HEADPHONES,
         };
         let label = match book.source_kind {
             SourceKind::Local => crate::tf!("book.local_source", "name" => book.source_name),
@@ -367,9 +367,9 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                         .child(
                             icon(
                                 if expanded {
-                                    &rune_icons::CHEVRON_UP
+                                    &hobel_icons::CHEVRON_UP
                                 } else {
-                                    &rune_icons::CHEVRON_DOWN
+                                    &hobel_icons::CHEVRON_DOWN
                                 },
                                 16.0,
                             )
@@ -461,9 +461,9 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
 fn outlined_action_pill(
     key: &str,
     label: &str,
-    symbol: Option<&'static rune::Icon>,
+    symbol: Option<&'static hobel::Icon>,
     k: &Kit,
-    f: impl Fn(&mut State, &mut rune::Tx) + 'static,
+    f: impl Fn(&mut State, &mut hobel::Tx) + 'static,
 ) -> El {
     k.focus_ring(
         k.interactive(
@@ -577,7 +577,7 @@ pub(super) fn chapter_rows(book: &Book, k: &Kit, from_player: bool) -> El {
                             .a11y_hidden(),
                     )
                     .children(active.then(|| {
-                        icon(&rune_icons::PLAY, 14.0)
+                        icon(&hobel_icons::PLAY, 14.0)
                             .color(k.c.text_accent)
                             .a11y_hidden()
                     }))

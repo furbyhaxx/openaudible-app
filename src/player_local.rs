@@ -29,12 +29,12 @@ pub fn resolve_local_track_path(track: &LocalTrack) -> Result<String, String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn cache_saf_track(track: &LocalTrack, handle: &rune::FileHandle) -> Result<String, String> {
+fn cache_saf_track(track: &LocalTrack, handle: &hobel::FileHandle) -> Result<String, String> {
     use std::fs;
     use std::io;
 
     const MAX_CACHE_FILES: usize = 8;
-    let cache_dir = rune::dirs::AppDirs::new("dev.rune.openaudible")
+    let cache_dir = hobel::dirs::AppDirs::new("dev.rune.openaudible")
         .map(|dirs| dirs.cache().join("saf-audio"))
         .ok_or_else(|| "Could not determine cache directory for Android audio.".to_string())?;
     fs::create_dir_all(&cache_dir).map_err(|e| format!("Could not create audio cache: {e}"))?;

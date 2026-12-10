@@ -302,7 +302,7 @@
   "settings.skip_intervals_desc": "Customize rewind and fast-forward steps.",
   "settings.about": "About",
   "settings.version_line": "Version {{version}}",
-  "settings.about_body": "OpenAudible — local and Audiobookshelf audiobook player built with Rune.",
+  "settings.about_body": "OpenAudible — local and Audiobookshelf audiobook player built with Hobel.",
 
   "updater.title": "App Updates",
   "updater.desc": "Downloads new GitHub Releases while idle and installs on close (desktop) or prompts the package installer (Android).",

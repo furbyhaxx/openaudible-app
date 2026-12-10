@@ -1,5 +1,5 @@
-use rune::{col, el, icon, row, text, text_input, Color, Cursor, Cx, El, Icon, TextStyle, Tx};
-use rune_kit::{Dialog, Kit};
+use hobel::{col, el, icon, row, text, text_input, Color, Cursor, Cx, El, Icon, TextStyle, Tx};
+use hobel_kit::{Dialog, Kit};
 
 use crate::model::{CollectionKind, Route, SortBy};
 use crate::state::ActiveDialog;
@@ -59,7 +59,7 @@ fn build_sort_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                                 .a11y_hidden(),
                         )
                         .children(selected.then(|| {
-                            icon(&rune_icons::CHECK, 18.0)
+                            icon(&hobel_icons::CHECK, 18.0)
                                 .color(k.c.text_accent)
                                 .a11y_hidden()
                         }))
@@ -139,7 +139,7 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
         .child(menu_row(
             "bm-details",
             crate::t!("dialog.book_details"),
-            &rune_icons::BOOK_OPEN,
+            &hobel_icons::BOOK_OPEN,
             k,
             move |s, tx| s.open_book(id_detail.clone(), tx),
         ));
@@ -148,7 +148,7 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
         items = items.child(menu_row(
             "bm-author",
             &author_label,
-            &rune_icons::USER,
+            &hobel_icons::USER,
             k,
             move |s, _| s.open_author(author_nav.clone()),
         ));
@@ -157,7 +157,7 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
         .child(menu_row(
             "bm-play-next",
             crate::t!("dialog.play_next"),
-            &rune_icons::LIST_ORDERED,
+            &hobel_icons::LIST_ORDERED,
             k,
             move |s, tx| s.play_next(id_next.clone(), tx),
         ))
@@ -168,7 +168,7 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
             } else {
                 crate::t!("dialog.add_to_queue")
             },
-            &rune_icons::LIST_MUSIC,
+            &hobel_icons::LIST_MUSIC,
             k,
             move |s, tx| {
                 if in_queue {
@@ -186,14 +186,14 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
             } else {
                 crate::t!("dialog.add_favorites")
             },
-            &rune_icons::HEART,
+            &hobel_icons::HEART,
             k,
             move |s, tx| s.toggle_favorite(&id_fav, tx),
         ))
         .child(menu_row(
             "bm-list",
             crate::t!("library.add_to_list"),
-            &rune_icons::FOLDER_PLUS,
+            &hobel_icons::FOLDER_PLUS,
             k,
             move |s, _| s.active_dialog = Some(ActiveDialog::AddToList(vec![id_list.clone()])),
         ))
@@ -204,14 +204,14 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
             } else {
                 crate::t!("dialog.mark_finished")
             },
-            &rune_icons::CHECK_CIRCLE_2,
+            &hobel_icons::CHECK_CIRCLE_2,
             k,
             move |s, tx| s.mark_finished(vec![id_fin.clone()], !finished, tx),
         ))
         .child(menu_row(
             "bm-share",
             crate::t!("app.share"),
-            &rune_icons::SHARE_2,
+            &hobel_icons::SHARE_2,
             k,
             move |s, tx| {
                 s.active_dialog = None;
@@ -234,7 +234,7 @@ fn build_add_to_list_dialog(s: &State, ids: &[String], k: &Kit, layer: &mut Vec<
     let mut list = col().w_full().gap(4.0).child(menu_row(
         "add-to-fav",
         crate::t!("library.favorites"),
-        &rune_icons::HEART,
+        &hobel_icons::HEART,
         k,
         move |s, tx| {
             for id in &ids_fav {
@@ -255,7 +255,7 @@ fn build_add_to_list_dialog(s: &State, ids: &[String], k: &Kit, layer: &mut Vec<
         list = list.child(menu_row(
             &format!("add-list-{}", custom.id),
             &format!("{} ({})", custom.name, custom.book_ids.len()),
-            &rune_icons::LIST,
+            &hobel_icons::LIST,
             k,
             move |s, tx| s.add_books_to_list(&list_id, target_ids.clone(), tx),
         ));
@@ -264,10 +264,10 @@ fn build_add_to_list_dialog(s: &State, ids: &[String], k: &Kit, layer: &mut Vec<
     list = list.child(hairline(k)).child(menu_row(
         "add-new-list",
         crate::t!("dialog.create_new_list"),
-        &rune_icons::PLUS,
+        &hobel_icons::PLUS,
         k,
         |s, _| {
-            s.list_name_input = rune::TextEdit::new("");
+            s.list_name_input = hobel::TextEdit::new("");
             s.active_dialog = Some(ActiveDialog::NewList);
         },
     ));

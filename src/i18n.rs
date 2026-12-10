@@ -1,8 +1,8 @@
-//! Compile-time-checked localization catalog (English + German) backed by `rune-i18n`.
+//! Compile-time-checked localization catalog (English + German) backed by `hobel-i18n`.
 
 use std::fmt::Display;
 
-use rune_i18n::{I18n, Key, PluralKey};
+use hobel_i18n::{I18n, Key, PluralKey};
 use serde::{Deserialize, Serialize};
 
 mod generated {
@@ -45,7 +45,7 @@ pub fn sync_locale(mode: LanguageMode, system_languages: &[String]) {
             if !system_languages.is_empty() {
                 I18N.negotiate(system_languages.iter().map(String::as_str))
             } else {
-                let detected = rune_i18n::system_languages();
+                let detected = hobel_i18n::system_languages();
                 I18N.negotiate(detected.iter().map(String::as_str))
             }
         }
@@ -75,7 +75,7 @@ pub fn plural(key: PluralKey, count: usize) -> String {
 #[macro_export]
 macro_rules! t {
     ($key:literal) => {{
-        const KEY: ::rune_i18n::Key = ::rune_i18n::Key::named($crate::i18n::KEYS, $key);
+        const KEY: ::hobel_i18n::Key = ::hobel_i18n::Key::named($crate::i18n::KEYS, $key);
         $crate::i18n::text(KEY)
     }};
 }
@@ -83,7 +83,7 @@ macro_rules! t {
 #[macro_export]
 macro_rules! tf {
     ($key:literal, $($name:literal => $val:expr),+ $(,)?) => {{
-        const KEY: ::rune_i18n::Key = ::rune_i18n::Key::named($crate::i18n::KEYS, $key);
+        const KEY: ::hobel_i18n::Key = ::hobel_i18n::Key::named($crate::i18n::KEYS, $key);
         $crate::i18n::format(KEY, &[$(($name, &$val)),+])
     }};
 }
@@ -91,8 +91,8 @@ macro_rules! tf {
 #[macro_export]
 macro_rules! tp {
     ($base:literal, $count:expr) => {{
-        const KEY: ::rune_i18n::PluralKey =
-            ::rune_i18n::PluralKey::named($crate::i18n::PLURALS, $base);
+        const KEY: ::hobel_i18n::PluralKey =
+            ::hobel_i18n::PluralKey::named($crate::i18n::PLURALS, $base);
         $crate::i18n::plural(KEY, $count)
     }};
 }

@@ -1,5 +1,5 @@
-use rune::{col, icon, row, text, Cursor, El, TextStyle};
-use rune_kit::Kit;
+use hobel::{col, icon, row, text, Cursor, El, TextStyle};
+use hobel_kit::Kit;
 
 use super::onboarding_parts::{
     back_bar, busy_status, choice_card, configured_pills, error_banner, form_field, hero_header,
@@ -66,7 +66,7 @@ fn render_welcome(s: &State, k: &Kit, compact: bool) -> El {
                     } else {
                         crate::t!("onboarding.local_desc")
                     },
-                    &rune_icons::FOLDER,
+                    &hobel_icons::FOLDER,
                     web,
                     k,
                     |s| s.open_add_local_wizard(s.onboarding.return_to_app),
@@ -75,7 +75,7 @@ fn render_welcome(s: &State, k: &Kit, compact: bool) -> El {
                     "onboard-server",
                     crate::t!("onboarding.server_title"),
                     crate::t!("onboarding.server_desc"),
-                    &rune_icons::SERVER,
+                    &hobel_icons::SERVER,
                     false,
                     k,
                     |s| s.open_add_server_wizard(s.onboarding.return_to_app),
@@ -84,7 +84,7 @@ fn render_welcome(s: &State, k: &Kit, compact: bool) -> El {
                     "use-demo",
                     crate::t!("onboarding.demo_title"),
                     crate::t!("onboarding.demo_desc"),
-                    &rune_icons::BOOK_HEADPHONES,
+                    &hobel_icons::BOOK_HEADPHONES,
                     false,
                     k,
                     State::use_demo,
@@ -131,7 +131,7 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
                     Cursor::Pointer
                 })
                 .child(
-                    icon(&rune_icons::FOLDER_OPEN, 18.0)
+                    icon(&hobel_icons::FOLDER_OPEN, 18.0)
                         .color(k.c.text_accent)
                         .a11y_hidden(),
                 )
@@ -199,7 +199,7 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
         .gap(if compact { 12.0 } else { 14.0 })
         .child(back_bar(crate::t!("app.back"), k, State::onboarding_back))
         .child(step_header(
-            &rune_icons::FOLDER,
+            &hobel_icons::FOLDER,
             crate::t!("onboarding.add_local_title"),
             crate::t!("onboarding.add_local_subtitle"),
             k,
@@ -377,9 +377,9 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
     let mut cards = col().w_full().gap(8.0);
     for src in &sources {
         let icon_sym = match src.kind {
-            SourceKind::Local => &rune_icons::FOLDER,
-            SourceKind::Server => &rune_icons::SERVER,
-            SourceKind::Demo => &rune_icons::BOOK_HEADPHONES,
+            SourceKind::Local => &hobel_icons::FOLDER,
+            SourceKind::Server => &hobel_icons::SERVER,
+            SourceKind::Demo => &hobel_icons::BOOK_HEADPHONES,
         };
         cards = cards.child(
             row()
@@ -421,7 +421,7 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
                         ),
                 )
                 .child(
-                    icon(&rune_icons::CHECK_CIRCLE_2, 18.0)
+                    icon(&hobel_icons::CHECK_CIRCLE_2, 18.0)
                         .color(k.c.text_accent)
                         .a11y_hidden(),
                 ),
@@ -446,14 +446,14 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
                 .child(secondary_btn(
                     "ready-add-local",
                     crate::t!("onboarding.add_another_local"),
-                    &rune_icons::FOLDER_PLUS,
+                    &hobel_icons::FOLDER_PLUS,
                     k,
                     |s| s.open_add_local_wizard(false),
                 ))
                 .child(secondary_btn(
                     "ready-add-server",
                     crate::t!("onboarding.add_another_server"),
-                    &rune_icons::SERVER,
+                    &hobel_icons::SERVER,
                     k,
                     |s| s.open_add_server_wizard(false),
                 )),

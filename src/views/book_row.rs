@@ -1,5 +1,5 @@
-use rune::{col, el, icon, row, text, Color, Cursor, El, Icon, TextStyle};
-use rune_kit::{Checkbox, Kit, SwipeAction, SwipeActionRow, SwipeActionState};
+use hobel::{col, el, icon, row, text, Color, Cursor, El, Icon, TextStyle};
+use hobel_kit::{Checkbox, Kit, SwipeAction, SwipeActionRow, SwipeActionState};
 
 use crate::model::{fmt_duration_short, fmt_remaining, Book};
 use crate::state::{ActiveDialog, RowAction};
@@ -144,7 +144,7 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
                     .label(crate::tf!("book.more_options_for", "title" => book.title))
                     .cursor(Cursor::Pointer)
                     .child(
-                        icon(&rune_icons::MORE_VERTICAL, 19.0)
+                        icon(&hobel_icons::MORE_VERTICAL, 19.0)
                             .color(k.c.icon_muted)
                             .a11y_hidden(),
                     )
@@ -187,7 +187,7 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
             crate::t!("book.swipe_play"),
             move |s: &mut State| s.row_action = Some(RowAction::Play(play.clone())),
         )
-        .icon(&rune_icons::PLAY),
+        .icon(&hobel_icons::PLAY),
     )
     .trailing(
         SwipeAction::new(
@@ -195,7 +195,7 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
             crate::t!("book.swipe_clip"),
             move |s: &mut State| s.row_action = Some(RowAction::Bookmark(mark.clone())),
         )
-        .icon(&rune_icons::BOOKMARK),
+        .icon(&hobel_icons::BOOKMARK),
     )
     .build(k)
     .test_id(format!("swipe-{}", book.id))
@@ -205,7 +205,7 @@ pub fn outlined_play_button(
     key: &str,
     playing: bool,
     k: &Kit,
-    f: impl Fn(&mut State, &mut rune::Tx) + 'static,
+    f: impl Fn(&mut State, &mut hobel::Tx) + 'static,
 ) -> El {
     k.focus_ring(
         k.interactive(
@@ -243,9 +243,9 @@ pub fn outlined_play_button(
                         .child(
                             icon(
                                 if playing {
-                                    &rune_icons::PAUSE
+                                    &hobel_icons::PAUSE
                                 } else {
-                                    &rune_icons::PLAY
+                                    &hobel_icons::PLAY
                                 },
                                 15.0,
                             )
@@ -310,7 +310,7 @@ pub fn nav_card_row(
                         })),
                 )
                 .child(
-                    icon(&rune_icons::CHEVRON_RIGHT, 17.0)
+                    icon(&hobel_icons::CHEVRON_RIGHT, 17.0)
                         .color(k.c.icon_muted)
                         .a11y_hidden(),
                 )

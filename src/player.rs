@@ -1,7 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
-use rune::{MediaControls, Player, PlayerState, Waker};
+use hobel::{MediaControls, Player, PlayerState, Waker};
 
 use crate::api::{Client, PlaySession};
 use crate::local::LocalTrack;
@@ -591,7 +591,7 @@ impl PlaybackController {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let player = Player::audio(rune::MediaSource::File(PathBuf::from(path)));
+            let player = Player::audio(hobel::MediaSource::File(PathBuf::from(path)));
             if let Some(wake) = &self.wake {
                 player.set_waker(wake.clone());
             }

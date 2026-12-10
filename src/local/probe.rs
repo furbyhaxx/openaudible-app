@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Mutex;
 
-use rune::FileHandle;
+use hobel::FileHandle;
 use symphonia::core::codecs::CODEC_TYPE_NULL;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
@@ -302,7 +302,7 @@ impl MediaSource for Input {
     }
 }
 
-// Rune's provider readers expose Read, not Seek. Restart only for backward skips; never buffer a book.
+// Hobel's provider readers expose Read, not Seek. Restart only for backward skips; never buffer a book.
 struct ProviderStream {
     file: FileHandle,
     reader: Mutex<Box<dyn Read + Send>>,

@@ -1,0 +1,12 @@
+[app]
+name = "OpenAudible"
+id = "dev.rune.app_open_audible"
+version = "0.1.10"
+build_number = 10
+
+[run]
+patch = ["src/theme.rs", "src/views/**/*.rs"]
+bin = "open-audible"
+
+[build.android]
+manifest = "AndroidManifest.xml"

@@ -1,6 +1,6 @@
 # OpenAudible
 
-OpenAudible is a Rune app for browsing and listening to your Audiobookshelf library on Linux, Android, and the web. You can try the interface without an account: choose **Use Demo Library** on the sign-in screen.
+OpenAudible is a Hobel app for browsing and listening to your Audiobookshelf library on Linux, Android, and the web. You can try the interface without an account: choose **Use Demo Library** on the sign-in screen.
 
 ```sh
 cargo run -- --scene home
@@ -10,17 +10,17 @@ Run `cargo run` to sign in to a server. Open a book to read its synopsis or jump
 
 ## Build and run
 
-OpenAudible pins `rune-framework` by git tag in `Cargo.toml`. Use `cargo run` for desktop development, `rune dev` for hot reload, and `rune android run` with an Android device or emulator connected. The Android emulator uses `http://10.0.2.2:13378` to reach a local development server on the host.
+OpenAudible pins [Hobel](https://git.viitrium.io/nukular/hobel) in `Cargo.toml`. Use `hobel run` for desktop development with hot reload, or `hobel run -d android` with an Android device or emulator connected. The Android emulator uses `http://10.0.2.2:13378` to reach a local development server on the host.
 
-For the web, use `rune web dev` to preview and `rune web build` to bundle. Serve the bundle from the Audiobookshelf origin or use a reverse proxy that routes the UI and Audiobookshelf API through the same origin. Stock Audiobookshelf does not allow cross-origin login, and an HTTPS page cannot fetch a plain HTTP server other than browser-permitted local addresses.
+For the web, use `hobel run -d web` to preview and `hobel build web` to bundle. Serve the bundle from the Audiobookshelf origin or use a reverse proxy that routes the UI and Audiobookshelf API through the same origin. Stock Audiobookshelf does not allow cross-origin login, and an HTTPS page cannot fetch a plain HTTP server other than browser-permitted local addresses.
 
 Preferences and bookmarks are stored locally. On Linux and Android, OpenAudible stores the sign-in token in the system credential store when available. On the web, sign in again after reloading.
 
 ## Test and preview
 
 ```sh
-RUNE_PAINT_KEEP_STRICT=1 cargo test
-rune audit .
+HOBEL_PAINT_KEEP_STRICT=1 cargo test
+hobel audit .
 cargo run -- --scene now-playing --size 390x844 --scale 1 --snap player.png
 ```
 

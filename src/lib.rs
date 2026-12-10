@@ -13,7 +13,7 @@ mod theme;
 pub mod updater;
 mod views;
 
-use rune::{App, AppSpec};
+use hobel::{App, AppSpec};
 pub use state::State;
 
 pub fn spec() -> AppSpec<State> {
@@ -62,7 +62,7 @@ pub fn start() {
     .run();
 }
 
-rune::android_main!(start);
+hobel::android_main!(start);
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]

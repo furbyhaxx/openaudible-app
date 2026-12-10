@@ -1,4 +1,4 @@
-use rune::{FileDialogOptions, FolderHandle, TextEdit, Tx};
+use hobel::{FileDialogOptions, FolderHandle, TextEdit, Tx};
 
 use super::sources::login_and_fetch_catalog;
 use super::storage::background;
@@ -15,7 +15,7 @@ use crate::sources::{
 fn request_local_audio_permission() {
     #[cfg(target_os = "android")]
     {
-        use rune::android::permissions::{PermissionStatus, query, request};
+        use hobel::android::permissions::{PermissionStatus, query, request};
         const READ_MEDIA_AUDIO: &str = "android.permission.READ_MEDIA_AUDIO";
         const READ_EXTERNAL_STORAGE: &str = "android.permission.READ_EXTERNAL_STORAGE";
         if query(READ_MEDIA_AUDIO) == PermissionStatus::Undetermined {

@@ -9,9 +9,9 @@ use open_audible::model::{AppTab, BookFilter, CollectionKind, LibrarySubTab, Rou
 use open_audible::sources::{LocalProgress, SourceKind};
 use open_audible::state::{ActiveDialog, OnboardingStep, PlayerPanel};
 use open_audible::{State, spec};
-use rune::test::TestApp;
-use rune::{App, Key};
-use rune_kit::SheetDetent;
+use hobel::test::TestApp;
+use hobel::{App, Key};
+use hobel_kit::SheetDetent;
 
 fn phone(scene: &str) -> TestApp<State> {
     let mut state = State::default();
@@ -557,12 +557,12 @@ fn multisource_merge_filter_local_multitrack_playback_and_server_merge() {
     let prefs_dir = TempLib::new("prefs-persist");
     let prefs_path = prefs_dir.path().join("prefs.json");
     let mut persisted = State::default();
-    persisted.attach_prefs_for_test(rune::prefs::Prefs::at(&prefs_path));
+    persisted.attach_prefs_for_test(hobel::prefs::Prefs::at(&prefs_path));
     persisted.set_language(LanguageMode::German);
     persisted.record_local_progress(&multi_id, 2.5, false);
     persisted.install_local_source(cfg_a.clone(), scanned_a.clone(), None);
     persisted.on_close();
-    let reopened = rune::prefs::Prefs::at(&prefs_path);
+    let reopened = hobel::prefs::Prefs::at(&prefs_path);
     let raw: serde_json::Value = reopened.get("settings").expect("saved settings");
     assert_eq!(raw["language"], "German");
     assert_eq!(raw["local_sources"].as_array().map(Vec::len), Some(1));

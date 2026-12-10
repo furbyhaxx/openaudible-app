@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use rune::{col, el, icon, oklch, row, text, Color, Cx, El, Pixels, Shadow, SurfaceFit, TextStyle};
-use rune_kit::Kit;
+use hobel::{col, el, icon, oklch, row, text, Color, Cx, El, Pixels, Shadow, SurfaceFit, TextStyle};
+use hobel_kit::Kit;
 
 use crate::model::Book;
 use crate::State;
@@ -15,7 +15,7 @@ thread_local! {
 }
 
 fn rgb(value: &str) -> Color {
-    rune::color::hex(value).expect("design color")
+    hobel::color::hex(value).expect("design color")
 }
 
 pub fn active_tab_blue(dark: bool) -> Color {
@@ -418,7 +418,7 @@ fn fallback_cover(book: &Book, hue: f32, size: f32, radius: f32, rim: Color) -> 
                 .w_full()
                 .justify_between()
                 .center_y()
-                .child(icon(&rune_icons::HEADPHONES, icon_size).color(accent.alpha(0.62)))
+                .child(icon(&hobel_icons::HEADPHONES, icon_size).color(accent.alpha(0.62)))
                 .child(
                     el().w((size * 0.12).clamp(10.0, 24.0))
                         .h(1.5)

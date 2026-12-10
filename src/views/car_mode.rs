@@ -1,5 +1,5 @@
-use rune::{col, el, icon, row, text, Align, Color, Cursor, El, TextStyle};
-use rune_kit::Kit;
+use hobel::{col, el, icon, row, text, Align, Color, Cursor, El, TextStyle};
+use hobel_kit::Kit;
 
 use crate::model::{fmt_hms, Book};
 use crate::theme::{cover_art, heading, numbers};
@@ -47,7 +47,7 @@ pub fn render(
                         .label(crate::t!("player.exit_car_mode"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::X, 28.0)
+                            icon(&hobel_icons::X, 28.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )
@@ -66,7 +66,7 @@ pub fn render(
                 .radius(999.0)
                 .fill(k.c.layer_02)
                 .child(
-                    icon(&rune_icons::GAUGE, 16.0)
+                    icon(&hobel_icons::GAUGE, 16.0)
                         .color(k.c.text_accent)
                         .a11y_hidden(),
                 )
@@ -98,9 +98,9 @@ pub fn render(
                 .child(
                     icon(
                         if playing {
-                            &rune_icons::PAUSE
+                            &hobel_icons::PAUSE
                         } else {
-                            &rune_icons::PLAY
+                            &hobel_icons::PLAY
                         },
                         52.0,
                     )
@@ -147,7 +147,7 @@ pub fn render(
                                 .size(68.0, 68.0)
                                 .center()
                                 .a11y_hidden()
-                                .child(icon(&rune_icons::ROTATE_CCW, 60.0).color(k.c.text_base))
+                                .child(icon(&hobel_icons::ROTATE_CCW, 60.0).color(k.c.text_base))
                                 .child(
                                     row()
                                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -184,7 +184,7 @@ pub fn render(
                         .label(crate::t!("player.add_clip"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::BOOKMARK, 48.0)
+                            icon(&hobel_icons::BOOKMARK, 48.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )

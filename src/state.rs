@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use rune::connectivity::{NetworkStatus, Subscription as NetSub};
-use rune::{
+use hobel::connectivity::{NetworkStatus, Subscription as NetSub};
+use hobel::{
     AppHandle, AudioRouteDevice, FolderHandle, Image, ImageCache, Pixels, TextEdit, Tx, Waker,
 };
-use rune_kit::{BottomSheetState, PullToRefreshState, SheetDetent, SwipeActionState, TabNav};
+use hobel_kit::{BottomSheetState, PullToRefreshState, SheetDetent, SwipeActionState, TabNav};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::LanguageMode;

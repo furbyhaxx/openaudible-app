@@ -1,5 +1,5 @@
-use rune::{col, icon, row, text, Align, Cursor, El, Icon, TextEdit, TextStyle, Tx};
-use rune_kit::{Button, ButtonVariant, Kit, Spinner};
+use hobel::{col, icon, row, text, Align, Cursor, El, Icon, TextEdit, TextStyle, Tx};
+use hobel_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use crate::sources::LibrarySource;
 use crate::theme::{body, heading};
@@ -13,7 +13,7 @@ pub(super) fn hero_header(title: &str, subtitle: &str, k: &Kit, compact: bool) -
         .continuous_corners()
         .fill(k.c.bg_accent.alpha(if k.dark { 0.18 } else { 0.14 }))
         .a11y_hidden()
-        .child(icon(&rune_icons::HEADPHONES, 28.0).color(k.c.text_accent));
+        .child(icon(&hobel_icons::HEADPHONES, 28.0).color(k.c.text_accent));
 
     col()
         .w_full()
@@ -75,7 +75,7 @@ pub(super) fn back_bar(label: &str, k: &Kit, on_press: impl Fn(&mut State) + 'st
                     .label(label)
                     .cursor(Cursor::Pointer)
                     .child(
-                        icon(&rune_icons::ARROW_LEFT, 18.0)
+                        icon(&hobel_icons::ARROW_LEFT, 18.0)
                             .color(k.c.text_base)
                             .a11y_hidden(),
                     )
@@ -164,7 +164,7 @@ pub(super) fn choice_card(
                 ),
         )
         .child(
-            icon(&rune_icons::CHEVRON_RIGHT, 18.0)
+            icon(&hobel_icons::CHEVRON_RIGHT, 18.0)
                 .color(k.c.icon_muted)
                 .a11y_hidden(),
         );
@@ -189,7 +189,7 @@ pub(super) fn configured_pills(sources: &[LibrarySource], k: &Kit) -> El {
                 .radius(999.0)
                 .fill(k.c.layer_02)
                 .child(
-                    icon(&rune_icons::CHECK, 13.0)
+                    icon(&hobel_icons::CHECK, 13.0)
                         .color(k.c.text_accent)
                         .a11y_hidden(),
                 )
@@ -213,7 +213,7 @@ pub(super) fn form_field(
     on_edit: fn(&mut State) -> &mut TextEdit,
     on_submit: Option<fn(&mut State, &mut Tx)>,
 ) -> El {
-    let mut editor = rune::text_input(edit, TextStyle::new(15.0, 400.0).lh(20.0))
+    let mut editor = hobel::text_input(edit, TextStyle::new(15.0, 400.0).lh(20.0))
         .key(key)
         .single_line()
         .w_full()

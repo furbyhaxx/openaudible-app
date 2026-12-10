@@ -1,5 +1,5 @@
-use rune::{col, el, icon, row, text, Color, Cursor, El, TextStyle};
-use rune_kit::Kit;
+use hobel::{col, el, icon, row, text, Color, Cursor, El, TextStyle};
+use hobel_kit::Kit;
 
 use super::{frameless_icon, player_controls};
 use crate::model::{fmt_remaining, SleepTimer};
@@ -43,9 +43,9 @@ pub fn render(
         k.c.text_muted
     };
     let play_icon = if playing {
-        &rune_icons::PAUSE
+        &hobel_icons::PAUSE
     } else {
-        &rune_icons::PLAY
+        &hobel_icons::PLAY
     };
     let progress = if book.duration > 0.0 {
         (position / book.duration).clamp(0.0, 1.0) as f32
@@ -95,7 +95,7 @@ pub fn render(
         let skip_back = player_controls::skip_ring_button(
             "mini-back",
             crate::t!("player.skip_backward"),
-            &rune_icons::ROTATE_CCW,
+            &hobel_icons::ROTATE_CCW,
             s.player.skip.0,
             k,
             |s, tx| {
@@ -215,7 +215,7 @@ pub fn render(
         .child(frameless_icon(
             "mini-back",
             crate::t!("player.skip_backward"),
-            &rune_icons::ROTATE_CCW,
+            &hobel_icons::ROTATE_CCW,
             19.0,
             k.c.icon_base,
             k,
@@ -228,7 +228,7 @@ pub fn render(
         .child(frameless_icon(
             "mini-forward",
             crate::t!("player.skip_forward"),
-            &rune_icons::ROTATE_CW,
+            &hobel_icons::ROTATE_CW,
             19.0,
             k.c.icon_base,
             k,
@@ -300,7 +300,7 @@ pub fn render(
                     frameless_icon(
                         "mini-sleep",
                         crate::t!("player.sleep_timer"),
-                        &rune_icons::TIMER,
+                        &hobel_icons::TIMER,
                         18.0,
                         if s.player.sleep_timer() != SleepTimer::Off {
                             k.c.text_accent
@@ -317,7 +317,7 @@ pub fn render(
                 .child(frameless_icon(
                     "mini-expand",
                     crate::t!("player.expand"),
-                    &rune_icons::CHEVRON_UP,
+                    &hobel_icons::CHEVRON_UP,
                     19.0,
                     k.c.icon_muted,
                     k,

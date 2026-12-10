@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use rune::credentials::Credentials;
-use rune::prefs::Prefs;
+use hobel::credentials::Credentials;
+use hobel::prefs::Prefs;
 
 use super::{State, ThemeMode};
 use crate::i18n::LanguageMode;
@@ -14,6 +14,20 @@ use crate::sources::{
 };
 
 const APP_ID: &str = "dev.rune.openaudible";
+
+#[cfg(target_arch = "wasm32")]
+fn migrate_browser_prefs() {
+    let Some(store) = web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    else {
+        return;
+    };
+    let key = format!("hobel.prefs.{APP_ID}");
+    if let Ok(None) = store.get_item(&key)
+        && let Ok(Some(saved)) = store.get_item(&format!("rune.prefs.{APP_ID}"))
+    {
+        let _ = store.set_item(&key, &saved);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Storage {
@@ -96,6 +110,8 @@ pub(super) struct LoadedStorage {
 }
 
 pub(super) fn load() -> LoadedStorage {
+    #[cfg(target_arch = "wasm32")]
+    migrate_browser_prefs();
     let mut prefs = Prefs::open(APP_ID);
     if !prefs.is_persistent() {
         eprintln!("open-audible: Prefs::open fell back to in-memory store (config dir unavailable)");
@@ -195,7 +211,7 @@ impl State {
         for src in &self.local_sources {
             if src.path.starts_with("content://")
                 && !self.folder_handles.contains_key(&src.id)
-                && let Some(folder) = rune::FolderHandle::from_uri(&src.path)
+                && let Some(folder) = hobel::FolderHandle::from_uri(&src.path)
             {
                 self.folder_handles.insert(src.id.clone(), folder);
             }
@@ -393,7 +409,7 @@ impl State {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn background(name: &str, job: impl Future<Output = ()> + Send + 'static) -> bool {
-    rune::task::spawn(format!("openaudible-{name}"), move || {
+    hobel::task::spawn(format!("openaudible-{name}"), move || {
         pollster::block_on(job)
     })
     .is_ok()

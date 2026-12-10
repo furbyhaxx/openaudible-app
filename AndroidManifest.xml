@@ -25,24 +25,24 @@
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:hardwareAccelerated="true">
         <activity
-            android:name="dev.rune.RuneActivity"
+            android:name="dev.hobel.HobelActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustNothing"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode">
-            <meta-data android:name="dev.rune.lib_name" android:value="open_audible" />
+            <meta-data android:name="dev.hobel.lib_name" android:value="open_audible" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <service android:name="dev.rune.RuneMediaService" android:exported="false"
+        <service android:name="dev.hobel.HobelMediaService" android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
-        <provider android:name="dev.rune.RuneClipboardProvider"
-            android:authorities="${applicationId}.rune.clipboard"
+        <provider android:name="dev.hobel.HobelClipboardProvider"
+            android:authorities="${applicationId}.hobel.clipboard"
             android:exported="false" android:grantUriPermissions="true" />
-        <provider android:name="dev.rune.RuneCaptureProvider"
-            android:authorities="${applicationId}.rune.capture"
+        <provider android:name="dev.hobel.HobelCaptureProvider"
+            android:authorities="${applicationId}.hobel.capture"
             android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -1,5 +1,5 @@
-use rune::{col, icon, row, text_input, El, TextStyle};
-use rune_kit::{EmptyState, Kit};
+use hobel::{col, icon, row, text_input, El, TextStyle};
+use hobel_kit::{EmptyState, Kit};
 
 use super::{frameless_icon, library::rows, margins};
 use crate::State;
@@ -41,7 +41,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
         .continuous_corners()
         .fill(k.c.layer_02)
         .child(
-            icon(&rune_icons::SEARCH, 18.0)
+            icon(&hobel_icons::SEARCH, 18.0)
                 .color(k.c.icon_muted)
                 .a11y_hidden(),
         )
@@ -50,11 +50,11 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             frameless_icon(
                 "search-clear",
                 crate::t!("search.clear"),
-                &rune_icons::X,
+                &hobel_icons::X,
                 16.0,
                 k.c.icon_muted,
                 k,
-                |s, _| s.search = rune::TextEdit::new(""),
+                |s, _| s.search = hobel::TextEdit::new(""),
             )
         }));
     if s.search.focused {
@@ -68,7 +68,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             } else {
                 crate::t!("search.no_results_title")
             })
-            .icon(&rune_icons::SEARCH)
+            .icon(&hobel_icons::SEARCH)
             .description(if query.is_empty() {
                 crate::t!("search.empty_desc")
             } else {

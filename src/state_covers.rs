@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rune::ImageLimits;
+use hobel::ImageLimits;
 
 use super::State;
 use super::storage::background;

@@ -1,8 +1,8 @@
-use rune::{
+use hobel::{
     Align, Color, Cursor, Cx, Edge, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition,
     Tx, col, icon, row, text,
 };
-use rune_kit::{BottomSheet, Kit, SheetDetent};
+use hobel_kit::{BottomSheet, Kit, SheetDetent};
 
 use super::player_controls::{format_rate, scrubber, skip_ring_button};
 use super::{car_mode, frameless_icon, player_panels};
@@ -158,7 +158,7 @@ fn player_main(
         .child(glass_circle_btn(
             "now-collapse",
             crate::t!("player.minimize"),
-            &rune_icons::CHEVRON_DOWN,
+            &hobel_icons::CHEVRON_DOWN,
             k,
             |s, tx| s.close_player(tx),
         ))
@@ -169,14 +169,14 @@ fn player_main(
                 .child(glass_circle_btn(
                     "now-audio-route",
                     crate::t!("player.audio_output_devices"),
-                    &rune_icons::CAST,
+                    &hobel_icons::CAST,
                     k,
                     |s, tx| s.set_player_panel(PlayerPanel::AudioOutput, tx),
                 ))
                 .child(glass_circle_btn(
                     "now-overflow",
                     crate::t!("player.more_player_options"),
-                    &rune_icons::MORE_VERTICAL,
+                    &hobel_icons::MORE_VERTICAL,
                     k,
                     |s, tx| s.set_player_panel(PlayerPanel::Overflow, tx),
                 )),
@@ -222,7 +222,7 @@ fn player_main(
         .child(outline_pill(
             "now-chapters",
             crate::t!("player.chapters"),
-            Some(&rune_icons::LIST),
+            Some(&hobel_icons::LIST),
             false,
             k,
             |s, tx| s.set_player_panel(PlayerPanel::Chapters, tx),
@@ -361,9 +361,9 @@ fn player_main(
                 .child(
                     icon(
                         if playing {
-                            &rune_icons::PAUSE
+                            &hobel_icons::PAUSE
                         } else {
-                            &rune_icons::PLAY
+                            &hobel_icons::PLAY
                         },
                         30.0,
                     )
@@ -379,7 +379,7 @@ fn player_main(
     let skip_back_btn = skip_ring_button(
         "now-back",
         crate::t!("player.skip_backward"),
-        &rune_icons::ROTATE_CCW,
+        &hobel_icons::ROTATE_CCW,
         s.player.skip.0,
         k,
         |s, tx| {
@@ -391,7 +391,7 @@ fn player_main(
     let skip_fwd_btn = skip_ring_button(
         "now-forward",
         crate::t!("player.skip_forward"),
-        &rune_icons::ROTATE_CW,
+        &hobel_icons::ROTATE_CW,
         s.player.skip.1,
         k,
         |s, tx| {
@@ -403,7 +403,7 @@ fn player_main(
     let prev_ch = frameless_icon(
         "now-prev-chapter",
         crate::t!("player.prev_chapter"),
-        &rune_icons::SKIP_BACK,
+        &hobel_icons::SKIP_BACK,
         24.0,
         k.c.text_base,
         k,
@@ -417,7 +417,7 @@ fn player_main(
     let next_ch = frameless_icon(
         "now-next-chapter",
         crate::t!("player.next_chapter"),
-        &rune_icons::SKIP_FORWARD,
+        &hobel_icons::SKIP_FORWARD,
         24.0,
         k.c.text_base,
         k,
@@ -462,7 +462,7 @@ fn player_main(
         .child(util_stack(
             "now-car-mode",
             crate::t!("player.car_mode"),
-            Some(&rune_icons::GAUGE),
+            Some(&hobel_icons::GAUGE),
             None,
             false,
             k,
@@ -471,7 +471,7 @@ fn player_main(
         .child(util_stack(
             "now-sleep",
             &timer_caption,
-            Some(&rune_icons::TIMER),
+            Some(&hobel_icons::TIMER),
             None,
             timer_active,
             k,
@@ -480,7 +480,7 @@ fn player_main(
         .child(util_stack(
             "now-quick-clip",
             crate::t!("player.quick_clip"),
-            Some(&rune_icons::BOOKMARK_PLUS),
+            Some(&hobel_icons::BOOKMARK_PLUS),
             None,
             false,
             k,
@@ -548,8 +548,8 @@ fn player_main(
 
 fn clip_saved_snackbar(k: &Kit, bottom_inset: f32, max_width: f32) -> El {
     let bg = Color::WHITE;
-    let fg = rune::color::hex("#0E1724").expect("ink");
-    let green = rune::color::hex("#2E7D32").expect("green");
+    let fg = hobel::color::hex("#0E1724").expect("ink");
+    let green = hobel::color::hex("#2E7D32").expect("green");
 
     row()
         .key("clip-saved-snackbar")
@@ -578,7 +578,7 @@ fn clip_saved_snackbar(k: &Kit, bottom_inset: f32, max_width: f32) -> El {
                 .radius(999.0)
                 .fill(green)
                 .a11y_hidden()
-                .child(icon(&rune_icons::CHECK, 14.0).color(Color::WHITE)),
+                .child(icon(&hobel_icons::CHECK, 14.0).color(Color::WHITE)),
         )
         .child(
             text(crate::t!("toast.clip_saved"))

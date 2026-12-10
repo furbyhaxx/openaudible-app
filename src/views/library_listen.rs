@@ -1,5 +1,5 @@
-use rune::{col, el, icon, row, text, Cursor, El, TextStyle};
-use rune_kit::Kit;
+use hobel::{col, el, icon, row, text, Cursor, El, TextStyle};
+use hobel_kit::Kit;
 
 use super::book_row::{audible_book_row, nav_card_row};
 use super::{margins, viewport};
@@ -73,7 +73,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                         .continuous_corners()
                         .fill(k.c.bg_accent.alpha(0.16))
                         .a11y_hidden()
-                        .child(icon(&rune_icons::CALENDAR, 24.0).color(k.c.text_accent)),
+                        .child(icon(&hobel_icons::CALENDAR, 24.0).color(k.c.text_accent)),
                 )
                 .child(
                     col()
@@ -139,7 +139,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "deep-lists",
             crate::t!("subtab.lists"),
             Some(crate::tp!("count.collections", lists_count)),
-            &rune_icons::LIST_TODO,
+            &hobel_icons::LIST_TODO,
             k,
             |s| s.library_subtab = LibrarySubTab::Lists,
         ))
@@ -147,7 +147,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "deep-series",
             crate::t!("library.series"),
             Some(crate::tp!("count.series", series_count)),
-            &rune_icons::LAYOUT_GRID,
+            &hobel_icons::LAYOUT_GRID,
             k,
             |s| s.open_route(Route::Series),
         ))
@@ -155,7 +155,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "deep-authors",
             crate::t!("library.authors"),
             Some(crate::tp!("count.authors", authors_count)),
-            &rune_icons::USER,
+            &hobel_icons::USER,
             k,
             |s| s.open_route(Route::Authors),
         ))
@@ -163,7 +163,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "deep-genres",
             crate::t!("library.genres"),
             Some(crate::tp!("count.genres", genres_count)),
-            &rune_icons::TAGS,
+            &hobel_icons::TAGS,
             k,
             |s| s.open_route(Route::Genres),
         ))
@@ -171,7 +171,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             "deep-queue",
             crate::t!("library.up_next"),
             Some(crate::tf!("count.queued", "count" => s.queue.len())),
-            &rune_icons::LIST_MUSIC,
+            &hobel_icons::LIST_MUSIC,
             k,
             |s| s.open_route(Route::Collection(CollectionKind::Queue)),
         ));
@@ -198,7 +198,7 @@ fn section_header(title: &str, key: &str, k: &Kit, on_press: impl Fn(&mut State)
                         .label(crate::tf!("library.see_all_section", "title" => title))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::CHEVRON_RIGHT, 20.0)
+                            icon(&hobel_icons::CHEVRON_RIGHT, 20.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )

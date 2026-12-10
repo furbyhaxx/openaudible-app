@@ -1,5 +1,5 @@
-use rune::{col, el, icon, row, text, Color, Cursor, El, TextStyle, Tx};
-use rune_kit::Kit;
+use hobel::{col, el, icon, row, text, Color, Cursor, El, TextStyle, Tx};
+use hobel_kit::Kit;
 
 use crate::model::{fmt_hms, Book};
 use crate::state::PlayerPanel;
@@ -32,7 +32,7 @@ pub fn render_chapters_queue(
                         .label(crate::t!("player.close_chapters"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::X, 22.0)
+                            icon(&hobel_icons::X, 22.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )
@@ -94,7 +94,7 @@ pub fn render_chapters_queue(
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .scroll(rune::ScrollSpec::default())
+                .scroll(hobel::ScrollSpec::default())
                 .child(body_el),
         )
 }
@@ -230,7 +230,7 @@ fn render_up_next(s: &State, k: &Kit) -> El {
                                     .label(crate::tf!("player.remove_title_queue", "title" => book.title))
                                     .cursor(Cursor::Pointer)
                                     .child(
-                                        icon(&rune_icons::X, 17.0)
+                                        icon(&hobel_icons::X, 17.0)
                                             .color(k.c.icon_muted)
                                             .a11y_hidden(),
                                     )
@@ -296,7 +296,7 @@ fn render_up_next(s: &State, k: &Kit) -> El {
                                     .label(crate::tf!("player.queue_title", "title" => book.title))
                                     .cursor(Cursor::Pointer)
                                     .child(
-                                        icon(&rune_icons::PLUS, 18.0)
+                                        icon(&hobel_icons::PLUS, 18.0)
                                             .color(k.c.text_base)
                                             .a11y_hidden(),
                                     )

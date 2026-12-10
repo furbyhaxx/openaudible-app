@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use rune::{col, icon, row, text, Color, Cursor, El, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx};
-use rune_kit::{EmptyState, Kit};
+use hobel::{col, icon, row, text, Color, Cursor, El, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx};
+use hobel_kit::{EmptyState, Kit};
 
 use super::book_row::audible_book_row;
 use super::library::tile;
@@ -27,7 +27,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         } else {
             crate::t!("filter.button").into()
         },
-        Some(&rune_icons::SLIDERS_HORIZONTAL),
+        Some(&hobel_icons::SLIDERS_HORIZONTAL),
         false,
         active_filters > 0,
         blue,
@@ -92,9 +92,9 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .children(enabled_sources.into_iter().map(|src| {
                 let active = s.source_filter.as_deref() == Some(src.id.as_str());
                 let icon_sym = match src.kind {
-                    crate::sources::SourceKind::Local => &rune_icons::FOLDER,
-                    crate::sources::SourceKind::Server => &rune_icons::SERVER,
-                    crate::sources::SourceKind::Demo => &rune_icons::BOOK_HEADPHONES,
+                    crate::sources::SourceKind::Local => &hobel_icons::FOLDER,
+                    crate::sources::SourceKind::Server => &hobel_icons::SERVER,
+                    crate::sources::SourceKind::Demo => &hobel_icons::BOOK_HEADPHONES,
                 };
                 let src_id = src.id.clone();
                 pill_button(
@@ -160,9 +160,9 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
                     crate::t!("library.grid")
                 },
                 Some(if s.grid_mode {
-                    &rune_icons::LIST
+                    &hobel_icons::LIST
                 } else {
-                    &rune_icons::LAYOUT_GRID
+                    &hobel_icons::LAYOUT_GRID
                 }),
                 k,
                 |s, _| s.toggle_grid(),
@@ -170,7 +170,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .child(strip_button(
                 "open-sort",
                 s.sort_by.short_label(),
-                Some(&rune_icons::ARROW_UP_DOWN),
+                Some(&hobel_icons::ARROW_UP_DOWN),
                 k,
                 |s, _| s.active_dialog = Some(ActiveDialog::Sort),
             ))
@@ -192,7 +192,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
     let list = if indexes.is_empty() {
         col().w_full().grow(1.0).pb(extra_pad).child(
             EmptyState::new(crate::t!("library.no_match_title"))
-                .icon(&rune_icons::LIBRARY)
+                .icon(&hobel_icons::LIBRARY)
                 .description(crate::t!("library.no_match_desc"))
                 .build(k),
         )
@@ -304,7 +304,7 @@ fn multi_select_bar(s: &State, k: &Kit, pad: f32) -> El {
         .child(bulk_btn(
             "bulk-queue",
             crate::t!("library.up_next"),
-            &rune_icons::LIST_MUSIC,
+            &hobel_icons::LIST_MUSIC,
             disabled,
             k,
             |s, tx| {
@@ -315,7 +315,7 @@ fn multi_select_bar(s: &State, k: &Kit, pad: f32) -> El {
         .child(bulk_btn(
             "bulk-list",
             crate::t!("library.add_to_list"),
-            &rune_icons::FOLDER_PLUS,
+            &hobel_icons::FOLDER_PLUS,
             disabled,
             k,
             |s, _| s.open_add_selected_to_list(),
@@ -327,7 +327,7 @@ fn multi_select_bar(s: &State, k: &Kit, pad: f32) -> El {
             } else {
                 crate::t!("library.finish")
             },
-            &rune_icons::CHECK_CIRCLE_2,
+            &hobel_icons::CHECK_CIRCLE_2,
             disabled,
             k,
             |s, tx| {
@@ -438,7 +438,7 @@ fn pill_button(
                         .a11y_hidden(),
                 )
                 .children(show_clear.then(|| {
-                    icon(&rune_icons::X, 14.0)
+                    icon(&hobel_icons::X, 14.0)
                         .color(k.c.text_base)
                         .a11y_hidden()
                 }))

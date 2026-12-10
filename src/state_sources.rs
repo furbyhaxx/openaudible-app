@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rune::Tx;
+use hobel::Tx;
 
 use super::storage::background;
 use super::State;
@@ -48,7 +48,7 @@ impl State {
         &mut self,
         config: LocalSourceConfig,
         books: Vec<ScannedBook>,
-        handle: Option<rune::FolderHandle>,
+        handle: Option<hobel::FolderHandle>,
     ) {
         let id = config.id.clone();
         if let Some(existing) = self.local_sources.iter_mut().find(|s| s.id == id) {
@@ -390,7 +390,7 @@ impl State {
         };
         let folder_handle = self.folder_handles.get(source_id).cloned().or_else(|| {
             if config.path.starts_with("content://") {
-                let reopened = rune::FolderHandle::from_uri(&config.path)?;
+                let reopened = hobel::FolderHandle::from_uri(&config.path)?;
                 self.folder_handles
                     .insert(source_id.to_owned(), reopened.clone());
                 Some(reopened)

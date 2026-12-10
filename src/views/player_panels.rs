@@ -1,8 +1,8 @@
-use rune::{
+use hobel::{
     col, el, icon, row, text, text_input, Align, AudioRouteKind, Cursor, El, ScrollSpec, TextStyle,
     Tx,
 };
-use rune_kit::{ControlSize, Kit, Slider};
+use hobel_kit::{ControlSize, Kit, Slider};
 
 use super::action;
 use super::dialogs::menu_row;
@@ -75,7 +75,7 @@ fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
                         .label(crate::t!("player.speed_slower"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::MINUS, 18.0)
+                            icon(&hobel_icons::MINUS, 18.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )
@@ -121,7 +121,7 @@ fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
                         .label(crate::t!("player.speed_faster"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::PLUS, 18.0)
+                            icon(&hobel_icons::PLUS, 18.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )
@@ -231,7 +231,7 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
             } else {
                 crate::t!("dialog.mark_finished")
             },
-            &rune_icons::CHECK_CIRCLE_2,
+            &hobel_icons::CHECK_CIRCLE_2,
             k,
             move |s, tx| {
                 s.mark_finished(vec![id_finish.clone()], !finished, tx);
@@ -242,7 +242,7 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
         .child(menu_row(
             "ov-list",
             crate::t!("library.add_to_list"),
-            &rune_icons::FOLDER_PLUS,
+            &hobel_icons::FOLDER_PLUS,
             k,
             move |s, tx| {
                 s.close_player(tx);
@@ -253,7 +253,7 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
         .child(menu_row(
             "ov-detail",
             crate::t!("player.go_to_details"),
-            &rune_icons::BOOK_OPEN,
+            &hobel_icons::BOOK_OPEN,
             k,
             move |s, tx| {
                 s.close_player(tx);
@@ -264,7 +264,7 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
         .child(menu_row(
             "ov-sync",
             crate::t!("player.sync_now"),
-            &rune_icons::REFRESH_CW,
+            &hobel_icons::REFRESH_CW,
             k,
             |s, tx| {
                 s.sync_now(tx);
@@ -275,7 +275,7 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
         .child(menu_row(
             "ov-share",
             crate::t!("player.share_book"),
-            &rune_icons::SHARE_2,
+            &hobel_icons::SHARE_2,
             k,
             move |s, tx| {
                 s.share(&id_share, tx);
@@ -286,7 +286,7 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
         .child(menu_row(
             "ov-audio",
             crate::t!("player.audio_output_device"),
-            &rune_icons::SPEAKER,
+            &hobel_icons::SPEAKER,
             k,
             |s, tx| s.set_player_panel(PlayerPanel::AudioOutput, tx),
         ))
@@ -298,7 +298,7 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
             } else {
                 crate::t!("player.scrubber_full")
             },
-            &rune_icons::SLIDERS_HORIZONTAL,
+            &hobel_icons::SLIDERS_HORIZONTAL,
             k,
             |s, tx| {
                 s.full_book_scrubber = !s.full_book_scrubber;
@@ -345,10 +345,10 @@ fn render_audio_output(s: &State, k: &Kit) -> El {
                 let name = dev.name.clone();
                 let active = dev.is_active || dev.is_default;
                 let sym = match dev.kind {
-                    AudioRouteKind::Bluetooth => &rune_icons::BLUETOOTH,
-                    AudioRouteKind::WiredHeadset | AudioRouteKind::Usb => &rune_icons::HEADPHONES,
-                    AudioRouteKind::Hdmi => &rune_icons::MONITOR,
-                    _ => &rune_icons::SPEAKER,
+                    AudioRouteKind::Bluetooth => &hobel_icons::BLUETOOTH,
+                    AudioRouteKind::WiredHeadset | AudioRouteKind::Usb => &hobel_icons::HEADPHONES,
+                    AudioRouteKind::Hdmi => &hobel_icons::MONITOR,
+                    _ => &hobel_icons::SPEAKER,
                 };
                 k.focus_ring(
                     k.interactive(
@@ -390,7 +390,7 @@ fn render_audio_output(s: &State, k: &Kit) -> El {
                                     .a11y_hidden(),
                             )
                             .children(active.then(|| {
-                                icon(&rune_icons::CHECK, 18.0)
+                                icon(&hobel_icons::CHECK, 18.0)
                                     .color(k.c.text_accent)
                                     .a11y_hidden()
                             }))
@@ -541,7 +541,7 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
             action(
                 "timer-apply-custom",
                 &crate::tf!("player.sleep_set_custom", "label" => custom_label),
-                Some(&rune_icons::TIMER),
+                Some(&hobel_icons::TIMER),
                 true,
                 k,
                 move |s, tx| {
@@ -750,7 +750,7 @@ fn compact_stepper(
                         .label(format!("Decrease {key}"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::MINUS, 15.0)
+                            icon(&hobel_icons::MINUS, 15.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )
@@ -763,7 +763,7 @@ fn compact_stepper(
         .child(
             numbers(value.to_string(), k.c.text_base, 14.0)
                 .min_w(36.0)
-                .align(rune::Align::Center),
+                .align(hobel::Align::Center),
         )
         .child(
             k.focus_ring(
@@ -777,7 +777,7 @@ fn compact_stepper(
                         .label(format!("Increase {key}"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::PLUS, 15.0)
+                            icon(&hobel_icons::PLUS, 15.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )
@@ -808,7 +808,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                         .label(crate::t!("app.close"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::X, 22.0)
+                            icon(&hobel_icons::X, 22.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )
@@ -840,7 +840,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                         .label(crate::t!("player.sort_clips"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::ARROW_UP_DOWN, 20.0)
+                            icon(&hobel_icons::ARROW_UP_DOWN, 20.0)
                                 .color(k.c.text_base)
                                 .a11y_hidden(),
                         )
@@ -864,7 +864,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                         .label(crate::t!("player.add_clip"))
                         .cursor(Cursor::Pointer)
                         .child(
-                            icon(&rune_icons::PENCIL, 20.0)
+                            icon(&hobel_icons::PENCIL, 20.0)
                                 .color(if s.clips_composer_open {
                                     k.c.text_accent
                                 } else {
@@ -924,7 +924,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
             action(
                 "save-bookmark",
                 &crate::tf!("player.save_clip_at", "time" => fmt_hms(s.player.position())),
-                Some(&rune_icons::BOOKMARK_PLUS),
+                Some(&hobel_icons::BOOKMARK_PLUS),
                 true,
                 k,
                 move |s, tx| {
@@ -1044,7 +1044,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                                     .label(crate::t!("player.delete_clip"))
                                     .cursor(Cursor::Pointer)
                                     .child(
-                                        icon(&rune_icons::TRASH_2, 16.0)
+                                        icon(&hobel_icons::TRASH_2, 16.0)
                                             .color(k.c.icon_muted)
                                             .a11y_hidden(),
                                     )
@@ -1174,7 +1174,7 @@ fn option_row(
                 )
                 .children(trailing.map(|t| numbers(t, k.c.text_muted, 12.0).a11y_hidden()))
                 .children(selected.then(|| {
-                    icon(&rune_icons::CHECK, 18.0)
+                    icon(&hobel_icons::CHECK, 18.0)
                         .color(k.c.text_accent)
                         .a11y_hidden()
                 }))

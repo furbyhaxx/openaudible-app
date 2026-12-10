@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use rune::{AppHandle, TextEdit, Tx};
+use hobel::{AppHandle, TextEdit, Tx};
 
 use super::storage::{self, background};
 use super::State;
@@ -30,11 +30,11 @@ struct ProgressJob {
 impl State {
     pub fn on_ready(&mut self, handle: AppHandle<Self>, _tx: &mut Tx) {
         self.handle = Some(handle.clone());
-        self.network_status = rune::connectivity::current();
+        self.network_status = hobel::connectivity::current();
         if self._net_sub.is_none() {
             let wake = handle.clone();
-            self._net_sub = Some(rune::connectivity::subscribe(move || {
-                let status = rune::connectivity::current();
+            self._net_sub = Some(hobel::connectivity::subscribe(move || {
+                let status = hobel::connectivity::current();
                 wake.update_if(move |state, _| {
                     if state.network_status != status {
                         state.network_status = status;
@@ -582,7 +582,7 @@ impl State {
 fn request_playback_notification_permission() {
     #[cfg(target_os = "android")]
     {
-        use rune::android::permissions::{PermissionStatus, query, request};
+        use hobel::android::permissions::{PermissionStatus, query, request};
         const POST_NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
         if query(POST_NOTIFICATIONS) == PermissionStatus::Undetermined {
             request(POST_NOTIFICATIONS, |_| {});

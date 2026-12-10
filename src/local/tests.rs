@@ -3,7 +3,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use rune::{FileHandle, FolderHandle};
+use hobel::{FileHandle, FolderHandle};
 
 use super::{
     mp4_chapters, probe, probe_book_on_demand, read_cover_bytes, scan_directory,

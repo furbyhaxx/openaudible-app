@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use rune::{col, icon, row, text, Cursor, El, GrowthSpec, ScrollSpec, TextStyle};
-use rune_kit::{EmptyState, Kit};
+use hobel::{col, icon, row, text, Cursor, El, GrowthSpec, ScrollSpec, TextStyle};
+use hobel_kit::{EmptyState, Kit};
 
 use super::book_row::audible_book_row;
 use super::margins;
@@ -41,7 +41,7 @@ pub fn render_groups(s: &State, route: &Route, k: &Kit, width: f32, bottom_pad: 
     if groups.is_empty() {
         return col().w_full().grow(1.0).pb(bottom_pad).child(
             EmptyState::new(empty_title)
-                .icon(&rune_icons::LIBRARY)
+                .icon(&hobel_icons::LIBRARY)
                 .description(empty_desc)
                 .build(k),
         );
@@ -113,7 +113,7 @@ pub fn render_groups(s: &State, route: &Route, k: &Kit, width: f32, bottom_pad: 
                                                 ),
                                         )
                                         .child(
-                                            icon(&rune_icons::CHEVRON_RIGHT, 18.0)
+                                            icon(&hobel_icons::CHEVRON_RIGHT, 18.0)
                                                 .color(k.c.icon_muted)
                                                 .a11y_hidden(),
                                         )
@@ -191,7 +191,7 @@ pub fn render_collection(
     if indices.is_empty() {
         return col().w_full().grow(1.0).pb(bottom_pad).child(
             EmptyState::new(crate::t!("browse.empty_collection_title"))
-                .icon(&rune_icons::BOOK_OPEN)
+                .icon(&hobel_icons::BOOK_OPEN)
                 .description(crate::t!("browse.empty_collection_desc"))
                 .build(k),
         );

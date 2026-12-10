@@ -18,8 +18,8 @@ mod player_queue;
 mod search;
 mod settings;
 
-use rune::{col, el, icon, row, text, Color, Cursor, Cx, El, Icon, ScrollSpec, TextStyle, Tx};
-use rune_kit::{
+use hobel::{col, el, icon, row, text, Color, Cursor, Cx, El, Icon, ScrollSpec, TextStyle, Tx};
+use hobel_kit::{
     Button, ButtonVariant, IconButton, IconButtonVariant, Kit, NavDestination, NavigationBar,
     Navigator, Scaffold, Spinner, Toast, ToastRegion, TopAppBar,
 };
@@ -71,7 +71,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .fill(k.c.bg_accent.alpha(0.18))
                         .a11y_hidden()
                         .child(
-                            icon(&rune_icons::HEADPHONES, 16.0)
+                            icon(&hobel_icons::HEADPHONES, 16.0)
                                 .color(k.c.text_accent)
                                 .a11y_hidden(),
                         ),
@@ -85,10 +85,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     for (dest_tab, symbol) in [
-        (AppTab::Home, &rune_icons::HOME),
-        (AppTab::Library, &rune_icons::LIBRARY),
-        (AppTab::Search, &rune_icons::SEARCH),
-        (AppTab::Settings, &rune_icons::USER),
+        (AppTab::Home, &hobel_icons::HOME),
+        (AppTab::Library, &hobel_icons::LIBRARY),
+        (AppTab::Search, &hobel_icons::SEARCH),
+        (AppTab::Settings, &hobel_icons::USER),
     ] {
         tabs = tabs.destination(NavDestination::new(
             dest_tab.key(),
@@ -170,7 +170,7 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                 .trailing(frameless_icon(
                     "detail-bookmark",
                     crate::t!("book.save_clip"),
-                    &rune_icons::BOOKMARK,
+                    &hobel_icons::BOOKMARK,
                     19.0,
                     k.c.icon_base,
                     k,
@@ -179,7 +179,7 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                 .trailing(frameless_icon(
                     "detail-share",
                     crate::t!("app.share"),
-                    &rune_icons::SHARE_2,
+                    &hobel_icons::SHARE_2,
                     19.0,
                     k.c.icon_base,
                     k,
@@ -188,7 +188,7 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                 .trailing(frameless_icon(
                     "detail-more",
                     crate::t!("book.more_options"),
-                    &rune_icons::MORE_VERTICAL,
+                    &hobel_icons::MORE_VERTICAL,
                     19.0,
                     k.c.icon_base,
                     k,
@@ -214,14 +214,14 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                 bar.trailing(circle_icon_button(
                     "home-search",
                     crate::t!("home.search_library"),
-                    &rune_icons::SEARCH,
+                    &hobel_icons::SEARCH,
                     k,
                     |s, _| s.select_tab(AppTab::Search),
                 ))
                 .trailing(circle_icon_button(
                     "refresh-home",
                     crate::t!("home.refresh_library"),
-                    &rune_icons::REFRESH_CW,
+                    &hobel_icons::REFRESH_CW,
                     k,
                     State::refresh_library,
                 ))
@@ -234,7 +234,7 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                 bar.trailing(circle_icon_button(
                     "library-search",
                     crate::t!("home.search_library"),
-                    &rune_icons::SEARCH,
+                    &hobel_icons::SEARCH,
                     k,
                     |s, _| s.select_tab(AppTab::Search),
                 ))
@@ -273,7 +273,7 @@ fn offline_pill(k: &Kit) -> El {
         .fill(k.c.danger.bg)
         .border(0.75, k.c.danger.fg.alpha(0.35))
         .child(
-            icon(&rune_icons::WIFI_OFF, 12.0)
+            icon(&hobel_icons::WIFI_OFF, 12.0)
                 .color(k.c.danger.fg)
                 .a11y_hidden(),
         )

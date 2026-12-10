@@ -1,5 +1,5 @@
-use rune::{col, icon, row, text, Cursor, El, Icon, TextStyle, Tx};
-use rune_kit::{Chip, ChipVariant, Kit, SegmentedControl};
+use hobel::{col, icon, row, text, Cursor, El, Icon, TextStyle, Tx};
+use hobel_kit::{Chip, ChipVariant, Kit, SegmentedControl};
 
 use super::{action, margins, viewport};
 use crate::i18n::LanguageMode;
@@ -235,7 +235,7 @@ fn render_updates_section(s: &State, k: &Kit) -> El {
             actions = actions.child(action(
                 "settings-install-update",
                 &crate::tf!("updater.install_version", "version" => release.version),
-                Some(&rune_icons::DOWNLOAD),
+                Some(&hobel_icons::DOWNLOAD),
                 true,
                 k,
                 |s, tx| s.install_staged_update(tx),
@@ -245,7 +245,7 @@ fn render_updates_section(s: &State, k: &Kit) -> El {
             actions = actions.child(action(
                 "settings-check-updates",
                 crate::t!("updater.check_now"),
-                Some(&rune_icons::REFRESH_CW),
+                Some(&hobel_icons::REFRESH_CW),
                 false,
                 k,
                 |s, tx| s.check_for_updates(true, tx),
@@ -282,7 +282,7 @@ fn render_sources_section(s: &State, k: &Kit) -> El {
         add_row = add_row.child(action(
             "settings-add-local",
             crate::t!("settings.add_local"),
-            Some(&rune_icons::FOLDER_PLUS),
+            Some(&hobel_icons::FOLDER_PLUS),
             false,
             k,
             |s, _| s.open_add_local_wizard(true),
@@ -292,7 +292,7 @@ fn render_sources_section(s: &State, k: &Kit) -> El {
         .child(action(
             "settings-add-server",
             crate::t!("settings.add_server"),
-            Some(&rune_icons::SERVER),
+            Some(&hobel_icons::SERVER),
             false,
             k,
             |s, _| s.open_add_server_wizard(true),
@@ -304,7 +304,7 @@ fn render_sources_section(s: &State, k: &Kit) -> El {
             } else {
                 crate::t!("settings.refresh_all")
             },
-            Some(&rune_icons::REFRESH_CW),
+            Some(&hobel_icons::REFRESH_CW),
             false,
             k,
             State::refresh_library,
@@ -316,7 +316,7 @@ fn render_sources_section(s: &State, k: &Kit) -> El {
 fn source_row(src: &LibrarySource, k: &Kit) -> El {
     let (badge_icon, kind_meta) = match src.kind {
         SourceKind::Local => (
-            &rune_icons::FOLDER,
+            &hobel_icons::FOLDER,
             src.grouping
                 .map(|g| crate::tf!("settings.source_local_grouped", "grouping" => grouping_label(g)))
                 .unwrap_or_else(|| crate::t!("settings.source_local").into()),
@@ -329,9 +329,9 @@ fn source_row(src: &LibrarySource, k: &Kit) -> El {
             if let Some(user) = &src.username {
                 parts.push(format!("@{user}"));
             }
-            (&rune_icons::SERVER, parts.join(" · "))
+            (&hobel_icons::SERVER, parts.join(" · "))
         }
-        SourceKind::Demo => (&rune_icons::BOOK_HEADPHONES, crate::t!("app.demo").into()),
+        SourceKind::Demo => (&hobel_icons::BOOK_HEADPHONES, crate::t!("app.demo").into()),
     };
 
     let status_text = if !src.enabled {
@@ -358,7 +358,7 @@ fn source_row(src: &LibrarySource, k: &Kit) -> El {
                 .fill(k.c.layer_03)
                 .a11y_hidden()
                 .child(
-                    rune::el()
+                    hobel::el()
                         .w_frac(frac.max(0.03))
                         .h_full()
                         .radius(999.0)
@@ -449,9 +449,9 @@ fn source_row(src: &LibrarySource, k: &Kit) -> El {
                         crate::t!("app.enable")
                     },
                     if enabled {
-                        &rune_icons::EYE_OFF
+                        &hobel_icons::EYE_OFF
                     } else {
-                        &rune_icons::EYE
+                        &hobel_icons::EYE
                     },
                     false,
                     k,
@@ -464,7 +464,7 @@ fn source_row(src: &LibrarySource, k: &Kit) -> El {
                     } else {
                         crate::t!("app.refresh")
                     },
-                    &rune_icons::REFRESH_CW,
+                    &hobel_icons::REFRESH_CW,
                     false,
                     k,
                     move |s, tx| {
@@ -478,7 +478,7 @@ fn source_row(src: &LibrarySource, k: &Kit) -> El {
                 .child(small_action_btn(
                     &format!("src-remove-{}", src.id),
                     crate::t!("app.remove"),
-                    &rune_icons::TRASH_2,
+                    &hobel_icons::TRASH_2,
                     true,
                     k,
                     move |s, tx| s.remove_source(&remove_id, tx),

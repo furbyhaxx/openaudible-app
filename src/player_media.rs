@@ -1,4 +1,4 @@
-use rune::{MediaAction, MediaMetadata, MediaPlaybackStatus, Player, PlayerState};
+use hobel::{MediaAction, MediaMetadata, MediaPlaybackStatus, Player, PlayerState};
 
 use super::{PlaybackController, Source};
 use crate::api::PlaySession;
