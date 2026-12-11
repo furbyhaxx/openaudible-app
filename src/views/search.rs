@@ -1,7 +1,12 @@
-use hobel::{col, icon, row, text_input, El, TextStyle};
+use std::sync::Arc;
+
+use hobel::{col, el, icon, row, text_input, El, ScrollSpec, TextStyle};
 use hobel_kit::{EmptyState, Kit};
 
+use super::cards::{self, card_grid};
+use super::library::tile;
 use super::{frameless_icon, library::rows, margins};
+use crate::model::ListSurface;
 use crate::State;
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
@@ -76,9 +81,50 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             })
             .build(k),
         )
+    } else if s.cards(ListSurface::Search) {
+        let grid = card_grid(width, pad);
+        let tile_size = grid.tile;
+        let indexes = Arc::new(indexes);
+        let keys = indexes.clone();
+        let k = k.clone();
+        col()
+            .key("search-cards")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(pad)
+            .scroll(ScrollSpec::default())
+            .child(
+                col()
+                    .w_full()
+                    .pt(6.0)
+                    .pb(bottom_pad)
+                    .gap(grid.gap)
+                    .virtual_grid(
+                        indexes.len(),
+                        (tile_size, tile_size + 66.0),
+                        move |s: &State, i| s.books[keys[i]].id.as_str().into(),
+                        move |s: &State, i| tile(s, &s.books[indexes[i]], &k, tile_size, false),
+                    )
+                    .virtual_grid_cols(grid.cols),
+            )
     } else {
         rows(indexes, k, "search-results", pad, bottom_pad, false)
     };
+    let layout = (!query.is_empty()).then(|| {
+        row()
+            .w_full()
+            .px(pad)
+            .pb(4.0)
+            .center_y()
+            .child(el().grow(1.0))
+            .child(cards::toggle_for(
+                s,
+                ListSurface::Search,
+                "toggle-search-cards",
+                k,
+            ))
+    });
 
     col()
         .key("search")
@@ -86,5 +132,6 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
         .h_full()
         .min_h(0.0)
         .child(col().px(pad).pt(4.0).pb(12.0).child(input))
+        .children(layout)
         .child(content)
 }

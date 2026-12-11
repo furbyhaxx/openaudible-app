@@ -142,6 +142,7 @@
   "count.streak.other": "{{count}} days in a row",
 
   "library.grid": "Grid",
+  "library.cards": "Cards",
   "library.list": "List",
   "library.select": "Select",
   "library.no_match_title": "No titles match this filter",
@@ -435,6 +436,7 @@
   "toast.could_not_load_details": "Could not load book details",
   "toast.local_files_missing": "Local audio files are no longer available",
   "toast.no_playable_files": "This audiobook has no playable audio files",
+  "toast.file_unplayable": "That file can't be played, so it's hidden until the file changes",
   "toast.could_not_start_local": "Could not start local playback",
   "toast.sign_in_to_play": "Sign in to this server to play",
   "toast.could_not_start_play": "Could not start playback",

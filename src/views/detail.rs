@@ -1,6 +1,7 @@
 use hobel::{col, el, icon, row, text, Align, Color, Cursor, El, GrowthSpec, TextStyle};
 use hobel_kit::{EmptyState, Kit};
 
+use super::glyphs;
 use super::{margins, viewport};
 use crate::model::{fmt_duration_short, fmt_hms, AppTab, Book, CollectionKind, Route};
 use crate::sources::SourceKind;
@@ -60,9 +61,9 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                 .child(
                     icon(
                         if playing {
-                            &hobel_icons::PAUSE
+                            &glyphs::PAUSE
                         } else {
-                            &hobel_icons::PLAY
+                            &glyphs::PLAY
                         },
                         19.0,
                     )
@@ -577,7 +578,7 @@ pub(super) fn chapter_rows(book: &Book, k: &Kit, from_player: bool) -> El {
                             .a11y_hidden(),
                     )
                     .children(active.then(|| {
-                        icon(&hobel_icons::PLAY, 14.0)
+                        icon(&glyphs::PLAY, 14.0)
                             .color(k.c.text_accent)
                             .a11y_hidden()
                     }))

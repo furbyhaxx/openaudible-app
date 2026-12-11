@@ -157,7 +157,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
                 if s.grid_mode {
                     crate::t!("library.list")
                 } else {
-                    crate::t!("library.grid")
+                    crate::t!("library.cards")
                 },
                 Some(if s.grid_mode {
                     &hobel_icons::LIST

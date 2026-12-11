@@ -1,6 +1,7 @@
 use hobel::{col, el, icon, row, text, Align, Color, Cursor, El, TextStyle};
 use hobel_kit::Kit;
 
+use super::glyphs;
 use crate::model::{fmt_hms, Book};
 use crate::theme::{cover_art, heading, numbers};
 use crate::State;
@@ -98,9 +99,9 @@ pub fn render(
                 .child(
                     icon(
                         if playing {
-                            &hobel_icons::PAUSE
+                            &glyphs::PAUSE
                         } else {
-                            &hobel_icons::PLAY
+                            &glyphs::PLAY
                         },
                         52.0,
                     )

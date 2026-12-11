@@ -97,6 +97,12 @@ pub struct State {
     pub sort_by: SortBy,
     pub library_subtab: LibrarySubTab,
     pub grid_mode: bool,
+    pub series_cards: bool,
+    pub author_cards: bool,
+    pub genre_cards: bool,
+    pub collection_cards: bool,
+    pub search_cards: bool,
+    pub unplayable_files: HashMap<String, crate::playable::FileStamp>,
     pub select_mode: bool,
     pub selected_books: HashSet<String>,
     pub queue: Vec<String>,
@@ -184,6 +190,12 @@ impl Default for State {
             sort_by: SortBy::RecentActivity,
             library_subtab: LibrarySubTab::Listen,
             grid_mode: false,
+            series_cards: false,
+            author_cards: false,
+            genre_cards: false,
+            collection_cards: false,
+            search_cards: false,
+            unplayable_files: HashMap::new(),
             select_mode: false,
             selected_books: HashSet::new(),
             queue: Vec::new(),
@@ -620,10 +632,17 @@ impl State {
         let was_playing = self.player.is_playing();
         let had_error = self.player.error.is_some();
         let mut changed = self.player.poll_tick(now);
+        let hidden = self.player.take_unplayable();
         if !had_error
             && let Some(err) = self.player.error.clone()
         {
-            self.toast(err, tx);
+            if hidden.is_none() {
+                self.toast(err, tx);
+            }
+            changed = true;
+        }
+        if let Some(file) = hidden {
+            self.hide_unplayable_file(file, tx);
             changed = true;
         }
         if self.player.is_playing() {

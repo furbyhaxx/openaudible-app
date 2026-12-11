@@ -64,6 +64,9 @@ pub struct LocalTrack {
     pub file_size: Option<u64>,
     /// File modification timestamp in Unix milliseconds at scan time.
     pub modified_ms: Option<u64>,
+    /// `Some(false)` after a probe opened the file and found no audio.
+    /// `None` means the file has not been judged yet.
+    pub playable: Option<bool>,
     #[cfg(not(target_arch = "wasm32"))]
     handle: FileHandle,
 }
@@ -78,6 +81,7 @@ impl LocalTrack {
         duration: f64,
         file_size: Option<u64>,
         modified_ms: Option<u64>,
+        playable: Option<bool>,
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         let handle = uri
@@ -98,6 +102,7 @@ impl LocalTrack {
             duration,
             file_size,
             modified_ms,
+            playable,
             #[cfg(not(target_arch = "wasm32"))]
             handle,
         }

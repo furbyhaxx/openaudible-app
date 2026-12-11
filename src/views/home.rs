@@ -1,6 +1,7 @@
 use hobel::{col, icon, row, text, Color, Cursor, El, Shadow, TextStyle};
 use hobel_kit::{EmptyState, Kit, ProgressButton, PullToRefresh};
 
+use super::glyphs;
 use super::{library, margins};
 use crate::model::{fmt_remaining, AppTab, Book, CollectionKind, Route};
 use crate::theme::{body, book_button_tint, book_hero_gradient, cover_art, heading, surface};
@@ -312,9 +313,9 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
 
     let cta = ProgressButton::new(cta_label)
         .icon(if playing {
-            &hobel_icons::PAUSE
+            &glyphs::PAUSE
         } else {
-            &hobel_icons::PLAY
+            &glyphs::PLAY
         })
         .progress(ratio)
         .tint(tint)

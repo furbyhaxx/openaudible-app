@@ -71,6 +71,7 @@ pub struct PlaybackController {
     pub rate: f32,
     pub skip: (u32, u32),
     pub error: Option<String>,
+    unplayable: Option<crate::playable::FileIdentity>,
 }
 
 impl Default for PlaybackController {
@@ -82,6 +83,7 @@ impl Default for PlaybackController {
             rate: 1.0,
             skip: (15, 30),
             error: None,
+            unplayable: None,
         }
     }
 }
@@ -91,6 +93,10 @@ impl PlaybackController {
         self.controls = MediaControls::new("OpenAudible");
         self.controls.set_waker(wake.clone());
         self.wake = Some(wake);
+    }
+
+    pub fn take_unplayable(&mut self) -> Option<crate::playable::FileIdentity> {
+        self.unplayable.take()
     }
 
     pub fn book(&self) -> Option<&Book> {
@@ -213,6 +219,7 @@ impl PlaybackController {
 
     fn activate(&mut self, book: Book, source: Source, position: f64, now: f64, play: bool) {
         self.error = None;
+        self.unplayable = None;
         self.active = Some(Active {
             book,
             source,
@@ -464,6 +471,7 @@ impl PlaybackController {
         };
         let mut track_end = None;
         let mut failed_reason = None;
+        let mut failed_file = None;
         let mut pause_ready = false;
         if let Transport::Playing { clock } = &mut active.transport {
             match &active.source {
@@ -498,7 +506,14 @@ impl PlaybackController {
                         PollOutcome::Position(pos) => active.position = pos,
                         PollOutcome::Ended(next) => track_end = Some(next),
                         PollOutcome::PauseReady => pause_ready = true,
-                        PollOutcome::Failed(msg) => failed_reason = Some(msg),
+                        PollOutcome::Failed(msg) => {
+                            if crate::playable::is_unplayable_reason(&msg) {
+                                failed_file = Some(crate::playable::FileIdentity::from_track(
+                                    &tracks[*track],
+                                ));
+                            }
+                            failed_reason = Some(msg);
+                        }
                         PollOutcome::None => {}
                     }
                 }
@@ -506,6 +521,9 @@ impl PlaybackController {
         }
         if let Some(reason) = failed_reason {
             self.error = Some(reason);
+            if let Some(file) = failed_file {
+                self.unplayable = Some(file);
+            }
             active.transport = Transport::Paused;
         } else if pause_ready {
             active.transport = Transport::Paused;

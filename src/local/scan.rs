@@ -323,6 +323,7 @@ pub(super) fn enrich_single_book(book: &ScannedBook) -> ScannedBook {
         track.title = title.clone();
         track.start_offset = offset;
         track.duration = track_duration;
+        track.playable = probe.playable;
         tracks.push(track);
         if single {
             track_chapters = std::mem::take(&mut probe.metadata.chapters);
@@ -610,6 +611,7 @@ fn build_book_ref(source_id: &str, entry: &BookEntry<'_>, probe_audio: bool) -> 
             duration: track_duration,
             file_size: track.file.size(),
             modified_ms: track.file.modified_ms(),
+            playable: if probe_audio { probe.playable } else { None },
             handle: track.file.clone(),
         });
         if single {

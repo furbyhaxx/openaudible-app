@@ -86,11 +86,17 @@ impl State {
             .unwrap_or_else(|| "Local Folder".into());
 
         let mut books = Vec::with_capacity(scanned.len());
+        let mut stamps_changed = false;
         for item in scanned {
+            stamps_changed |= crate::playable::reconcile(&mut self.unplayable_files, &item);
             let progress = self.local_progress.get(&item.id);
-            let book = book_from_scanned(&item, &source_name, progress);
+            if let Some(visible) = crate::playable::project(&item, &self.unplayable_files) {
+                books.push(book_from_scanned(&visible, &source_name, progress));
+            }
             self.scanned_books.insert(item.id.clone(), item);
-            books.push(book);
+        }
+        if stamps_changed {
+            self.save_preferences();
         }
         self.source_books.insert(source_id.to_owned(), books);
         self.source_statuses.insert(source_id.to_owned(), status);
@@ -115,10 +121,21 @@ impl State {
 
         let mut newly_covered = Vec::new();
         let mut updates = Vec::with_capacity(batch.len());
+        let mut stamps_changed = false;
+        let mut hidden = false;
         for item in batch {
+            stamps_changed |= crate::playable::reconcile(&mut self.unplayable_files, &item);
             let id = item.id.clone();
             let progress = self.local_progress.get(&id);
-            let updated = book_from_scanned(&item, &source_name, progress);
+            let Some(visible) = crate::playable::project(&item, &self.unplayable_files) else {
+                hidden = true;
+                if let Some(list) = self.source_books.get_mut(source_id) {
+                    list.retain(|book| book.id != id);
+                }
+                self.scanned_books.insert(id, item);
+                continue;
+            };
+            let updated = book_from_scanned(&visible, &source_name, progress);
             if updated.has_cover && !self.has_loaded_cover(&id) {
                 self.covers_missing.remove(&id);
                 newly_covered.push(id.clone());
@@ -147,10 +164,15 @@ impl State {
         };
         self.source_statuses.insert(source_id.to_owned(), status);
 
-        if completed >= total {
+        if stamps_changed {
+            self.save_preferences();
+        }
+        if completed >= total || hidden {
             // Final pass: perform one clean sorted catalog rebuild and persist the DB.
             self.rebuild_merged_catalog_inner(false);
-            self.save_library_db();
+            if completed >= total {
+                self.save_library_db();
+            }
         } else {
             // Mid-scan: patch existing entries in-place so book positions never jump or flash
             // covers while the user is browsing during enrichment.

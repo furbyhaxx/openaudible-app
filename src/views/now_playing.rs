@@ -5,6 +5,7 @@ use hobel::{
 use hobel_kit::{BottomSheet, Kit, SheetDetent};
 
 use super::player_controls::{format_rate, scrubber, skip_ring_button};
+use super::glyphs;
 use super::{car_mode, frameless_icon, player_panels};
 use crate::State;
 use crate::model::{Book, SleepTimer, fmt_hms, fmt_remaining};
@@ -361,9 +362,9 @@ fn player_main(
                 .child(
                     icon(
                         if playing {
-                            &hobel_icons::PAUSE
+                            &glyphs::PAUSE
                         } else {
-                            &hobel_icons::PLAY
+                            &glyphs::PLAY
                         },
                         30.0,
                     )

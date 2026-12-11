@@ -24,12 +24,15 @@ pub(super) struct TrackProbe {
     pub disc: Option<u32>,
     pub track: Option<u32>,
     pub has_cover: bool,
+    /// `Some(false)` when the file opened and had no audio. `None` when it could not be opened.
+    pub playable: Option<bool>,
 }
 
 pub(super) fn track(file: &FileHandle) -> TrackProbe {
     if is_wma(file)
-        && let Some(probe) = asf::probe(file)
+        && let Some(mut probe) = asf::probe(file)
     {
+        probe.playable = Some(true);
         return probe;
     }
     let mp4 = file.extension().is_some_and(|ext| {
@@ -39,15 +42,22 @@ pub(super) fn track(file: &FileHandle) -> TrackProbe {
         )
     });
     let mut book = TrackProbe::default();
-    if mp4 && let Ok(mut reader) = open(file) {
+    let opened = if mp4 && let Ok(mut reader) = open(file) {
         let len = reader.byte_len();
         let info = mp4_chapters::read(&mut reader, len);
         book.metadata.chapters = info.chapters;
-        if let Some(mut result) = demux(file, info.front_loaded) {
+        demux(file, info.front_loaded)
+    } else {
+        demux(file, false)
+    };
+    match opened {
+        Ok(mut result) => {
+            let audio = has_audio(&result);
             inspect(&mut result, &mut book);
+            book.playable = Some(audio);
         }
-    } else if let Some(mut result) = demux(file, false) {
-        inspect(&mut result, &mut book);
+        Err(ProbeMiss::NotAudio) => book.playable = Some(false),
+        Err(ProbeMiss::Unopened) => {}
     }
     book
 }
@@ -186,7 +196,7 @@ pub(super) fn embedded_cover(file: &FileHandle) -> Option<Vec<u8>> {
             let len = input.byte_len();
             mp4_chapters::front_loaded(&mut input, len)
         });
-    let mut result = demux(file, front_loaded)?;
+    let mut result = demux(file, front_loaded).ok()?;
     let mut format_meta = result.format.metadata();
     let meta = format_meta.skip_to_latest().and_then(best_cover);
     let mut probe_meta = result.metadata.get();
@@ -223,14 +233,31 @@ fn cover_rank(visual: &Visual) -> u8 {
     }
 }
 
-fn demux(file: &FileHandle, front_loaded: bool) -> Option<ProbeResult> {
-    let mut media = open(file).ok()?;
+enum ProbeMiss {
+    Unopened,
+    NotAudio,
+}
+
+fn has_audio(result: &ProbeResult) -> bool {
+    result
+        .format
+        .tracks()
+        .iter()
+        .any(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+}
+
+fn demux(file: &FileHandle, front_loaded: bool) -> Result<ProbeResult, ProbeMiss> {
+    let mut media = open(file).map_err(|_| ProbeMiss::Unopened)?;
     if let Input::Provider(provider) = &mut media {
         if front_loaded {
             provider.seekable = false;
         } else if provider.len.is_none() {
-            provider.seek(SeekFrom::End(0)).ok()?;
-            provider.seek(SeekFrom::Start(0)).ok()?;
+            provider
+                .seek(SeekFrom::End(0))
+                .map_err(|_| ProbeMiss::Unopened)?;
+            provider
+                .seek(SeekFrom::Start(0))
+                .map_err(|_| ProbeMiss::Unopened)?;
         }
     }
     let mut hint = Hint::new();
@@ -247,7 +274,7 @@ fn demux(file: &FileHandle, front_loaded: bool) -> Option<ProbeResult> {
     let stream = MediaSourceStream::new(Box::new(media), MediaSourceStreamOptions::default());
     symphonia::default::get_probe()
         .format(&hint, stream, &FormatOptions::default(), &options)
-        .ok()
+        .map_err(|_| ProbeMiss::NotAudio)
 }
 
 enum Input {

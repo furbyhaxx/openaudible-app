@@ -6,9 +6,32 @@ use hobel_kit::SheetDetent;
 
 use super::storage::background;
 use super::{ActiveDialog, PlayerPanel, State};
-use crate::model::{Book, Bookmark, CustomList, SortBy, fmt_hms};
+use crate::model::{Book, Bookmark, CustomList, ListSurface, SortBy, fmt_hms};
 
 impl State {
+    pub fn cards(&self, surface: ListSurface) -> bool {
+        match surface {
+            ListSurface::Books => self.grid_mode,
+            ListSurface::Series => self.series_cards,
+            ListSurface::Authors => self.author_cards,
+            ListSurface::Genres => self.genre_cards,
+            ListSurface::Collection => self.collection_cards,
+            ListSurface::Search => self.search_cards,
+        }
+    }
+
+    pub fn toggle_cards(&mut self, surface: ListSurface) {
+        match surface {
+            ListSurface::Books => self.grid_mode = !self.grid_mode,
+            ListSurface::Series => self.series_cards = !self.series_cards,
+            ListSurface::Authors => self.author_cards = !self.author_cards,
+            ListSurface::Genres => self.genre_cards = !self.genre_cards,
+            ListSurface::Collection => self.collection_cards = !self.collection_cards,
+            ListSurface::Search => self.search_cards = !self.search_cards,
+        }
+        self.save_preferences();
+    }
+
     pub fn set_sort(&mut self, sort: SortBy) {
         self.sort_by = sort;
         self.active_dialog = None;

@@ -43,6 +43,8 @@ pub struct PersistedTrack {
     pub file_size: Option<u64>,
     #[serde(default)]
     pub modified_ms: Option<u64>,
+    #[serde(default)]
+    pub playable: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -115,6 +117,7 @@ impl PersistedBook {
                     duration: t.duration,
                     file_size: t.file_size,
                     modified_ms: t.modified_ms,
+                    playable: t.playable,
                 })
                 .collect(),
             cover_path: book.cover_path.clone(),
@@ -139,6 +142,7 @@ impl PersistedBook {
                     t.duration,
                     t.file_size,
                     t.modified_ms,
+                    t.playable,
                 )
             })
             .collect();
@@ -371,6 +375,7 @@ mod tests {
                 2034.5,
                 Some(32_000_000),
                 Some(1_700_000_000_000),
+                None,
             )],
             Some("/tmp/001.jpg".into()),
             Some("content://tree/doc/001.jpg".into()),

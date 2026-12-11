@@ -142,6 +142,7 @@
   "count.streak.other": "{{count}} Tage in Folge",
 
   "library.grid": "Raster",
+  "library.cards": "Karten",
   "library.list": "Liste",
   "library.select": "Auswählen",
   "library.no_match_title": "Keine Titel passen zu diesem Filter",
@@ -435,6 +436,7 @@
   "toast.could_not_load_details": "Hörbuch-Details konnten nicht geladen werden",
   "toast.local_files_missing": "Lokale Audiodateien sind nicht mehr verfügbar",
   "toast.no_playable_files": "Dieses Hörbuch enthält keine abspielbaren Audiodateien",
+  "toast.file_unplayable": "Diese Datei lässt sich nicht abspielen und bleibt versteckt, bis sie sich ändert",
   "toast.could_not_start_local": "Lokale Wiedergabe konnte nicht gestartet werden",
   "toast.sign_in_to_play": "Zum Abspielen bei diesem Server anmelden",
   "toast.could_not_start_play": "Wiedergabe konnte nicht gestartet werden",

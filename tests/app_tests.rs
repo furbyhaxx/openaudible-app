@@ -235,6 +235,10 @@ fn library_subtabs_sort_multiselect_and_drilldowns() {
     app.tap_key("all-series");
     app.settle();
     assert_eq!(app.state().nav.active_stack().current(), &Route::Series);
+    app.tap_key("toggle-series-cards");
+    app.settle();
+    assert!(app.state().series_cards);
+    app.key("browse-group-cards");
     app.press_back();
     app.settle();
 }

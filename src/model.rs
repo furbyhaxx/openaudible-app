@@ -385,6 +385,17 @@ pub enum Route {
     Collection(CollectionKind),
 }
 
+/// A list that can be shown as rows or as cards. The choice is remembered per surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListSurface {
+    Books,
+    Series,
+    Authors,
+    Genres,
+    Collection,
+    Search,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectionKind {
     Favorites,

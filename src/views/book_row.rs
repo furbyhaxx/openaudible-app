@@ -1,4 +1,6 @@
 use hobel::{col, el, icon, row, text, Color, Cursor, El, Icon, TextStyle};
+
+use super::glyphs;
 use hobel_kit::{Checkbox, Kit, SwipeAction, SwipeActionRow, SwipeActionState};
 
 use crate::model::{fmt_duration_short, fmt_remaining, Book};
@@ -187,7 +189,7 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
             crate::t!("book.swipe_play"),
             move |s: &mut State| s.row_action = Some(RowAction::Play(play.clone())),
         )
-        .icon(&hobel_icons::PLAY),
+        .icon(&glyphs::PLAY),
     )
     .trailing(
         SwipeAction::new(
@@ -243,9 +245,9 @@ pub fn outlined_play_button(
                         .child(
                             icon(
                                 if playing {
-                                    &hobel_icons::PAUSE
+                                    &glyphs::PAUSE
                                 } else {
-                                    &hobel_icons::PLAY
+                                    &glyphs::PLAY
                                 },
                                 15.0,
                             )

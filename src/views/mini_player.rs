@@ -1,6 +1,7 @@
 use hobel::{col, el, icon, row, text, Color, Cursor, El, TextStyle};
 use hobel_kit::Kit;
 
+use super::glyphs;
 use super::{frameless_icon, player_controls};
 use crate::model::{fmt_remaining, SleepTimer};
 use crate::state::PlayerPanel;
@@ -43,9 +44,9 @@ pub fn render(
         k.c.text_muted
     };
     let play_icon = if playing {
-        &hobel_icons::PAUSE
+        &glyphs::PAUSE
     } else {
-        &hobel_icons::PLAY
+        &glyphs::PLAY
     };
     let progress = if book.duration > 0.0 {
         (position / book.duration).clamp(0.0, 1.0) as f32

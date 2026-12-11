@@ -8,6 +8,7 @@ use super::{State, ThemeMode};
 use crate::i18n::LanguageMode;
 use crate::local::LocalSourceConfig;
 use crate::model::{AuthSession, Bookmark, CustomList, ListeningStats, SortBy};
+use crate::playable::FileStamp;
 use crate::player::{MAX_RATE, MIN_RATE, normalize_rate};
 use crate::sources::{
     LocalProgress, ServerSourceConfig, default_server_name, server_credential_key,
@@ -58,6 +59,18 @@ pub(super) struct Settings {
     pub rate: Option<f32>,
     pub skip: Option<(u32, u32)>,
     pub grid_mode: bool,
+    #[serde(default)]
+    pub series_cards: bool,
+    #[serde(default)]
+    pub author_cards: bool,
+    #[serde(default)]
+    pub genre_cards: bool,
+    #[serde(default)]
+    pub collection_cards: bool,
+    #[serde(default)]
+    pub search_cards: bool,
+    #[serde(default)]
+    pub unplayable_files: HashMap<String, FileStamp>,
     pub sort_by: SortBy,
     pub queue: Vec<String>,
     pub favorites: Vec<String>,
@@ -80,6 +93,12 @@ impl Default for Settings {
             rate: None,
             skip: None,
             grid_mode: false,
+            series_cards: false,
+            author_cards: false,
+            genre_cards: false,
+            collection_cards: false,
+            search_cards: false,
+            unplayable_files: HashMap::new(),
             sort_by: SortBy::default(),
             queue: Vec::new(),
             favorites: Vec::new(),
@@ -198,6 +217,12 @@ impl State {
                 .unwrap_or((15, 30)),
         );
         self.grid_mode = settings.grid_mode;
+        self.series_cards = settings.series_cards;
+        self.author_cards = settings.author_cards;
+        self.genre_cards = settings.genre_cards;
+        self.collection_cards = settings.collection_cards;
+        self.search_cards = settings.search_cards;
+        self.unplayable_files = settings.unplayable_files;
         self.sort_by = settings.sort_by;
         self.queue = settings.queue;
         self.favorites = settings.favorites;
@@ -318,6 +343,12 @@ impl State {
             rate: Some(self.default_rate),
             skip: Some(self.player.skip),
             grid_mode: self.grid_mode,
+            series_cards: self.series_cards,
+            author_cards: self.author_cards,
+            genre_cards: self.genre_cards,
+            collection_cards: self.collection_cards,
+            search_cards: self.search_cards,
+            unplayable_files: self.unplayable_files.clone(),
             sort_by: self.sort_by,
             queue: self.queue.clone(),
             favorites: self.favorites.clone(),
