@@ -71,7 +71,7 @@ pub struct PlaybackController {
     pub rate: f32,
     pub skip: (u32, u32),
     pub error: Option<String>,
-    unplayable: Option<crate::playable::FileIdentity>,
+    failed_track: Option<LocalTrack>,
 }
 
 impl Default for PlaybackController {
@@ -83,7 +83,7 @@ impl Default for PlaybackController {
             rate: 1.0,
             skip: (15, 30),
             error: None,
-            unplayable: None,
+            failed_track: None,
         }
     }
 }
@@ -95,8 +95,9 @@ impl PlaybackController {
         self.wake = Some(wake);
     }
 
-    pub fn take_unplayable(&mut self) -> Option<crate::playable::FileIdentity> {
-        self.unplayable.take()
+    /// The local file whose playback just failed with a decode-type error, once.
+    pub fn take_failed_track(&mut self) -> Option<LocalTrack> {
+        self.failed_track.take()
     }
 
     pub fn book(&self) -> Option<&Book> {
@@ -219,7 +220,7 @@ impl PlaybackController {
 
     fn activate(&mut self, book: Book, source: Source, position: f64, now: f64, play: bool) {
         self.error = None;
-        self.unplayable = None;
+        self.failed_track = None;
         self.active = Some(Active {
             book,
             source,
@@ -508,9 +509,7 @@ impl PlaybackController {
                         PollOutcome::PauseReady => pause_ready = true,
                         PollOutcome::Failed(msg) => {
                             if crate::playable::is_unplayable_reason(&msg) {
-                                failed_file = Some(crate::playable::FileIdentity::from_track(
-                                    &tracks[*track],
-                                ));
+                                failed_file = Some(tracks[*track].clone());
                             }
                             failed_reason = Some(msg);
                         }
@@ -522,7 +521,7 @@ impl PlaybackController {
         if let Some(reason) = failed_reason {
             self.error = Some(reason);
             if let Some(file) = failed_file {
-                self.unplayable = Some(file);
+                self.failed_track = Some(file);
             }
             active.transport = Transport::Paused;
         } else if pause_ready {

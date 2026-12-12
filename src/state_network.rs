@@ -281,11 +281,35 @@ impl State {
         }
     }
 
-    pub(super) fn hide_unplayable_file(
-        &mut self,
-        file: crate::playable::FileIdentity,
-        tx: &mut Tx,
-    ) {
+    /// Re-probes a file the player rejected. Only a file the probe also finds without audio is
+    /// hidden; a player-side failure leaves the library untouched.
+    pub(super) fn verify_failed_track(&mut self, track: LocalTrack) {
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        let book_id = self.player.book().map(|book| book.id.clone());
+        background("verify-track", async move {
+            if crate::local::track_playable(&track) != Some(false) {
+                return;
+            }
+            let file = crate::playable::FileIdentity::from_track(&track);
+            handle.update_if(move |state, tx| {
+                if state.player.book().map(|book| &book.id) != book_id.as_ref() {
+                    let stamp = file.stamp();
+                    state.unplayable_files.insert(file.key, stamp);
+                    state.save_preferences();
+                    if let Some(id) = &book_id {
+                        state.refresh_local_catalog(id);
+                    }
+                    return true;
+                }
+                state.hide_unplayable_file(file, tx);
+                true
+            });
+        });
+    }
+
+    fn hide_unplayable_file(&mut self, file: crate::playable::FileIdentity, tx: &mut Tx) {
         let book_id = self.player.book().map(|book| book.id.clone());
         let position = self.player.position();
         let scanned = book_id

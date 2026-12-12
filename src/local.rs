@@ -402,6 +402,20 @@ pub fn scan_directory_incremental(
 
 /// Probes one local book's audio files immediately (used if a user opens/plays a book before
 /// the background enrichment pass reaches it).
+/// Opens one track and reports whether it holds decodable audio, or `None` if it can't be read.
+/// Blocking I/O; run on a worker thread.
+pub fn track_playable(track: &LocalTrack) -> Option<bool> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        probe::track(&track.file_handle()).playable
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = track;
+        None
+    }
+}
+
 pub fn probe_book_on_demand(book: &ScannedBook) -> ScannedBook {
     #[cfg(not(target_arch = "wasm32"))]
     {
