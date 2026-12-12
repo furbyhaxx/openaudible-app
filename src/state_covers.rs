@@ -17,6 +17,11 @@ pub(super) const MAX_COVERS: usize = 160;
 /// become visible in the viewport.
 const INITIAL_PRELOAD_COVERS: usize = 36;
 pub(super) const COVER_SIDE: u32 = 160;
+// Hobel checks the original dimensions before downsampling to the thumbnail size.
+const COVER_SOURCE_LIMITS: ImageLimits = ImageLimits::new()
+    .with_max_side(2560)
+    .with_max_pixels(2560 * 2560)
+    .with_max_alloc(32 * 1024 * 1024);
 
 impl State {
     pub(crate) fn has_loaded_cover(&self, id: &str) -> bool {
@@ -230,15 +235,14 @@ impl State {
             }
             return;
         }
-        let limits = ImageLimits::new()
-            .with_max_side(1024)
-            .with_max_pixels(1024 * 1024)
-            .with_max_alloc(4 * 1024 * 1024);
-        self.player.set_artwork(&id, bytes.clone());
+        self.player.set_artwork(&id, &bytes);
         let bytes = Arc::<[u8]>::from(bytes);
-        let image = self
-            .images
-            .load_scaled_with_limits(bytes.clone(), COVER_SIDE as f32, 1.0, limits);
+        let image = self.images.load_scaled_with_limits(
+            bytes.clone(),
+            COVER_SIDE as f32,
+            1.0,
+            COVER_SOURCE_LIMITS,
+        );
         while self.covers.len() >= MAX_COVERS {
             // Never evict the currently playing book's cover OR any cover rendered in the latest
             // frame (`cover_seen`), so visible rows never vanish and re-enter a fetch/evict loop.
@@ -263,3 +267,7 @@ impl State {
         self.rebuild_cover_index();
     }
 }
+
+#[cfg(test)]
+#[path = "state_covers_tests.rs"]
+mod tests;

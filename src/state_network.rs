@@ -523,7 +523,7 @@ impl State {
 
     fn attach_cached_artwork(&mut self, id: &str) {
         if let Some((_, _, bytes)) = self.covers.iter().find(|(key, _, _)| key == id) {
-            self.player.set_artwork(id, bytes.to_vec());
+            self.player.set_artwork(id, bytes);
         }
     }
 

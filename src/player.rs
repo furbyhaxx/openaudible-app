@@ -428,11 +428,11 @@ impl PlaybackController {
         })
     }
 
-    pub fn set_artwork(&mut self, id: &str, bytes: Vec<u8>) {
+    pub fn set_artwork(&mut self, id: &str, bytes: &[u8]) {
         if let Some(active) = &mut self.active
             && active.book.id == id
         {
-            active.artwork = Some(bytes);
+            active.artwork = Some(bytes.to_vec());
             self.publish_metadata();
         }
     }
