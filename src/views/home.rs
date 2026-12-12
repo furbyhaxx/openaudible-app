@@ -4,7 +4,9 @@ use hobel_kit::{EmptyState, Kit, ProgressButton, PullToRefresh};
 use super::glyphs;
 use super::{library, margins};
 use crate::model::{fmt_remaining, AppTab, Book, CollectionKind, Route};
-use crate::theme::{body, book_button_tint, book_hero_gradient, cover_art, heading, surface};
+use crate::theme::{
+    body, book_button_tint, book_hero_gradient, cover_art, cover_tile, heading, surface,
+};
 use crate::State;
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool) -> El {
@@ -207,7 +209,7 @@ fn series_card(
     let cover_size = width;
     let cover = col()
         .size(cover_size, cover_size)
-        .child(cover_art(lead, s.cover(&lead.id), cover_size, k))
+        .child(cover_tile(lead, s.cover(&lead.id), cover_size, k))
         .child(
             row()
                 .pin(None, Some(8.0), Some(8.0), None)

@@ -8,7 +8,7 @@ use super::cards::{self, card_grid};
 use super::library::tile;
 use super::margins;
 use crate::model::{CollectionKind, ListSurface, Route};
-use crate::theme::{cover_art, hairline, heading};
+use crate::theme::{cover_art, cover_tile, hairline, heading};
 use crate::State;
 
 pub fn render_groups(s: &State, route: &Route, k: &Kit, width: f32, bottom_pad: f32) -> El {
@@ -344,7 +344,7 @@ fn group_card(
             .role("button")
             .label(crate::tf!("book.open", "title" => name))
             .cursor(Cursor::Pointer)
-            .child(cover_art(first, s.cover(&first.id), size, k))
+            .child(cover_tile(first, s.cover(&first.id), size, k))
             .child(
                 col()
                     .w_full()

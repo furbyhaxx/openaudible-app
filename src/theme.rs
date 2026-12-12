@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use hobel::{col, el, icon, oklch, row, text, Color, Cx, El, Pixels, Shadow, SurfaceFit, TextStyle};
+use hobel::{
+    col, el, icon, oklch, row, text, Color, Cx, El, Pixels, Shadow, SurfaceFit, TextStyle,
+};
 use hobel_kit::Kit;
 
 use crate::model::Book;
@@ -322,6 +324,16 @@ pub fn cover_shadow(size: f32, dark: bool) -> Shadow {
 }
 
 pub fn cover_art(book: &Book, pixels: Option<&Pixels>, size: f32, k: &Kit) -> El {
+    cover(book, pixels, size, k, size >= 80.0)
+}
+
+/// Cover for grid cards: no drop shadow, since dozens of blurred shadows in a scrolling grid
+/// cost every frame on phone GPUs.
+pub fn cover_tile(book: &Book, pixels: Option<&Pixels>, size: f32, k: &Kit) -> El {
+    cover(book, pixels, size, k, false)
+}
+
+fn cover(book: &Book, pixels: Option<&Pixels>, size: f32, k: &Kit, shadow: bool) -> El {
     let has_ready_pixels = pixels.is_some_and(|p| {
         let (w, h) = p.size();
         w > 0 && h > 0
@@ -342,7 +354,7 @@ pub fn cover_art(book: &Book, pixels: Option<&Pixels>, size: f32, k: &Kit) -> El
         .continuous_corners()
         .fill(fill)
         .a11y_hidden();
-    let outer = if size >= 80.0 {
+    let outer = if shadow {
         outer.box_shadow(cover_shadow(size, k.dark))
     } else {
         outer

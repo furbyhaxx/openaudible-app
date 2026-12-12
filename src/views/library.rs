@@ -6,7 +6,7 @@ use hobel_kit::Kit;
 use super::book_row::audible_book_row;
 use super::{library_books, library_listen, library_lists};
 use crate::model::{Book, LibrarySubTab};
-use crate::theme::{active_tab_blue, cover_art, hairline};
+use crate::theme::{active_tab_blue, cover_tile, hairline};
 use crate::State;
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool) -> El {
@@ -93,7 +93,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
 
 pub(super) fn tile(s: &State, book: &Book, k: &Kit, size: f32, match_cover: bool) -> El {
     let id = book.id.clone();
-    let cover = cover_art(book, s.cover(&id), size, k);
+    let cover = cover_tile(book, s.cover(&id), size, k);
     let cover = if match_cover {
         cover.matched(format!("cover-{id}")).matched_in_place()
     } else {
