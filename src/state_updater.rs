@@ -7,6 +7,9 @@ use crate::updater::{
     apply_staged_update, check_latest_release,
 };
 
+/// How long an automatic check waits before trying again while the app is busy.
+const BUSY_RETRY_SECS: f64 = 30.0;
+
 impl State {
     pub fn set_auto_update_enabled(&mut self, enabled: bool, tx: &mut Tx) {
         self.updater.enabled = enabled;
@@ -33,30 +36,33 @@ impl State {
         if cfg!(target_arch = "wasm32") || self.demo_scene || !self.updater.enabled {
             return false;
         }
-        if let Some(due) = self.updater.next_check_at {
-            if now >= due {
-                // Only run automatic checks while idle (not actively playing or scanning).
-                if !self.player.is_playing()
-                    && self.active_scan_banner().is_none()
-                    && !self.updater.is_busy()
-                {
-                    let next = now + CHECK_INTERVAL_SECS;
-                    self.updater.next_check_at = Some(next);
-                    tx.wake_at(next);
-                    self.check_for_updates(false, tx);
-                    return true;
-                } else {
-                    let retry = now + 30.0;
-                    self.updater.next_check_at = Some(retry);
-                    tx.wake_at(retry);
-                }
-            } else {
-                tx.wake_at(due);
-            }
+        let Some(due) = self.updater.next_check_at else {
+            return false;
+        };
+        if now < due {
+            tx.wake_at(due);
+            return false;
         }
-        false
+        // Automatic checks wait until setup is finished and nothing is playing or scanning.
+        if !self.is_library_ready()
+            || self.player.is_playing()
+            || self.active_scan_banner().is_some()
+            || self.updater.is_busy()
+        {
+            let retry = now + BUSY_RETRY_SECS;
+            self.updater.next_check_at = Some(retry);
+            tx.wake_at(retry);
+            return false;
+        }
+        let next = now + CHECK_INTERVAL_SECS;
+        self.updater.next_check_at = Some(next);
+        tx.wake_at(next);
+        self.check_for_updates(false, tx);
+        true
     }
 
+    /// Checks GitHub Releases and downloads a newer build. Never opens the installer: the user
+    /// decides from the update banner or Settings. Automatic checks ignore a skipped version.
     pub fn check_for_updates(&mut self, manual: bool, tx: &mut Tx) {
         if cfg!(target_arch = "wasm32") || self.updater.is_busy() {
             return;
@@ -72,9 +78,17 @@ impl State {
         let Some(handle) = self.handle.clone() else {
             return;
         };
+        let skipped = if manual {
+            None
+        } else {
+            self.updater.skipped_version.clone()
+        };
         self.updater.status = UpdateStatus::Checking;
         background("update-check", async move {
-            match check_latest_release(CURRENT_VERSION) {
+            let checked = check_latest_release(CURRENT_VERSION).map(|release| {
+                release.filter(|release| skipped.as_deref() != Some(release.version.as_str()))
+            });
+            match checked {
                 Ok(Some(release)) => {
                     let version = release.version.clone();
                     handle.update_if(move |state, _| {
@@ -93,20 +107,6 @@ impl State {
                                     release,
                                     staged_path,
                                 };
-                                // On Android, if the app is currently idle (not playing) and this
-                                // version has not been prompted yet, open the system installer now.
-                                #[cfg(target_os = "android")]
-                                {
-                                    let should_prompt = manual
-                                        || (!state.player.is_playing()
-                                            && state.updater.prompted_version.as_deref()
-                                                != Some(version.as_str()));
-                                    if should_prompt {
-                                        state.updater.prompted_version = Some(version.clone());
-                                        state.install_staged_update(tx);
-                                        return true;
-                                    }
-                                }
                                 if manual {
                                     state.toast(
                                         crate::tf!("updater.ready_toast", "version" => version),
@@ -159,7 +159,10 @@ impl State {
         };
         match apply_staged_update(&staged_path) {
             Ok(ApplyOutcome::LaunchedInstaller) => {
-                self.updater.prompted_version = Some(release.version.clone());
+                self.updater.status = UpdateStatus::Ready {
+                    release: release.clone(),
+                    staged_path,
+                };
                 self.toast(
                     crate::tf!("updater.installer_opened", "version" => release.version),
                     tx,
@@ -190,6 +193,29 @@ impl State {
         }
     }
 
+    /// Hides the downloaded update and ignores that version in automatic checks until a newer
+    /// release appears. "Check for Updates" still offers it.
+    pub fn skip_staged_update(&mut self, tx: &mut Tx) {
+        let Some((release, staged_path)) = self
+            .updater
+            .ready_release()
+            .map(|(r, p)| (r.clone(), p.to_owned()))
+        else {
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = std::fs::remove_file(&staged_path);
+        #[cfg(target_arch = "wasm32")]
+        let _ = staged_path;
+        self.updater.skipped_version = Some(release.version.clone());
+        self.updater.status = UpdateStatus::Idle;
+        self.save_preferences();
+        self.toast(
+            crate::tf!("updater.skipped_toast", "version" => release.version),
+            tx,
+        );
+    }
+
     pub fn apply_update_on_close(&mut self) {
         if cfg!(target_arch = "wasm32")
             || self.demo_scene
@@ -210,34 +236,6 @@ impl State {
             self.updater.status = UpdateStatus::Installed {
                 version: release.version,
             };
-        }
-    }
-
-    pub fn on_updater_visibility(&mut self, visible: bool) {
-        if !visible {
-            return;
-        }
-        // On Android, when the user returns from "Install unknown apps" settings,
-        // automatically retry launching the package installer.
-        #[cfg(target_os = "android")]
-        if let UpdateStatus::PermissionNeeded {
-            release,
-            staged_path,
-        } = self.updater.status.clone()
-        {
-            match apply_staged_update(&staged_path) {
-                Ok(ApplyOutcome::LaunchedInstaller) => {
-                    self.updater.status = UpdateStatus::Ready {
-                        release,
-                        staged_path,
-                    };
-                }
-                Ok(ApplyOutcome::PermissionNeeded) => {}
-                Ok(ApplyOutcome::ReplacedBinary) => {}
-                Err(err) => {
-                    self.updater.status = UpdateStatus::Error(err);
-                }
-            }
         }
     }
 }

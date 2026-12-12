@@ -539,12 +539,24 @@ fn update_ready_banner(version: &str, k: &Kit) -> El {
                         .wrap(),
                 ),
         )
-        .child(super::action(
-            "home-install-update",
-            crate::t!("updater.install_short"),
-            None,
-            true,
-            k,
-            |s, tx| s.install_staged_update(tx),
-        ))
+        .child(
+            col()
+                .gap(6.0)
+                .child(super::action(
+                    "home-install-update",
+                    crate::t!("updater.install_short"),
+                    None,
+                    true,
+                    k,
+                    |s, tx| s.install_staged_update(tx),
+                ))
+                .child(super::action(
+                    "home-skip-update",
+                    crate::t!("updater.skip"),
+                    None,
+                    false,
+                    k,
+                    |s, tx| s.skip_staged_update(tx),
+                )),
+        )
 }

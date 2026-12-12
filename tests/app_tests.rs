@@ -654,8 +654,35 @@ fn update_ready_banner_and_settings_controls_render_cleanly() {
     app.settle();
     app.key("settings-auto-update");
     app.key("settings-install-update");
+    app.key("settings-skip-update");
     app.key("settings-check-updates");
     app.assert_a11y_guidelines();
+
+    app.tap_key("Home");
+    app.settle();
+    app.tap_key("home-skip-update");
+    app.settle();
+    assert!(app.find_key("update-ready-banner").is_none());
+    assert_eq!(app.state().updater.skipped_version.as_deref(), Some("0.9.0"));
+    assert_eq!(app.state().updater.status, UpdateStatus::Idle);
+}
+
+#[test]
+fn automatic_update_check_waits_for_setup_to_finish() {
+    let mut state = State::default();
+    state.updater.enabled = true;
+    state.updater.next_check_at = Some(0.0);
+    let mut app = TestApp::phone(state, spec().view);
+    app.settle();
+    assert!(app.state().onboarding.open);
+    app.runtime_mut().update(|s, tx| {
+        assert!(!s.poll_updater(1.0, tx), "no check may start during setup");
+    });
+    let due = app.state().updater.next_check_at.expect("check stays scheduled");
+    assert!(
+        due > 1.0 && due < 60.0,
+        "check during setup must be postponed briefly: due at {due}"
+    );
 }
 
 #[test]

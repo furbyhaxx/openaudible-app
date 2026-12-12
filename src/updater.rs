@@ -5,7 +5,8 @@
 //! - Desktop (Linux/macOS): atomically swaps the running executable on app close (`on_close`) or
 //!   on demand from Settings.
 //! - Android: stages the `.apk` into the cache directory and launches Android's package installer
-//!   (`hobel::android::install_apk`) when idle or when the user taps "Install update".
+//!   (`hobel::android::install_apk`) only when the user taps "Update"; the user can also skip
+//!   that version.
 
 use serde::Deserialize;
 
@@ -202,7 +203,8 @@ pub struct UpdaterState {
     pub status: UpdateStatus,
     pub next_check_at: Option<f64>,
     pub applied_on_close: bool,
-    pub prompted_version: Option<String>,
+    /// Release the user chose to skip; automatic checks ignore it until a newer one ships.
+    pub skipped_version: Option<String>,
 }
 
 impl UpdaterState {
@@ -212,7 +214,7 @@ impl UpdaterState {
             status: UpdateStatus::Idle,
             next_check_at: None,
             applied_on_close: false,
-            prompted_version: None,
+            skipped_version: None,
         }
     }
 

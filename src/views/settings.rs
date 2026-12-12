@@ -240,6 +240,14 @@ fn render_updates_section(s: &State, k: &Kit) -> El {
                 k,
                 |s, tx| s.install_staged_update(tx),
             ));
+            actions = actions.child(action(
+                "settings-skip-update",
+                crate::t!("updater.skip"),
+                None,
+                false,
+                k,
+                |s, tx| s.skip_staged_update(tx),
+            ));
         }
         if !s.updater.is_busy() {
             actions = actions.child(action(

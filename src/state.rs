@@ -281,7 +281,6 @@ impl State {
         if !visible {
             self.flush_storage();
         }
-        self.on_updater_visibility(visible);
     }
 
     pub fn on_close(&mut self) {
@@ -632,18 +631,14 @@ impl State {
         let was_playing = self.player.is_playing();
         let had_error = self.player.error.is_some();
         let mut changed = self.player.poll_tick(now);
-        let hidden = self.player.take_unplayable();
         if !had_error
             && let Some(err) = self.player.error.clone()
         {
-            if hidden.is_none() {
-                self.toast(err, tx);
-            }
+            self.toast(err, tx);
             changed = true;
         }
-        if let Some(file) = hidden {
-            self.hide_unplayable_file(file, tx);
-            changed = true;
+        if let Some(track) = self.player.take_failed_track() {
+            self.verify_failed_track(track);
         }
         if self.player.is_playing() {
             if let Some(last) = self.last_listen_clock {

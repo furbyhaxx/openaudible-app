@@ -56,6 +56,7 @@ pub(super) struct Settings {
     pub language: LanguageMode,
     #[serde(default = "default_true")]
     pub auto_update: bool,
+    pub skipped_update: Option<String>,
     pub rate: Option<f32>,
     pub skip: Option<(u32, u32)>,
     pub grid_mode: bool,
@@ -90,6 +91,7 @@ impl Default for Settings {
             theme: ThemeMode::default(),
             language: LanguageMode::default(),
             auto_update: true,
+            skipped_update: None,
             rate: None,
             skip: None,
             grid_mode: false,
@@ -203,6 +205,7 @@ impl State {
         self.theme_mode = settings.theme;
         self.language_mode = settings.language;
         self.updater.enabled = settings.auto_update;
+        self.updater.skipped_version = settings.skipped_update;
         crate::i18n::sync_locale(self.language_mode, &[]);
         self.default_rate = settings
             .rate
@@ -340,6 +343,7 @@ impl State {
             theme: self.theme_mode,
             language: self.language_mode,
             auto_update: self.updater.enabled,
+            skipped_update: self.updater.skipped_version.clone(),
             rate: Some(self.default_rate),
             skip: Some(self.player.skip),
             grid_mode: self.grid_mode,
