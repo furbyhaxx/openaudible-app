@@ -1,8 +1,8 @@
 [app]
 name = "OpenAudible"
 id = "dev.rune.app_open_audible"
-version = "0.1.11"
-build_number = 11
+version = "0.1.12"
+build_number = 12
 
 [run]
 patch = ["src/theme.rs", "src/views/**/*.rs"]
