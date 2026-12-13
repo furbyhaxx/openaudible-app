@@ -8,7 +8,7 @@ cargo run -- --scene home
 
 Run `cargo run` to sign in to a server. Open a book to read its synopsis or jump to a chapter. Select the mini-player to change playback speed, set a sleep timer, or bookmark your place.
 
-On Android, you can pause and resume from the lock screen. Playback pauses when Android reports that wired or Bluetooth headphones or an external speaker disconnected. Press Play to resume.
+On Android, you can pause and resume from the lock screen. The player advances to the next track while locked and shows Play when the book finishes and the queue is empty. Playback pauses when Android reports that wired or Bluetooth headphones or an external speaker disconnected. Press Play to resume.
 
 ## Build and run
 

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # Run on an API 37 debug emulator with a real track playing in OpenAudible.
+# For --track-end, start a short book (under 15 seconds) with an empty queue.
 case ${ANDROID_SERIAL:-} in
     emulator-*) ;;
     *) echo 'Set ANDROID_SERIAL to the test emulator.' >&2; exit 1 ;;
@@ -13,7 +14,8 @@ pid=$(device pidof "$package")
 
 expect_playback() {
     local expected=$1 session audio playing
-    for _ in {1..20}; do
+    local attempts=${2:-20}
+    for ((i=0; i<attempts; i++)); do
         session=$(device dumpsys media_session)
         audio=$(device dumpsys audio)
         playing=PAUSED
@@ -41,6 +43,12 @@ for _ in {1..20}; do
     sleep 0.1
 done
 device dumpsys power | grep 'mWakefulness=Asleep'
+if [[ ${1:-} == --track-end ]]; then
+    expect_playback PAUSED 150
+    device dumpsys power | grep 'mWakefulness=Asleep'
+    device cmd media_session dispatch play
+    expect_playback PLAYING
+fi
 device cmd media_session dispatch pause
 expect_playback PAUSED
 device cmd media_session dispatch play

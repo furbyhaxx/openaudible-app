@@ -273,8 +273,7 @@ fn initial_nav() -> TabNav<AppTab, Route> {
 impl State {
     pub fn setup(&mut self, wake: Waker) {
         self.images = ImageCache::new(wake.clone());
-        self.cover_wake = Some(wake.clone());
-        self.player.setup(wake);
+        self.cover_wake = Some(wake);
     }
 
     pub fn on_visibility(&mut self, visible: bool) {

@@ -36,7 +36,7 @@ impl State {
         self.handle = Some(handle.clone());
         // Android drains app updates while locked, but defers frame polls until unlock.
         let media = handle.clone();
-        self.player.controls.set_waker(Arc::new(move || {
+        self.player.setup(Arc::new(move || {
             media.update_if(|state, tx| state.poll_playback(tx.clock(), tx));
         }));
         self.network_status = hobel::connectivity::current();
