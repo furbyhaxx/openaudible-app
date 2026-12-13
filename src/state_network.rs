@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use hobel::{AppHandle, TextEdit, Tx};
 
@@ -33,6 +34,11 @@ struct ProgressJob {
 impl State {
     pub fn on_ready(&mut self, handle: AppHandle<Self>, _tx: &mut Tx) {
         self.handle = Some(handle.clone());
+        // Android drains app updates while locked, but defers frame polls until unlock.
+        let media = handle.clone();
+        self.player.controls.set_waker(Arc::new(move || {
+            media.update_if(|state, tx| state.poll_playback(tx.clock(), tx));
+        }));
         self.network_status = hobel::connectivity::current();
         if self._net_sub.is_none() {
             let wake = handle.clone();

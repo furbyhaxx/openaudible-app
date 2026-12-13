@@ -8,6 +8,8 @@ cargo run -- --scene home
 
 Run `cargo run` to sign in to a server. Open a book to read its synopsis or jump to a chapter. Select the mini-player to change playback speed, set a sleep timer, or bookmark your place.
 
+On Android, you can pause and resume from the lock screen. Playback pauses when Android reports that wired or Bluetooth headphones or an external speaker disconnected. Press Play to resume.
+
 ## Build and run
 
 OpenAudible pins [Hobel](https://git.viitrium.io/nukular/hobel) in `Cargo.toml`. Use `hobel run` for desktop development with hot reload, or `hobel run -d android` with an Android device or emulator connected. The Android emulator uses `http://10.0.2.2:13378` to reach a local development server on the host.

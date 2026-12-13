@@ -628,6 +628,23 @@ impl State {
             Some(RowAction::Bookmark(id)) => self.add_bookmark(&id, tx),
             None => {}
         }
+        let mut changed = self.poll_playback(now, tx);
+        if self.toast_msg.is_some() && now >= self.toast_due {
+            self.toast_msg = None;
+            changed = true;
+        }
+        if self.clip_toast_until > 0.0 && now >= self.clip_toast_until {
+            self.clip_toast_until = 0.0;
+            changed = true;
+        }
+        if self.poll_updater(now, tx) {
+            changed = true;
+        }
+        self.flush_cover_demand();
+        changed || action_changed
+    }
+
+    fn poll_playback(&mut self, now: f64, tx: &mut Tx) -> bool {
         let was_playing = self.player.is_playing();
         let had_error = self.player.error.is_some();
         let mut changed = self.player.poll_tick(now);
@@ -674,19 +691,7 @@ impl State {
         if let Some(due) = self.player.next_wake(now) {
             tx.wake_at(due);
         }
-        if self.toast_msg.is_some() && now >= self.toast_due {
-            self.toast_msg = None;
-            changed = true;
-        }
-        if self.clip_toast_until > 0.0 && now >= self.clip_toast_until {
-            self.clip_toast_until = 0.0;
-            changed = true;
-        }
-        if self.poll_updater(now, tx) {
-            changed = true;
-        }
-        self.flush_cover_demand();
-        changed || action_changed
+        changed
     }
 
     pub(crate) fn update_book_position(&mut self) {
