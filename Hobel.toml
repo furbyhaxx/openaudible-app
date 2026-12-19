@@ -1,8 +1,8 @@
 [app]
 name = "OpenAudible"
 id = "dev.rune.app_open_audible"
-version = "0.1.12"
-build_number = 12
+version = "0.1.13"
+build_number = 13
 schemes = ["openaudible"]
 
 [run]

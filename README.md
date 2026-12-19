@@ -6,9 +6,11 @@ OpenAudible is a Hobel app for browsing and listening to your Audiobookshelf lib
 cargo run -- --scene home
 ```
 
-Run `cargo run` to sign in to a server. Open a book to read its synopsis or jump to a chapter. Select the mini-player to change playback speed, set a sleep timer, or bookmark your place.
+Run `cargo run` to sign in to a server. Open a book to read its synopsis or jump to a chapter. Select the mini-player to change playback speed, set a sleep timer, or bookmark your place. With a keyboard, Space plays or pauses and the Left and Right arrows skip back and forward.
 
 On Android, you can pause and resume from the lock screen. The player advances to the next track while locked and shows Play when the book finishes and the queue is empty. Playback pauses when Android reports that wired or Bluetooth headphones or an external speaker disconnected. Press Play to resume.
+
+Long-press the app icon to resume the playing book or another book in progress. These shortcuts open `openaudible://play?book=<id>` links. On Android 12 and newer, **Wallpaper colors** under Profile › Appearance colors the app from your wallpaper.
 
 ## Build and run
 
