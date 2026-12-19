@@ -53,6 +53,8 @@ fn default_true() -> bool {
 #[serde(default)]
 pub(super) struct Settings {
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub wallpaper_colors: bool,
     pub language: LanguageMode,
     #[serde(default = "default_true")]
     pub auto_update: bool,
@@ -89,6 +91,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::default(),
+            wallpaper_colors: false,
             language: LanguageMode::default(),
             auto_update: true,
             skipped_update: None,
@@ -203,6 +206,7 @@ impl State {
         self.storage.local_bookmarks = settings.local_bookmarks;
         self.storage.live_bookmarks = settings.live_bookmarks;
         self.theme_mode = settings.theme;
+        self.wallpaper_colors = settings.wallpaper_colors;
         self.language_mode = settings.language;
         self.updater.enabled = settings.auto_update;
         self.updater.skipped_version = settings.skipped_update;
@@ -341,6 +345,7 @@ impl State {
     fn snapshot_settings(&self) -> Settings {
         Settings {
             theme: self.theme_mode,
+            wallpaper_colors: self.wallpaper_colors,
             language: self.language_mode,
             auto_update: self.updater.enabled,
             skipped_update: self.updater.skipped_version.clone(),
@@ -369,6 +374,11 @@ impl State {
 
     pub fn set_theme(&mut self, theme: ThemeMode) {
         self.theme_mode = theme;
+        self.save_preferences();
+    }
+
+    pub fn set_wallpaper_colors(&mut self, enabled: bool) {
+        self.wallpaper_colors = enabled;
         self.save_preferences();
     }
 

@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use hobel::connectivity::{NetworkStatus, Subscription as NetSub};
 use hobel::{
-    AppHandle, AudioRouteDevice, FolderHandle, Image, ImageCache, Pixels, TextEdit, Tx, Waker,
+    AppHandle, AudioRouteDevice, FolderHandle, Image, ImageCache, Key, KeyEvent, Pixels, TextEdit,
+    Tx, Waker,
 };
 use hobel_kit::{BottomSheetState, PullToRefreshState, SheetDetent, SwipeActionState, TabNav};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,8 @@ mod sources;
 mod storage;
 #[path = "state_updater.rs"]
 mod updater;
+#[path = "state_shortcuts.rs"]
+pub mod shortcuts;
 
 pub use onboarding::{OnboardingState, OnboardingStep};
 
@@ -129,6 +132,8 @@ pub struct State {
     pub network_status: NetworkStatus,
     pub updater: crate::updater::UpdaterState,
     pub theme_mode: ThemeMode,
+    /// Use the Android 12+ wallpaper palette instead of the OpenAudible colours.
+    pub wallpaper_colors: bool,
     pub language_mode: LanguageMode,
     pub default_rate: f32,
     pub player: PlaybackController,
@@ -168,6 +173,10 @@ pub struct State {
     storage: storage::Storage,
     progress: network::ProgressSync,
     _net_sub: Option<NetSub>,
+    pending_link: Option<shortcuts::PendingLink>,
+    shortcuts_dirty: bool,
+    published_shortcuts: Vec<(String, String)>,
+    shown_position: (u64, u64),
     share_fallback: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
@@ -222,6 +231,7 @@ impl Default for State {
             network_status: NetworkStatus::unknown(),
             updater: crate::updater::UpdaterState::new(true),
             theme_mode: ThemeMode::System,
+            wallpaper_colors: false,
             language_mode: LanguageMode::System,
             default_rate: 1.0,
             player: PlaybackController::default(),
@@ -261,6 +271,10 @@ impl Default for State {
             storage: storage::Storage::default(),
             progress: network::ProgressSync::default(),
             _net_sub: None,
+            pending_link: None,
+            shortcuts_dirty: true,
+            published_shortcuts: Vec::new(),
+            shown_position: (0, 0),
             share_fallback: Default::default(),
         }
     }
@@ -427,7 +441,13 @@ impl State {
         self.nav.push(Route::Collection(CollectionKind::Author(author)));
     }
 
+    pub fn open_narrator(&mut self, narrator: String) {
+        self.active_dialog = None;
+        self.nav.push(Route::Collection(CollectionKind::Narrator(narrator)));
+    }
+
     pub(crate) fn rebuild_book_index(&mut self) {
+        self.shortcuts_dirty = true;
         self.book_index.clear();
         self.book_index.reserve(self.books.len());
         for (i, book) in self.books.iter().enumerate() {
@@ -588,6 +608,28 @@ impl State {
         self.playback_changed(tx);
     }
 
+    /// Space plays or pauses, Left and Right skip back and forward. Only keys no focused
+    /// control took arrive here, and only without modifiers.
+    pub fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let mods = event.mods;
+        if mods.shift || mods.ctrl || mods.alt || mods.cmd || mods.logo || self.player.book().is_none() {
+            return false;
+        }
+        match &event.key {
+            Key::Text(text) if text == " " => self.toggle_play(tx),
+            Key::Left => {
+                self.player.skip_back();
+                self.playback_changed(tx);
+            }
+            Key::Right => {
+                self.player.skip_forward();
+                self.playback_changed(tx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(crate) fn swipe_state(&mut self, id: &str) -> &mut SwipeActionState {
         const MAX_ACTIVE_SWIPE_ROWS: usize = 48;
         self.swipe_lru.retain(|entry| entry != id);
@@ -603,6 +645,7 @@ impl State {
     pub fn playback_changed(&mut self, tx: &mut Tx) {
         self.update_book_position();
         self.sync_progress(tx.clock(), true);
+        self.shortcuts_dirty = true;
         if let Some(due) = self.player.next_wake(tx.clock()) {
             tx.wake_at(due);
         }
@@ -639,14 +682,38 @@ impl State {
         if self.poll_updater(now, tx) {
             changed = true;
         }
+        if self.poll_pending_link(tx) {
+            changed = true;
+        }
+        self.sync_shortcuts();
         self.flush_cover_demand();
         changed || action_changed
+    }
+
+    /// What the view shows of the position. The now-playing sheet shows seconds; elsewhere
+    /// the position only shows as minutes left and progress bars, which a second rarely moves.
+    fn position_view(&self) -> (u64, u64) {
+        let position = self.player.position().max(0.0);
+        if self.sheet.detent() != SheetDetent::Closed {
+            return (position.floor() as u64, u64::MAX);
+        }
+        let Some(book) = self.player.book() else {
+            return (0, 0);
+        };
+        let minutes_left = ((book.duration - position).max(0.0) / 60.0).ceil() as u64;
+        let permille = if book.duration > 0.0 {
+            (position / book.duration * 1000.0) as u64
+        } else {
+            0
+        };
+        (minutes_left, permille)
     }
 
     fn poll_playback(&mut self, now: f64, tx: &mut Tx) -> bool {
         let was_playing = self.player.is_playing();
         let had_error = self.player.error.is_some();
-        let mut changed = self.player.poll_tick(now);
+        let tick = self.player.poll_tick(now);
+        let mut changed = tick.status;
         if !had_error
             && let Some(err) = self.player.error.clone()
         {
@@ -675,7 +742,7 @@ impl State {
         } else {
             self.last_listen_clock = None;
         }
-        if changed {
+        if tick.status || tick.second || changed {
             if was_playing != self.player.is_playing() {
                 self.update_book_position();
             }
@@ -684,7 +751,13 @@ impl State {
                 if let Some(next_id) = self.pop_next_queued() {
                     self.play_book(&next_id, None, tx);
                     self.toast(crate::t!("toast.playing_next"), tx);
+                    changed = true;
                 }
+            }
+            let shown = self.position_view();
+            if shown != self.shown_position {
+                self.shown_position = shown;
+                changed = true;
             }
         }
         if let Some(due) = self.player.next_wake(now) {
@@ -716,6 +789,7 @@ impl State {
         self.connection_seq += 1;
         self.detail_seq += 1;
         self.play_seq += 1;
+        self.pending_link = None;
         self.nav = initial_nav();
         self.books = Arc::default();
         self.book_index.clear();

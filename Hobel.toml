@@ -3,6 +3,7 @@ name = "OpenAudible"
 id = "dev.rune.app_open_audible"
 version = "0.1.12"
 build_number = 12
+schemes = ["openaudible"]
 
 [run]
 patch = ["src/theme.rs", "src/views/**/*.rs"]

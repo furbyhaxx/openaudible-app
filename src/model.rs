@@ -404,6 +404,7 @@ pub enum CollectionKind {
     InProgress,
     Series(String),
     Author(String),
+    Narrator(String),
     Genre(String),
     CustomList(String),
 }

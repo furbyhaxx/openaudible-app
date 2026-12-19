@@ -1,5 +1,5 @@
 use hobel::{col, icon, row, text, Cursor, El, Icon, TextStyle, Tx};
-use hobel_kit::{Chip, ChipVariant, Kit, SegmentedControl};
+use hobel_kit::{Chip, ChipVariant, Kit, SegmentedControl, Switch};
 
 use super::{action, margins, viewport};
 use crate::i18n::LanguageMode;
@@ -9,11 +9,11 @@ use crate::state::ThemeMode;
 use crate::theme::{body, eyebrow, hairline, heading, surface};
 use crate::State;
 
-pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
+pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette: bool) -> El {
     let themes = [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light];
     let selected = themes.iter().position(|mode| *mode == s.theme_mode);
 
-    let appearance = section(crate::t!("settings.appearance"), k)
+    let mut appearance = section(crate::t!("settings.appearance"), k)
         .child(body(crate::t!("settings.appearance_desc"), k))
         .child(
             SegmentedControl::new(
@@ -29,6 +29,43 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             .on_pick(move |s: &mut State, index, _| s.set_theme(themes[index]))
             .build(k),
         );
+    if wallpaper_palette {
+        appearance = appearance.child(
+            row()
+                .w_full()
+                .pt(4.0)
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .a11y_hidden()
+                        .child(
+                            text(crate::t!("settings.wallpaper_colors"))
+                                .font(k.ty.body_medium)
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(crate::t!("settings.wallpaper_colors_desc"))
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    Switch::new(s.wallpaper_colors)
+                        .label(crate::t!("settings.wallpaper_colors"))
+                        .hide_label()
+                        .on_toggle(|s: &mut State| s.set_wallpaper_colors(!s.wallpaper_colors))
+                        .build(k)
+                        .description(crate::t!("settings.wallpaper_colors_desc"))
+                        .hit_outset(6.0)
+                        .key("settings-wallpaper-colors"),
+                ),
+        );
+    }
 
     let languages = LanguageMode::ALL;
     let language = section(crate::t!("settings.language"), k)

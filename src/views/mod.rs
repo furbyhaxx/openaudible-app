@@ -109,7 +109,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let body = Navigator::new(
             format!("navigator-{}", tab.key()),
             stack,
-            |route, _cx: &mut Cx<State>| {
+            |route, cx: &mut Cx<State>| {
                 let body = match route {
                     Route::BookDetail(id) => detail::render(s, id, &k, usable, top_inset, bottom_pad),
                     Route::Series | Route::Authors | Route::Genres => {
@@ -122,7 +122,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         AppTab::Home => home::render(s, &k, usable, bottom_pad, !stack.can_pop()),
                         AppTab::Library => library::render(s, &k, usable, bottom_pad, !stack.can_pop()),
                         AppTab::Search => search::render(s, &k, usable, bottom_pad),
-                        AppTab::Settings => settings::render(s, &k, usable, bottom_pad),
+                        AppTab::Settings => settings::render(
+                            s,
+                            &k,
+                            usable,
+                            bottom_pad,
+                            cx.dynamic_palette().is_some(),
+                        ),
                     },
                 };
                 if matches!(route, Route::Root) {

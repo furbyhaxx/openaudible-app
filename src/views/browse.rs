@@ -219,6 +219,12 @@ pub fn render_collection(
             .enumerate()
             .filter_map(|(i, b)| (b.author.trim() == name).then_some(i))
             .collect(),
+        CollectionKind::Narrator(name) => s
+            .books
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| (b.narrator.trim() == name).then_some(i))
+            .collect(),
         CollectionKind::Genre(name) => s
             .books
             .iter()

@@ -6,7 +6,7 @@ use super::{margins, viewport};
 use crate::model::{fmt_duration_short, fmt_hms, AppTab, Book, CollectionKind, Route};
 use crate::sources::SourceKind;
 use crate::state::ActiveDialog;
-use crate::theme::{active_tab_blue, body, book_accent, cover_art, hairline, heading, numbers};
+use crate::theme::{body, book_accent, cover_art, hairline, heading, numbers};
 use crate::State;
 
 pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_pad: f32) -> El {
@@ -18,7 +18,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
     let pixels = s.cover(id);
     let cover_size = if compact { 200.0 } else { 240.0 };
     let (grad_top, grad_bottom) = book_accent(book, pixels, k);
-    let link_blue = active_tab_blue(k.dark);
+    let link_blue = k.c.border_active;
 
     let is_active = s.player.book().is_some_and(|active| active.id == book.id);
     let playing = is_active && s.player.is_playing();
@@ -155,73 +155,42 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
     });
 
     let credits = (!book.author.is_empty() || !book.narrator.is_empty()).then(|| {
-        let author_name = book.author.clone();
-        let author_col = (!book.author.is_empty()).then(|| {
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .items_center()
-                .gap(4.0)
-                .child(
-                    text(crate::t!("book.by_upper"))
-                        .font(TextStyle::new(11.5, 650.0).lh(15.0).tracking(0.6))
-                        .color(k.c.text_muted),
-                )
-                .child(
-                    k.focus_ring(
-                        k.interactive(
-                            row()
-                                .key("detail-author-link")
-                                .min_w(44.0)
-                                .min_h(44.0)
-                                .px(8.0)
-                                .center()
-                                .radius(8.0)
-                                .role("button")
-                                .label(author_name.clone())
-                                .cursor(Cursor::Pointer)
-                                .child(
-                                    text(author_name.clone())
-                                        .font(TextStyle::new(15.5, 650.0).lh(20.0))
-                                        .color(link_blue)
-                                        .align(Align::Center)
-                                        .wrap()
-                                        .a11y_hidden(),
-                                )
-                                .on_press(move |s: &mut State| s.open_author(author_name.clone())),
-                        ),
-                        2.0,
-                        -2.0,
-                    ),
-                )
+        let author = (!book.author.is_empty()).then(|| {
+            let name = book.author.trim().to_owned();
+            credit(
+                crate::t!("book.by_upper"),
+                "detail-author-link",
+                &book.author,
+                link_blue,
+                k,
+                move |s| s.open_author(name.clone()),
+            )
         });
-        let narrator_col = (!book.narrator.is_empty()).then(|| {
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .items_center()
-                .gap(4.0)
-                .child(
-                    text(crate::t!("book.narrated_by_upper"))
-                        .font(TextStyle::new(11.5, 650.0).lh(15.0).tracking(0.6))
-                        .color(k.c.text_muted),
-                )
-                .child(
-                    text(book.narrator.clone())
-                        .font(TextStyle::new(15.5, 650.0).lh(20.0))
-                        .color(link_blue)
-                        .align(Align::Center)
-                        .wrap(),
-                )
+        let narrator = (!book.narrator.is_empty()).then(|| {
+            let name = book.narrator.trim().to_owned();
+            credit(
+                crate::t!("book.narrated_by_upper"),
+                "detail-narrator-link",
+                &book.narrator,
+                link_blue,
+                k,
+                move |s| s.open_narrator(name.clone()),
+            )
         });
-        let mut r = row().w_full().max_w(460.0).center_y().gap(12.0).py(4.0);
-        if let Some(a) = author_col {
+        let mut r = row().w_full().max_w(460.0).items_start().gap(12.0).py(4.0);
+        if let Some(a) = author {
             r = r.child(a);
-            if narrator_col.is_some() {
-                r = r.child(el().w(1.0).h(34.0).fill(k.c.border_muted).a11y_hidden());
+            if narrator.is_some() {
+                r = r.child(
+                    el().w(1.0)
+                        .h(34.0)
+                        .self_center()
+                        .fill(k.c.border_muted)
+                        .a11y_hidden(),
+                );
             }
         }
-        if let Some(n) = narrator_col {
+        if let Some(n) = narrator {
             r = r.child(n);
         }
         r
@@ -457,6 +426,57 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                 .child(chapters),
         ),
     )
+}
+
+/// A credit label over a person's name; the name opens their books. The name keeps a
+/// compact 24 pt box so author and narrator line up, and takes presses as a 44 pt target.
+fn credit(
+    label: &str,
+    key: &str,
+    name: &str,
+    color: Color,
+    k: &Kit,
+    open: impl Fn(&mut State) + 'static,
+) -> El {
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .gap(4.0)
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(11.5, 650.0).lh(15.0).tracking(0.6))
+                .color(k.c.text_muted)
+                .a11y_hidden(),
+        )
+        .child(k.focus_ring(
+            k.interactive(
+                row()
+                    .key(key)
+                    .max_w_frac(1.0)
+                    .min_w(44.0)
+                    .min_h(24.0)
+                    .px(8.0)
+                    .py(2.0)
+                    .center()
+                    .radius(8.0)
+                    .hit_outset_sides(0.0, 10.0, 0.0, 10.0)
+                    .role("link")
+                    .label(name.to_string())
+                    .cursor(Cursor::Pointer)
+                    .child(
+                        text(name.to_string())
+                            .font(TextStyle::new(15.5, 650.0).lh(20.0))
+                            .color(color)
+                            .align(Align::Center)
+                            .wrap()
+                            .a11y_hidden(),
+                    )
+                    .on_press(open),
+            ),
+            2.0,
+            -2.0,
+        ))
 }
 
 fn outlined_action_pill(

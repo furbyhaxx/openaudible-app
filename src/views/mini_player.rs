@@ -67,7 +67,7 @@ pub fn render(
             .cursor(Cursor::Pointer)
             .key("open-now-playing")
             .role("button")
-            .label(crate::t!("player.open_now_playing"))
+            .label(crate::tf!("player.open_now_playing", "title" => book.title))
             .child(cover_art(book, s.cover(&book.id), 44.0, k))
             .child(
                 col()
@@ -163,7 +163,7 @@ pub fn render(
         .cursor(Cursor::Pointer)
         .key("open-now-playing")
         .role("button")
-        .label(crate::t!("player.open_now_playing"))
+        .label(crate::tf!("player.open_now_playing", "title" => book.title))
         .child(cover_art(book, s.cover(&book.id), 44.0, k))
         .child(
             col()

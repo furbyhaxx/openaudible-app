@@ -64,6 +64,14 @@ pub(super) struct Active {
     pub(super) artwork: Option<Vec<u8>>,
 }
 
+/// What one poll changed: the play state, sleep timer, chapter or error (`status`), and
+/// whether the position crossed a whole second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tick {
+    pub status: bool,
+    pub second: bool,
+}
+
 pub struct PlaybackController {
     pub(super) active: Option<Active>,
     pub(super) controls: MediaControls,
@@ -456,19 +464,15 @@ impl PlaybackController {
         Some(timer.map_or(due, |timer| timer.min(due)))
     }
 
-    pub fn poll_tick(&mut self, now: f64) -> bool {
-        let before = (
-            self.is_playing(),
-            self.position().floor(),
-            self.sleep_timer(),
-            self.chapter_index(),
-        );
+    pub fn poll_tick(&mut self, now: f64) -> Tick {
+        let before = (self.is_playing(), self.sleep_timer(), self.chapter_index());
+        let second = self.position().floor();
         let previous_error = self.error.is_some();
         for action in self.controls.take_actions() {
             self.action(action, now);
         }
         let Some(active) = &mut self.active else {
-            return false;
+            return Tick::default();
         };
         let mut track_end = None;
         let mut failed_reason = None;
@@ -558,16 +562,14 @@ impl PlaybackController {
         {
             self.publish_metadata();
         }
-        let after = (
-            self.is_playing(),
-            self.position().floor(),
-            self.sleep_timer(),
-            self.chapter_index(),
-        );
+        let after = (self.is_playing(), self.sleep_timer(), self.chapter_index());
         if before.0 != after.0 {
             self.publish_status();
         }
-        before != after || previous_error != self.error.is_some()
+        Tick {
+            status: before != after || previous_error != self.error.is_some(),
+            second: second != self.position().floor(),
+        }
     }
 
     fn open_track(

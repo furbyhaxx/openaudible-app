@@ -5,12 +5,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use open_audible::api::Client;
 use open_audible::i18n::LanguageMode;
 use open_audible::local::{GroupingMode, LocalSourceConfig, scan_directory};
-use open_audible::model::{AppTab, BookFilter, CollectionKind, LibrarySubTab, Route, SleepTimer, SortBy};
+use open_audible::model::{
+    AppTab, BookFilter, CollectionKind, LibrarySubTab, Route, SleepTimer, SortBy, fmt_hms,
+    fmt_remaining,
+};
 use open_audible::sources::{LocalProgress, SourceKind};
 use open_audible::state::{ActiveDialog, OnboardingStep, PlayerPanel};
+use open_audible::state::shortcuts::play_link;
 use open_audible::{State, spec};
-use hobel::test::TestApp;
-use hobel::{App, Key};
+use hobel::test::{By, TestApp};
+use hobel::{App, Key, Mods};
 use hobel_kit::SheetDetent;
 
 fn phone(scene: &str) -> TestApp<State> {
@@ -416,6 +420,128 @@ fn demo_playback_advances_only_while_playing_and_stops_at_chapter_end() {
     assert!(!app.state().player.is_playing());
     assert_eq!(app.state().player.position(), end);
     assert_eq!(app.state().player.sleep_timer(), SleepTimer::Off);
+}
+
+fn running(scene: &'static str) -> TestApp<State> {
+    let mut app = TestApp::from_app(App::new(spec()).init(move || {
+        let mut s = State::default();
+        s.scene(scene);
+        s
+    }));
+    app.settle();
+    app
+}
+
+#[test]
+fn playback_text_follows_the_clock_in_and_out_of_the_player() {
+    let mut app = running("now-playing");
+    app.tap_key("now-play");
+    app.advance(3.2);
+    let (start, _) = app.state().player.chapter_bounds().unwrap();
+    let elapsed = fmt_hms(app.state().player.position() - start);
+    assert!(app.find_text(&elapsed).is_some(), "Now Playing shows {elapsed}");
+
+    let mut app = running("home");
+    app.tap_key("mini-play");
+    app.advance(125.0);
+    let book = app.state().player.book().unwrap();
+    let left = fmt_remaining(book.duration - app.state().player.position());
+    assert!(app.find_text(&left).is_some(), "mini player shows {left}");
+}
+
+#[test]
+fn keyboard_controls_playback_when_no_control_takes_the_key() {
+    let mut app = running("home");
+    app.press_key(Key::Text(" ".into()));
+    assert!(app.state().player.is_playing());
+    app.press_key(Key::Text(" ".into()));
+    assert!(!app.state().player.is_playing());
+    let position = app.state().player.position();
+    app.press_key(Key::Left);
+    assert_eq!(app.state().player.position(), position - 15.0);
+    app.press_key(Key::Right);
+    assert_eq!(app.state().player.position(), position + 15.0);
+    app.press_key_with_mods(Key::Left, Mods { cmd: true, ..Mods::default() });
+    assert_eq!(app.state().player.position(), position + 15.0);
+}
+
+#[test]
+fn launcher_link_plays_the_book_and_opens_the_player() {
+    let mut app = running("library");
+    let id = app.state().books[3].id.clone();
+    let loaded = app.state().player.book().map(|b| b.id.clone());
+    assert_ne!(loaded.as_ref(), Some(&id));
+    for link in ["openaudible://play?book=missing", "https://play?book=x"] {
+        app.runtime_mut().update(|s, tx| s.open_link(link, tx));
+        app.settle();
+        assert_eq!(app.state().player.book().map(|b| b.id.clone()), loaded);
+        assert_eq!(app.state().sheet.detent(), SheetDetent::Closed);
+    }
+    let link = play_link(&id);
+    app.runtime_mut().update(move |s, tx| s.open_link(&link, tx));
+    app.settle();
+    assert_eq!(app.state().player.book().map(|b| b.id.clone()), Some(id));
+    assert!(app.state().player.is_playing());
+    assert_eq!(app.state().sheet.detent(), SheetDetent::Full);
+}
+
+#[test]
+fn book_credits_open_the_author_and_narrator() {
+    let mut app = phone("detail");
+    app.settle();
+    let book = app.state().book(&app.state().books[0].id).unwrap().clone();
+    let author = app.key("detail-author-link");
+    let narrator = app.key("detail-narrator-link");
+    assert_eq!(author.rect[1], narrator.rect[1], "credits line up");
+    app.assert_a11y_guidelines();
+
+    app.tap_key("detail-narrator-link");
+    app.settle();
+    assert_eq!(
+        app.state().nav.active_stack().current(),
+        &Route::Collection(CollectionKind::Narrator(book.narrator.trim().into()))
+    );
+}
+
+#[test]
+fn wallpaper_colors_switch_appears_with_a_material_you_palette() {
+    let mut app = phone("settings");
+    app.settle();
+    assert!(app.find_key("settings-wallpaper-colors").is_none());
+
+    let hex = |v| hobel::color::hex(v).unwrap();
+    let light = hobel::DynamicPalette {
+        primary: hex("#365b96"),
+        secondary: hex("#444d66"),
+        tertiary: hex("#78536b"),
+        surface: hex("#fefbff"),
+        on_surface: hex("#1a1b1f"),
+        on_surface_variant: hex("#44474f"),
+    };
+    let dark = hobel::DynamicPalette {
+        primary: hex("#a8c8ff"),
+        surface: hex("#121316"),
+        on_surface: hex("#e3e2e6"),
+        on_surface_variant: hex("#c4c6d0"),
+        ..light
+    };
+    app.set_dynamic_palette(Some([light, dark]));
+    app.settle();
+    app.drag((195.0, 600.0), (195.0, 300.0), 40);
+    app.settle();
+    app.click(By::key("settings-wallpaper-colors"));
+    app.settle();
+    assert!(app.state().wallpaper_colors);
+    app.assert_a11y_guidelines();
+    if let Ok(dir) = std::env::var("OPENAUDIBLE_SNAP_DIR") {
+        fs::create_dir_all(&dir).unwrap();
+        let bytes = app.render_png_bytes().unwrap();
+        fs::write(format!("{dir}/phone-settings-wallpaper.png"), bytes).unwrap();
+    }
+
+    app.set_dynamic_palette(None);
+    app.settle();
+    assert!(app.find_key("settings-wallpaper-colors").is_none());
 }
 
 struct TempLib(PathBuf);

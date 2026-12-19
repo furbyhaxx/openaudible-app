@@ -204,7 +204,7 @@
   "dialog.list_help": "Ordne Hörbücher in eigenen Hörlisten.",
 
   "player.now_playing": "Aktuelle Wiedergabe",
-  "player.open_now_playing": "Player öffnen",
+  "player.open_now_playing": "Player öffnen: {{title}}",
   "player.minimize": "Player minimieren",
   "player.expand": "Player erweitern",
   "player.audio_output_devices": "Audioausgabegeräte",
@@ -294,6 +294,8 @@
   "settings.theme_system": "System",
   "settings.theme_dark": "Dunkel",
   "settings.theme_light": "Hell",
+  "settings.wallpaper_colors": "Farben vom Hintergrundbild",
+  "settings.wallpaper_colors_desc": "Die Farben deines Android-Hintergrundbilds statt dem OpenAudible-Orange verwenden.",
   "settings.language": "Sprache",
   "settings.language_desc": "Systemsprache verwenden oder eine Sprache für OpenAudible wählen.",
   "settings.language_system": "System",
@@ -444,5 +446,6 @@
   "toast.could_not_start_play": "Wiedergabe konnte nicht gestartet werden",
   "toast.progress_synced": "Fortschritt synchronisiert",
   "toast.local_progress_saved": "Lokaler Fortschritt gespeichert",
-  "toast.progress_save_failed": "Hörfortschritt konnte nicht auf dem Server gespeichert werden"
+  "toast.progress_save_failed": "Hörfortschritt konnte nicht auf dem Server gespeichert werden",
+  "shortcut.resume": "{{title}} fortsetzen"
 }

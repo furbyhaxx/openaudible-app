@@ -407,7 +407,7 @@ pub fn collection_title(s: &State, kind: &CollectionKind) -> String {
         CollectionKind::Finished => crate::t!("browse.route_finished").into(),
         CollectionKind::InProgress => crate::t!("browse.route_in_progress").into(),
         CollectionKind::Series(name) => name.clone(),
-        CollectionKind::Author(name) => name.clone(),
+        CollectionKind::Author(name) | CollectionKind::Narrator(name) => name.clone(),
         CollectionKind::Genre(name) => name.clone(),
         CollectionKind::CustomList(id) => s
             .custom_lists

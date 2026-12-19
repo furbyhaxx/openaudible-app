@@ -3,7 +3,7 @@ use hobel_kit::Kit;
 
 use crate::model::{fmt_hms, Book};
 use crate::state::PlayerPanel;
-use crate::theme::{active_tab_blue, body, cover_art, heading, numbers};
+use crate::theme::{body, cover_art, heading, numbers};
 use crate::State;
 
 pub fn render_chapters_queue(
@@ -13,7 +13,7 @@ pub fn render_chapters_queue(
     top_inset: f32,
     bottom_inset: f32,
 ) -> El {
-    let blue = active_tab_blue(k.dark);
+    let blue = k.c.border_active;
     let is_chapters = s.player_panel == PlayerPanel::Chapters;
 
     let top = row()

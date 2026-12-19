@@ -6,11 +6,11 @@ use hobel_kit::Kit;
 use super::book_row::audible_book_row;
 use super::{library_books, library_listen, library_lists};
 use crate::model::{Book, LibrarySubTab};
-use crate::theme::{active_tab_blue, cover_tile, hairline};
+use crate::theme::{cover_tile, hairline};
 use crate::State;
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool) -> El {
-    let blue = active_tab_blue(k.dark);
+    let blue = k.c.border_active;
     let pad = super::margins(width);
 
     let subtabs = row()

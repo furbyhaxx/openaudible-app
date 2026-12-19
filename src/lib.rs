@@ -22,6 +22,7 @@ pub fn spec() -> AppSpec<State> {
         min_size: Some((340.0, 480.0)),
         setup: Some(State::setup),
         poll: Some(State::poll),
+        on_key: Some(State::on_key),
         scenes: &[
             ("demo", |s| s.scene("home")),
             ("home", |s| s.scene("home")),
@@ -50,6 +51,7 @@ pub fn spec() -> AppSpec<State> {
 pub fn start() {
     let app = App::new(spec())
         .on_visibility(|state, visible, _| state.on_visibility(visible))
+        .on_open_url(|state, url, tx| state.open_link(url, tx))
         .on_close(|state, _| state.on_close())
         .on_quit(|state, _| state.on_close());
     let handle = app.handle();

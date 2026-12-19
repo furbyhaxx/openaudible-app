@@ -1,4 +1,4 @@
-use hobel::{col, icon, row, text, Cursor, El, TextStyle};
+use hobel::{col, icon, row, text, Autofill, Cursor, El, TextStyle};
 use hobel_kit::Kit;
 
 use super::onboarding_parts::{
@@ -9,7 +9,7 @@ use super::viewport;
 use crate::local::GroupingMode;
 use crate::sources::{grouping_hint, grouping_key, grouping_label, SourceKind, SourceStatus};
 use crate::state::OnboardingStep;
-use crate::theme::{active_tab_blue, body, heading};
+use crate::theme::{body, heading};
 use crate::State;
 
 pub fn render(s: &State, k: &Kit, compact: bool) -> El {
@@ -107,7 +107,7 @@ fn render_welcome(s: &State, k: &Kit, compact: bool) -> El {
 fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
     let busy = s.onboarding.busy;
     let grouping = s.onboarding.local_grouping;
-    let blue = active_tab_blue(k.dark);
+    let blue = k.c.border_active;
 
     let browse_btn = k.focus_ring(
         k.interactive(
@@ -211,7 +211,7 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
             crate::t!("onboarding.folder_path"),
             crate::t!("onboarding.folder_path_placeholder"),
             "local-folder-path",
-            false,
+            None,
             busy,
             k,
             |s| &mut s.onboarding.local_path,
@@ -222,7 +222,7 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
             crate::t!("onboarding.library_name"),
             crate::t!("onboarding.library_name_placeholder"),
             "local-folder-name",
-            false,
+            None,
             busy,
             k,
             |s| &mut s.onboarding.local_name,
@@ -295,7 +295,7 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     crate::t!("onboarding.server_name"),
                     "Home ABS",
                     "server-name",
-                    false,
+                    None,
                     busy,
                     k,
                     |s| &mut s.onboarding.server_name,
@@ -306,7 +306,7 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     crate::t!("onboarding.server_url"),
                     "https://audiobooks.example.com",
                     "server-url",
-                    false,
+                    Some(Autofill::Url),
                     busy,
                     k,
                     |s| &mut s.onboarding.server_url,
@@ -317,7 +317,7 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     crate::t!("onboarding.username"),
                     crate::t!("onboarding.username"),
                     "username",
-                    false,
+                    Some(Autofill::Username),
                     busy,
                     k,
                     |s| &mut s.onboarding.username,
@@ -328,7 +328,7 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     crate::t!("onboarding.password"),
                     crate::t!("onboarding.password"),
                     "password",
-                    true,
+                    Some(Autofill::CurrentPassword),
                     busy,
                     k,
                     |s| &mut s.onboarding.password,

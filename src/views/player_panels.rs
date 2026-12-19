@@ -10,7 +10,7 @@ use super::player_queue::render_chapters_queue;
 use crate::model::{fmt_hms, format_timer_minutes, Book, SleepTimer};
 use crate::player::{normalize_rate, MAX_RATE, MIN_RATE, RATES};
 use crate::state::{ActiveDialog, PlayerPanel};
-use crate::theme::{active_tab_blue, body, cover_art, hairline, heading, numbers};
+use crate::theme::{body, cover_art, hairline, heading, numbers};
 use crate::State;
 
 pub fn render_fullscreen(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_inset: f32) -> El {
@@ -47,7 +47,7 @@ pub fn render_sheet(s: &State, book: &Book, k: &Kit, width: f32) -> El {
 }
 
 fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
-    let blue = active_tab_blue(k.dark);
+    let blue = k.c.border_active;
     let rate = s.player.rate;
     let slider_w = (width - 88.0 - 24.0).max(160.0);
 

@@ -1,4 +1,4 @@
-use hobel::{col, icon, row, text, Align, Cursor, El, Icon, TextEdit, TextStyle, Tx};
+use hobel::{col, icon, row, text, Align, Autofill, Cursor, El, Icon, InputMode, TextEdit, TextStyle, Tx};
 use hobel_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use crate::sources::LibrarySource;
@@ -201,13 +201,15 @@ pub(super) fn configured_pills(sources: &[LibrarySource], k: &Kit) -> El {
         }))
 }
 
+/// `autofill` names the field for password managers; `Url` also brings up the URL keyboard
+/// and `CurrentPassword` hides the text.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn form_field(
     edit: &TextEdit,
     label: &str,
     placeholder: &str,
     key: &str,
-    secure: bool,
+    autofill: Option<Autofill>,
     disabled: bool,
     k: &Kit,
     on_edit: fn(&mut State) -> &mut TextEdit,
@@ -229,8 +231,13 @@ pub(super) fn form_field(
         .label(label)
         .reveal_caret_on_focus(true)
         .disabled(disabled);
-    if secure {
-        editor = editor.secure();
+    if let Some(hint) = autofill {
+        editor = match hint {
+            Autofill::CurrentPassword => editor.secure(),
+            Autofill::Url => editor.input_mode(InputMode::Url),
+            _ => editor,
+        }
+        .autofill(hint);
     }
     if !disabled {
         editor = editor.on_edit(on_edit);

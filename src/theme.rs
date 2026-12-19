@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use hobel::{
-    col, el, icon, oklch, row, text, Color, Cx, El, Pixels, Shadow, SurfaceFit, TextStyle,
+    col, el, icon, oklch, row, rule, text, Color, Cx, El, Pixels, Shadow, SurfaceFit, TextStyle,
 };
 use hobel_kit::Kit;
 
@@ -20,12 +20,30 @@ fn rgb(value: &str) -> Color {
     hobel::color::hex(value).expect("design color")
 }
 
-pub fn active_tab_blue(dark: bool) -> Color {
-    rgb(if dark { "#5AA9FA" } else { "#1D6FD6" })
-}
-
 pub fn kit(s: &State, cx: &Cx<State>) -> Kit {
     let dark = s.theme_mode.dark(cx.env().system_dark);
+    let system = cx.system_contrast().is_some()
+        || (s.wallpaper_colors && cx.dynamic_palette_for_appearance(dark).is_some());
+    let mut k = if system {
+        let mut k = Kit::dynamic_for_cx(dark, cx);
+        k.c.border_active = k.c.text_accent;
+        k
+    } else {
+        brand_kit(dark, cx)
+    };
+    k.ty.body = TextStyle::new(15.0, 400.0).lh(22.0);
+    k.ty.body_medium = TextStyle::new(15.0, 600.0).lh(22.0);
+    k.ty.ui = TextStyle::new(14.0, 400.0).lh(20.0);
+    k.ty.ui_medium = TextStyle::new(14.0, 600.0).lh(20.0);
+    k.ty.small = TextStyle::new(12.0, 400.0).lh(16.0);
+    k.ty.small_medium = TextStyle::new(12.0, 600.0).lh(16.0);
+    k.radius.lg = 14.0;
+    k.radius.xl = 18.0;
+    k
+}
+
+fn brand_kit(dark: bool, cx: &Cx<State>) -> Kit {
+    let link = rgb(if dark { "#5AA9FA" } else { "#1D6FD6" });
     let mut k = Kit::for_cx(dark, cx);
     let colors = if dark {
         [
@@ -65,7 +83,7 @@ pub fn kit(s: &State, cx: &Cx<State>) -> Kit {
     c.icon_faint = faint;
     c.icon_accent = accent_ink;
     c.icon_contrast = on_accent;
-    c.border_focus = active_tab_blue(dark);
+    c.border_focus = link;
     c.border_muted = border;
     c.border_base = border;
     c.border_strong = strong;
@@ -78,7 +96,7 @@ pub fn kit(s: &State, cx: &Cx<State>) -> Kit {
     c.surface_float = layer;
     c.border_weak = border;
     c.border_hover = strong;
-    c.border_active = active_tab_blue(dark);
+    c.border_active = link;
     c.text_strong = ink;
     c.text_weak = muted;
     c.icon_weaker = faint;
@@ -86,14 +104,6 @@ pub fn kit(s: &State, cx: &Cx<State>) -> Kit {
     c.std_text = ink;
     c.std_icon = muted;
     c.std_icon_strong = ink;
-    k.ty.body = TextStyle::new(15.0, 400.0).lh(22.0);
-    k.ty.body_medium = TextStyle::new(15.0, 600.0).lh(22.0);
-    k.ty.ui = TextStyle::new(14.0, 400.0).lh(20.0);
-    k.ty.ui_medium = TextStyle::new(14.0, 600.0).lh(20.0);
-    k.ty.small = TextStyle::new(12.0, 400.0).lh(16.0);
-    k.ty.small_medium = TextStyle::new(12.0, 600.0).lh(16.0);
-    k.radius.lg = 14.0;
-    k.radius.xl = 18.0;
     k
 }
 
@@ -148,10 +158,10 @@ pub fn surface(k: &Kit) -> El {
     }
 }
 
+/// A divider snapped to device pixels, so it shows between every row at every scale.
 pub fn hairline(k: &Kit) -> El {
-    el().w_full()
-        .h(0.5)
-        .fill(k.c.border_muted.alpha(if k.dark { 0.7 } else { 0.85 }))
+    rule(0.5, k.c.border_muted.alpha(if k.dark { 0.7 } else { 0.85 }))
+        .w_full()
         .a11y_hidden()
 }
 
@@ -266,7 +276,7 @@ pub fn book_accent(book: &Book, pixels: Option<&Pixels>, k: &Kit) -> (Color, Col
 pub fn book_sheet_gradient(book: &Book, pixels: Option<&Pixels>, k: &Kit) -> (Color, Color) {
     let hue = book_hue(book, pixels);
     if k.dark {
-        (oklch(0.32, 0.075, hue), rgb("#070D14"))
+        (oklch(0.32, 0.075, hue), k.c.bg_base)
     } else {
         (oklch(0.90, 0.045, hue), oklch(0.97, 0.010, hue))
     }
@@ -276,7 +286,7 @@ pub fn book_sheet_gradient(book: &Book, pixels: Option<&Pixels>, k: &Kit) -> (Co
 pub fn book_hero_gradient(book: &Book, pixels: Option<&Pixels>, k: &Kit) -> (Color, Color) {
     let hue = book_hue(book, pixels);
     if k.dark {
-        (oklch(0.24, 0.062, hue), rgb("#0F1A26"))
+        (oklch(0.24, 0.062, hue), k.c.layer_01)
     } else {
         (oklch(0.93, 0.036, hue), oklch(0.985, 0.010, hue))
     }

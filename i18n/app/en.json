@@ -204,7 +204,7 @@
   "dialog.list_help": "Organize audiobooks into your own listening lists.",
 
   "player.now_playing": "Now Playing",
-  "player.open_now_playing": "Open Now Playing",
+  "player.open_now_playing": "Open Now Playing: {{title}}",
   "player.minimize": "Minimize player",
   "player.expand": "Expand player",
   "player.audio_output_devices": "Audio output devices",
@@ -294,6 +294,8 @@
   "settings.theme_system": "System",
   "settings.theme_dark": "Dark",
   "settings.theme_light": "Light",
+  "settings.wallpaper_colors": "Wallpaper colors",
+  "settings.wallpaper_colors_desc": "Use the colors of your Android wallpaper instead of the OpenAudible orange.",
   "settings.language": "Language",
   "settings.language_desc": "Follow the device language or pick one for OpenAudible.",
   "settings.language_system": "System",
@@ -444,5 +446,6 @@
   "toast.could_not_start_play": "Could not start playback",
   "toast.progress_synced": "Progress synced",
   "toast.local_progress_saved": "Local progress saved",
-  "toast.progress_save_failed": "Could not save listening progress to the server"
+  "toast.progress_save_failed": "Could not save listening progress to the server",
+  "shortcut.resume": "Resume {{title}}"
 }

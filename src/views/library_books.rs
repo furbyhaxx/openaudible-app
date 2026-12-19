@@ -8,13 +8,13 @@ use super::library::tile;
 use super::margins;
 use crate::model::BookFilter;
 use crate::state::ActiveDialog;
-use crate::theme::{active_tab_blue, hairline};
+use crate::theme::{hairline};
 use crate::State;
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool) -> El {
     let indexes = s.filtered_sorted_books();
     let pad = margins(width);
-    let blue = active_tab_blue(k.dark);
+    let blue = k.c.border_active;
     let enabled_sources = s.enabled_sources();
     let active_filters =
         usize::from(s.filter != BookFilter::All) + usize::from(s.source_filter.is_some());
