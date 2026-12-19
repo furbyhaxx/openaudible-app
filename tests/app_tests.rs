@@ -570,8 +570,13 @@ fn wallpaper_colors_switch_appears_with_a_material_you_palette() {
     };
     app.set_dynamic_palette(Some([light, dark]));
     app.settle();
-    app.drag((195.0, 600.0), (195.0, 300.0), 40);
-    app.settle();
+    for _ in 0..12 {
+        if app.find_key("settings-wallpaper-colors").is_some_and(|e| e.visible[3] >= e.rect[3]) {
+            break;
+        }
+        app.drag((195.0, 600.0), (195.0, 300.0), 40);
+        app.settle();
+    }
     app.click(By::key("settings-wallpaper-colors"));
     app.settle();
     assert!(app.state().wallpaper_colors);

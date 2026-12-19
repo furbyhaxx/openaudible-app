@@ -47,6 +47,10 @@ impl State {
                 wake.update_if(move |state, _| {
                     if state.network_status != status {
                         state.network_status = status;
+                        if status.online() {
+                            state.flush_progress();
+                            state.pump_downloads();
+                        }
                         true
                     } else {
                         false
@@ -65,9 +69,20 @@ impl State {
             let password = auto
                 .then(|| std::env::var("OPENAUDIBLE_PASSWORD").ok())
                 .flatten();
+            let loaded_handle = handle.clone();
             handle.update_if(move |state, tx| {
                 tx.instant();
                 state.apply_storage(loaded.storage, loaded.settings);
+                let store = state.downloads.store.clone();
+                background("downloads-load", async move {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    store.load();
+                    let _ = &store;
+                    loaded_handle.update_if(|state, _| {
+                        state.downloads_loaded();
+                        true
+                    });
+                });
                 state.schedule_initial_update_check(tx);
                 state.server_sessions = loaded.sessions;
                 if state.connection_seq != attempt {
@@ -517,6 +532,13 @@ impl State {
     }
 
     fn play_server(&mut self, book: Book, at: Option<f64>, tx: &mut Tx) {
+        if self.play_downloaded(book.clone(), at, tx) {
+            return;
+        }
+        if !self.network_status.online() {
+            self.toast(crate::t!("toast.not_downloaded_offline"), tx);
+            return;
+        }
         let Some(remote_id) = book.remote_id.clone() else {
             return;
         };
@@ -700,8 +722,9 @@ impl State {
         self.flush_progress();
     }
 
-    fn flush_progress(&mut self) {
-        if self.progress.inflight {
+    pub(super) fn flush_progress(&mut self) {
+        // Offline, saves wait in the queue; reconnecting flushes them.
+        if self.progress.inflight || !self.network_status.online() {
             return;
         }
         let (Some(handle), Some(job)) = (self.handle.clone(), self.progress.pending.pop_front())
@@ -715,6 +738,10 @@ impl State {
                 .await;
             handle.update_if(move |state, tx| {
                 state.progress.inflight = false;
+                if result.is_err() && !state.network_status.online() {
+                    state.progress.pending.push_front(job);
+                    return false;
+                }
                 state.flush_progress();
                 if result.is_err() && state.connection_seq == job.connection {
                     state.progress.last = None;

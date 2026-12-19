@@ -48,6 +48,19 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
             .color(k.c.text_muted)
             .a11y_hidden()
     };
+    let progress_line = if s.downloads.store.is_pinned(&id) && s.downloads.store.is_complete(&id) {
+        row()
+            .center_y()
+            .gap(6.0)
+            .child(
+                icon(&hobel_icons::CHECK_CIRCLE_2, 13.0)
+                    .color(k.c.text_accent)
+                    .a11y_hidden(),
+            )
+            .child(progress_line)
+    } else {
+        progress_line
+    };
 
     let author_line = if book.author.is_empty() {
         book.narrator.clone()

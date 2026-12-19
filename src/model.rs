@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::sources::SourceKind;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Book {
     pub id: String,
     pub source_id: String,
@@ -86,7 +86,7 @@ impl Book {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Chapter {
     pub id: u32,
     pub start: f64,
@@ -438,6 +438,17 @@ pub fn fmt_remaining(seconds: f64) -> String {
         (0, m) => crate::tf!("time.remaining_m", "m" => m),
         (h, 0) => crate::tf!("time.remaining_h", "h" => h),
         (h, m) => crate::tf!("time.remaining_hm", "h" => h, "m" => m),
+    }
+}
+
+/// A storage size for people: "0 MB", "340 MB", "1.2 GB".
+pub fn fmt_bytes(bytes: u64) -> String {
+    const MB: f64 = 1_000_000.0;
+    let mb = bytes as f64 / MB;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0)
+    } else {
+        format!("{mb:.0} MB")
     }
 }
 

@@ -447,5 +447,26 @@
   "toast.progress_synced": "Fortschritt synchronisiert",
   "toast.local_progress_saved": "Lokaler Fortschritt gespeichert",
   "toast.progress_save_failed": "Hörfortschritt konnte nicht auf dem Server gespeichert werden",
-  "shortcut.resume": "{{title}} fortsetzen"
+  "shortcut.resume": "{{title}} fortsetzen",
+
+  "download.download": "Herunterladen",
+  "download.downloading": "Lädt herunter {{percent}} %",
+  "download.waiting": "Wartet auf Download",
+  "download.downloaded": "Heruntergeladen",
+  "download.cancel": "Download abbrechen",
+  "download.remove": "Download entfernen",
+  "toast.sign_in_to_download": "Melde dich beim Server an, um dieses Buch herunterzuladen.",
+  "toast.download_waits_for_wifi": "Der Download startet im WLAN. Mobile Daten erlaubst du unter Profil › Downloads.",
+  "toast.nothing_to_download": "Dieses Buch hat keine Audiodateien zum Herunterladen.",
+  "toast.download_failed": "Download fehlgeschlagen: {{error}}",
+  "toast.download_removed": "Download entfernt",
+  "toast.cache_cleared": "Hör-Cache geleert",
+  "toast.download_done": "{{title}} ist heruntergeladen",
+  "toast.not_downloaded_offline": "Dieses Buch ist nicht heruntergeladen. Verbinde dich mit dem Internet, um es zu hören.",
+  "settings.downloads": "Downloads",
+  "settings.downloads_desc": "Heruntergeladene Bücher laufen ohne Internet. Beim Streamen behält OpenAudible zusätzlich den laufenden und den nächsten Titel auf dem Gerät, damit die Wiedergabe nicht auf das Netz wartet.",
+  "settings.downloads_usage": "Downloads: {{downloads}} · Hör-Cache: {{cache}} von {{limit}}",
+  "settings.mobile_downloads": "Über mobile Daten herunterladen",
+  "settings.mobile_downloads_desc": "Sonst warten Downloads auf WLAN. Streamen geht in jedem Netz.",
+  "settings.clear_cache": "Hör-Cache leeren"
 }

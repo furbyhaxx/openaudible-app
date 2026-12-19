@@ -17,7 +17,7 @@ use crate::local::{LocalChapter, LocalTrack, ScannedBook};
 #[cfg(not(target_arch = "wasm32"))]
 const DB_VERSION: u32 = 1;
 #[cfg(not(target_arch = "wasm32"))]
-const APP_ID: &str = "dev.rune.openaudible";
+pub(crate) const APP_ID: &str = "dev.rune.openaudible";
 /// Maximum total disk footprint of cached cover artwork (64 MiB).
 #[cfg(not(target_arch = "wasm32"))]
 const COVER_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;

@@ -80,6 +80,8 @@ pub struct PlaybackController {
     pub skip: (u32, u32),
     pub error: Option<String>,
     failed_track: Option<LocalTrack>,
+    /// Downloaded and cached server tracks; a stored track plays from disk instead of the network.
+    pub(crate) files: crate::downloads::Store,
 }
 
 impl Default for PlaybackController {
@@ -92,6 +94,7 @@ impl Default for PlaybackController {
             skip: (15, 30),
             error: None,
             failed_track: None,
+            files: crate::downloads::Store::default(),
         }
     }
 }
@@ -155,6 +158,42 @@ impl PlaybackController {
         Some((ch.start, ch.end.max(ch.start + 1.0)))
     }
 
+    /// The book being streamed from a server: its tracks and the index playing now.
+    pub fn streaming(&self) -> Option<(&Book, &[crate::api::AudioTrack], usize)> {
+        let active = self.active.as_ref()?;
+        match &active.source {
+            Source::Live { session, track, .. } => {
+                Some((&active.book, &session.audio_tracks, *track))
+            }
+            _ => None,
+        }
+    }
+
+    /// Moves the playing stream onto its just-downloaded file at the same position, so the
+    /// rest of the track no longer depends on the network. Returns whether it switched.
+    pub fn adopt_cached(&mut self, book_id: &str, track_index: usize) -> bool {
+        let Some(active) = &self.active else { return false };
+        let Source::Live { session, track, .. } = &active.source else { return false };
+        if active.book.id != book_id || *track != track_index {
+            return false;
+        }
+        let Some(path) = self.files.cached_track(book_id, track_index) else { return false };
+        let offset = session.audio_tracks[track_index].start_offset;
+        let playing = self.is_playing();
+        let position = self.position();
+        let Ok(replacement) = self.open_local_path(&path.to_string_lossy(), (position - offset).max(0.0))
+        else {
+            return false;
+        };
+        if playing {
+            replacement.play();
+        }
+        if let Some(Active { source: Source::Live { player, .. }, .. }) = &mut self.active {
+            *player = replacement;
+        }
+        true
+    }
+
     pub fn just_finished(&self) -> bool {
         self.active
             .as_ref()
@@ -178,7 +217,7 @@ impl PlaybackController {
             .unwrap_or_else(|| resume_position(&book))
             .clamp(0.0, book.duration);
         let track = track_at(&session, position);
-        let player = self.open_track(&client, &session, track, position)?;
+        let player = self.open_track(&book.id, &client, &session, track, position)?;
         self.activate(
             book,
             Source::Live {
@@ -312,7 +351,7 @@ impl PlaybackController {
                     player.seek((position - session.audio_tracks[next].start_offset).max(0.0));
                     None
                 } else {
-                    match self.open_track(client, session, next, position) {
+                    match self.open_track(&active.book.id, client, session, next, position) {
                         Ok(player) => Some((next, player)),
                         Err(error) => {
                             self.error = Some(error.to_string());
@@ -574,12 +613,18 @@ impl PlaybackController {
 
     fn open_track(
         &self,
+        book_id: &str,
         client: &Client,
         session: &PlaySession,
         track_index: usize,
         position: f64,
     ) -> Result<Player, crate::api::Error> {
         let track = &session.audio_tracks[track_index];
+        if let Some(path) = self.files.cached_track(book_id, track_index) {
+            return self
+                .open_local_path(&path.to_string_lossy(), (position - track.start_offset).max(0.0))
+                .map_err(crate::api::Error::from);
+        }
         let stream = client.stream(&track.content_url)?;
         #[cfg(not(target_arch = "wasm32"))]
         let player = Player::request(stream.url)

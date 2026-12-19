@@ -30,6 +30,12 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
 type Result<T> = std::result::Result<T, Error>;
 
 /// The Audiobookshelf dev server debug builds suggest at sign-in (see `scripts/dev-library.sh`).
@@ -193,6 +199,53 @@ impl Client {
         url.query_pairs_mut().append_pair("expanded", "1");
         let item: Item = self.json("GET", url, None).await?;
         Ok(item.into_book())
+    }
+
+    /// The book's audio files with their direct file URLs and sizes, for downloading. Unlike
+    /// [`Client::start_play_session`], this does not start a listening session.
+    pub async fn fetch_item_tracks(&self, id: &str) -> Result<Vec<crate::downloads::RemoteTrack>> {
+        #[derive(Deserialize)]
+        struct Expanded {
+            media: ExpandedMedia,
+        }
+        #[derive(Deserialize)]
+        struct ExpandedMedia {
+            #[serde(default)]
+            tracks: Vec<ExpandedTrack>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ExpandedTrack {
+            content_url: String,
+            #[serde(default)]
+            start_offset: f64,
+            #[serde(default)]
+            duration: f64,
+            #[serde(default)]
+            mime_type: String,
+            #[serde(default)]
+            metadata: Option<TrackMeta>,
+        }
+        #[derive(Deserialize)]
+        struct TrackMeta {
+            #[serde(default)]
+            size: u64,
+        }
+        let mut url = self.url(&["api", "items", id]);
+        url.query_pairs_mut().append_pair("expanded", "1");
+        let item: Expanded = self.json("GET", url, None).await?;
+        Ok(item
+            .media
+            .tracks
+            .into_iter()
+            .map(|t| crate::downloads::RemoteTrack {
+                size: t.metadata.map_or(0, |m| m.size),
+                content_url: t.content_url,
+                start_offset: t.start_offset,
+                duration: t.duration,
+                mime_type: t.mime_type,
+            })
+            .collect())
     }
 
     pub async fn start_play_session(&self, id: &str) -> Result<PlaySession> {

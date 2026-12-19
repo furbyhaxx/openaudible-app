@@ -32,6 +32,8 @@ mod sources;
 mod storage;
 #[path = "state_updater.rs"]
 mod updater;
+#[path = "state_downloads.rs"]
+pub mod download_manager;
 #[path = "state_shortcuts.rs"]
 pub mod shortcuts;
 
@@ -137,6 +139,7 @@ pub struct State {
     pub language_mode: LanguageMode,
     pub default_rate: f32,
     pub player: PlaybackController,
+    pub downloads: download_manager::Downloads,
     pub player_panel: PlayerPanel,
     pub bookmarks: Vec<Bookmark>,
     pub toast_msg: Option<(u64, String)>,
@@ -185,6 +188,9 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
+        let store = crate::downloads::Store::open_default();
+        let mut player = PlaybackController::default();
+        player.files = store.clone();
         Self {
             onboarding: OnboardingState::default(),
             demo_mode: false,
@@ -237,7 +243,8 @@ impl Default for State {
             wallpaper_colors: false,
             language_mode: LanguageMode::System,
             default_rate: 1.0,
-            player: PlaybackController::default(),
+            player,
+            downloads: download_manager::Downloads::new(store),
             player_panel: PlayerPanel::Main,
             bookmarks: Vec::new(),
             toast_msg: None,
@@ -650,6 +657,7 @@ impl State {
         self.update_book_position();
         self.sync_progress(tx.clock(), true);
         self.shortcuts_dirty = true;
+        self.cache_around_playback();
         if let Some(due) = self.player.next_wake(tx.clock()) {
             tx.wake_at(due);
         }
@@ -764,6 +772,7 @@ impl State {
                 changed = true;
             }
         }
+        self.cache_around_playback();
         if let Some(due) = self.player.next_wake(now) {
             tx.wake_at(due);
         }

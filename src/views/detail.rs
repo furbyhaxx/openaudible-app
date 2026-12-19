@@ -6,6 +6,7 @@ use super::{margins, viewport};
 use crate::model::{fmt_duration_short, fmt_hms, AppTab, Book, CollectionKind, Route};
 use crate::sources::SourceKind;
 use crate::state::ActiveDialog;
+use crate::state::download_manager::DownloadStatus;
 use crate::theme::{body, book_accent, cover_art, hairline, heading, numbers};
 use crate::State;
 
@@ -110,10 +111,13 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         },
     );
 
+    let download_btn = download_pill(s, &book.id, k);
+
     let actions_stack = col()
         .w_full()
         .gap(10.0)
         .child(play_btn)
+        .children(download_btn)
         .child(library_btn)
         .child(more_btn);
 
@@ -453,7 +457,7 @@ fn credit(
             k.interactive(
                 row()
                     .key(key)
-                    .max_w_frac(1.0)
+                    .w_full()
                     .min_w(44.0)
                     .min_h(24.0)
                     .px(8.0)
@@ -469,7 +473,10 @@ fn credit(
                             .font(TextStyle::new(15.5, 650.0).lh(20.0))
                             .color(color)
                             .align(Align::Center)
+                            .w_full()
+                            .min_w(0.0)
                             .wrap()
+                            .max_lines(3)
                             .a11y_hidden(),
                     )
                     .on_press(open),
@@ -638,4 +645,42 @@ fn fmt_hms_padded(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
     let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
     format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// The book page's download button: start, progress (tap cancels), or done (tap opens the
+/// book menu, which removes it). `None` for books that are already on the device.
+fn download_pill(s: &State, id: &str, k: &Kit) -> Option<El> {
+    let id = id.to_owned();
+    let pill = match s.download_status(&id) {
+        DownloadStatus::Unavailable => return None,
+        DownloadStatus::NotDownloaded => outlined_action_pill(
+            "detail-download",
+            crate::t!("download.download"),
+            Some(&hobel_icons::DOWNLOAD),
+            k,
+            move |s, tx| s.download_book(id.clone(), tx),
+        ),
+        DownloadStatus::Waiting => outlined_action_pill(
+            "detail-download",
+            crate::t!("download.waiting"),
+            Some(&hobel_icons::CLOUD_DOWNLOAD),
+            k,
+            move |s, tx| s.remove_download(&id, tx),
+        ),
+        DownloadStatus::Downloading(share) => outlined_action_pill(
+            "detail-download",
+            &crate::tf!("download.downloading", "percent" => (share * 100.0).floor() as u32),
+            Some(&hobel_icons::CLOUD_DOWNLOAD),
+            k,
+            move |s, tx| s.remove_download(&id, tx),
+        ),
+        DownloadStatus::Downloaded => outlined_action_pill(
+            "detail-download",
+            crate::t!("download.downloaded"),
+            Some(&hobel_icons::CHECK_CIRCLE_2),
+            k,
+            move |s, _| s.active_dialog = Some(ActiveDialog::BookMenu(id.clone())),
+        ),
+    };
+    Some(pill)
 }

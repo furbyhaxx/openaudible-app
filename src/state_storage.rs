@@ -56,6 +56,8 @@ pub(super) struct Settings {
     pub theme: ThemeMode,
     #[serde(default)]
     pub wallpaper_colors: bool,
+    #[serde(default)]
+    pub mobile_downloads: bool,
     pub language: LanguageMode,
     #[serde(default = "default_true")]
     pub auto_update: bool,
@@ -93,6 +95,7 @@ impl Default for Settings {
         Self {
             theme: ThemeMode::default(),
             wallpaper_colors: false,
+            mobile_downloads: false,
             language: LanguageMode::default(),
             auto_update: true,
             skipped_update: None,
@@ -208,6 +211,7 @@ impl State {
         self.storage.live_bookmarks = settings.live_bookmarks;
         self.theme_mode = settings.theme;
         self.wallpaper_colors = settings.wallpaper_colors;
+        self.downloads.allow_mobile = settings.mobile_downloads;
         self.language_mode = settings.language;
         self.updater.enabled = settings.auto_update;
         self.updater.skipped_version = settings.skipped_update;
@@ -349,6 +353,7 @@ impl State {
         Settings {
             theme: self.theme_mode,
             wallpaper_colors: self.wallpaper_colors,
+            mobile_downloads: self.downloads.allow_mobile,
             language: self.language_mode,
             auto_update: self.updater.enabled,
             skipped_update: self.updater.skipped_version.clone(),
@@ -383,6 +388,12 @@ impl State {
     pub fn set_wallpaper_colors(&mut self, enabled: bool) {
         self.wallpaper_colors = enabled;
         self.save_preferences();
+    }
+
+    pub fn set_mobile_downloads(&mut self, enabled: bool) {
+        self.downloads.allow_mobile = enabled;
+        self.save_preferences();
+        self.pump_downloads();
     }
 
     pub fn set_language(&mut self, language: LanguageMode) {

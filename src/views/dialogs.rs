@@ -2,6 +2,7 @@ use hobel::{col, el, icon, row, text, text_input, Color, Cursor, Cx, El, Icon, T
 use hobel_kit::{Dialog, Kit};
 
 use crate::model::{CollectionKind, Route, SortBy};
+use crate::state::download_manager::DownloadStatus;
 use crate::state::ActiveDialog;
 use crate::theme::{body, cover_art, hairline};
 use crate::State;
@@ -218,6 +219,32 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
                 s.share(&id_share, tx);
             },
         ));
+    let id_download = id.to_owned();
+    let download_row = match s.download_status(id) {
+        DownloadStatus::Unavailable => None,
+        DownloadStatus::NotDownloaded => Some(menu_row(
+            "bm-download",
+            crate::t!("download.download"),
+            &hobel_icons::DOWNLOAD,
+            k,
+            move |s, tx| s.download_book(id_download.clone(), tx),
+        )),
+        DownloadStatus::Waiting | DownloadStatus::Downloading(_) => Some(menu_row(
+            "bm-download",
+            crate::t!("download.cancel"),
+            &hobel_icons::CLOUD_OFF,
+            k,
+            move |s, tx| s.remove_download(&id_download, tx),
+        )),
+        DownloadStatus::Downloaded => Some(menu_row(
+            "bm-download",
+            crate::t!("download.remove"),
+            &hobel_icons::TRASH_2,
+            k,
+            move |s, tx| s.remove_download(&id_download, tx),
+        )),
+    };
+    let items = items.children(download_row);
 
     Dialog::new("book-menu-dialog", crate::t!("dialog.book_options"))
         .open(true)

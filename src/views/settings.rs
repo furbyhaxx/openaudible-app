@@ -3,6 +3,7 @@ use hobel_kit::{Chip, ChipVariant, Kit, SegmentedControl, Switch};
 
 use super::{action, margins, viewport};
 use crate::i18n::LanguageMode;
+use crate::model::fmt_bytes;
 use crate::player::RATES;
 use crate::sources::{grouping_label, LibrarySource, SourceKind, SourceStatus};
 use crate::state::ThemeMode;
@@ -30,41 +31,14 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
             .build(k),
         );
     if wallpaper_palette {
-        appearance = appearance.child(
-            row()
-                .w_full()
-                .pt(4.0)
-                .gap(12.0)
-                .center_y()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .a11y_hidden()
-                        .child(
-                            text(crate::t!("settings.wallpaper_colors"))
-                                .font(k.ty.body_medium)
-                                .color(k.c.text_base),
-                        )
-                        .child(
-                            text(crate::t!("settings.wallpaper_colors_desc"))
-                                .font(k.ty.small)
-                                .color(k.c.text_muted)
-                                .wrap(),
-                        ),
-                )
-                .child(
-                    Switch::new(s.wallpaper_colors)
-                        .label(crate::t!("settings.wallpaper_colors"))
-                        .hide_label()
-                        .on_toggle(|s: &mut State| s.set_wallpaper_colors(!s.wallpaper_colors))
-                        .build(k)
-                        .description(crate::t!("settings.wallpaper_colors_desc"))
-                        .hit_outset(6.0)
-                        .key("settings-wallpaper-colors"),
-                ),
-        );
+        appearance = appearance.child(switch_row(
+            "settings-wallpaper-colors",
+            crate::t!("settings.wallpaper_colors"),
+            crate::t!("settings.wallpaper_colors_desc"),
+            s.wallpaper_colors,
+            k,
+            |s| s.set_wallpaper_colors(!s.wallpaper_colors),
+        ));
     }
 
     let languages = LanguageMode::ALL;
@@ -113,6 +87,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
             ));
 
     let updates_card = render_updates_section(s, k);
+    let downloads_card = render_downloads_section(s, k);
 
     let about = section(crate::t!("settings.about"), k)
         .child(
@@ -153,6 +128,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
             .gap(14.0)
             .child(stats)
             .child(sources_card)
+            .child(downloads_card)
             .child(updates_card)
             .child(language)
             .child(appearance)
@@ -171,6 +147,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
                     .gap(16.0)
                     .child(stats)
                     .child(sources_card)
+                    .child(downloads_card)
                     .child(updates_card)
                     .child(about),
             )
@@ -586,4 +563,79 @@ fn chip(label: String, selected: bool, k: &Kit, f: impl Fn(&mut State) + 'static
         .key(label)
         .min_h(44.0)
         .min_w(44.0)
+}
+
+/// A setting that turns on and off: label and explanation on the left, the switch on the right.
+fn switch_row(
+    key: &str,
+    label: &str,
+    description: &str,
+    checked: bool,
+    k: &Kit,
+    toggle: impl Fn(&mut State) + 'static,
+) -> El {
+    row()
+        .w_full()
+        .pt(4.0)
+        .gap(12.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .a11y_hidden()
+                .child(text(label.to_string()).font(k.ty.body_medium).color(k.c.text_base))
+                .child(
+                    text(description.to_string())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                ),
+        )
+        .child(
+            Switch::new(checked)
+                .label(label)
+                .hide_label()
+                .on_toggle(toggle)
+                .build(k)
+                .description(description)
+                .min_h(44.0)
+                .key(key),
+        )
+}
+
+fn render_downloads_section(s: &State, k: &Kit) -> El {
+    let (downloads, cache) = s.downloads.store.usage();
+    section(crate::t!("settings.downloads"), k)
+        .key("settings-downloads")
+        .child(body(crate::t!("settings.downloads_desc"), k))
+        .child(
+            text(crate::tf!(
+                "settings.downloads_usage",
+                "downloads" => fmt_bytes(downloads),
+                "cache" => fmt_bytes(cache),
+                "limit" => fmt_bytes(crate::downloads::CACHE_LIMIT_BYTES),
+            ))
+            .font(TextStyle::new(13.5, 500.0).lh(18.0))
+            .font_features([(*b"tnum", 1)])
+            .color(k.c.text_base)
+            .wrap(),
+        )
+        .child(switch_row(
+            "settings-mobile-downloads",
+            crate::t!("settings.mobile_downloads"),
+            crate::t!("settings.mobile_downloads_desc"),
+            s.downloads.allow_mobile,
+            k,
+            |s| s.set_mobile_downloads(!s.downloads.allow_mobile),
+        ))
+        .child(row().pt(4.0).child(action(
+            "settings-clear-cache",
+            crate::t!("settings.clear_cache"),
+            Some(&hobel_icons::TRASH_2),
+            false,
+            k,
+            |s, tx| s.clear_listening_cache(tx),
+        )))
 }

@@ -447,5 +447,26 @@
   "toast.progress_synced": "Progress synced",
   "toast.local_progress_saved": "Local progress saved",
   "toast.progress_save_failed": "Could not save listening progress to the server",
-  "shortcut.resume": "Resume {{title}}"
+  "shortcut.resume": "Resume {{title}}",
+
+  "download.download": "Download",
+  "download.downloading": "Downloading {{percent}} %",
+  "download.waiting": "Waiting to download",
+  "download.downloaded": "Downloaded",
+  "download.cancel": "Cancel download",
+  "download.remove": "Remove download",
+  "toast.sign_in_to_download": "Sign in to the server to download this book.",
+  "toast.download_waits_for_wifi": "The download starts on Wi-Fi. Allow mobile data under Profile › Downloads.",
+  "toast.nothing_to_download": "This book has no audio files to download.",
+  "toast.download_failed": "Download failed: {{error}}",
+  "toast.download_removed": "Download removed",
+  "toast.cache_cleared": "Listening cache cleared",
+  "toast.download_done": "{{title}} is downloaded",
+  "toast.not_downloaded_offline": "This book is not downloaded. Connect to the internet to play it.",
+  "settings.downloads": "Downloads",
+  "settings.downloads_desc": "Downloaded books play without internet. While a book streams, OpenAudible also keeps the playing and the next track on the device, so playback does not wait for the network.",
+  "settings.downloads_usage": "Downloads: {{downloads}} · Listening cache: {{cache}} of {{limit}}",
+  "settings.mobile_downloads": "Download over mobile data",
+  "settings.mobile_downloads_desc": "Otherwise downloads wait for Wi-Fi. Streaming works on any network.",
+  "settings.clear_cache": "Clear listening cache"
 }

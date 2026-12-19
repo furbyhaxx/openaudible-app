@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod downloads;
 #[macro_use]
 pub mod i18n;
 pub mod library_db;
