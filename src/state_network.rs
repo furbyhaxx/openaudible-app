@@ -60,7 +60,8 @@ impl State {
         let attempt = self.connection_seq;
         background("start", async move {
             let loaded = storage::load();
-            let auto = std::env::var("OPENAUDIBLE_AUTO_LOGIN").as_deref() == Ok("1");
+            let auto = cfg!(debug_assertions)
+                && std::env::var("OPENAUDIBLE_AUTO_LOGIN").as_deref() == Ok("1");
             let password = auto
                 .then(|| std::env::var("OPENAUDIBLE_PASSWORD").ok())
                 .flatten();
@@ -121,7 +122,7 @@ impl State {
                     state.onboarding.open = true;
                     state.onboarding.step = super::OnboardingStep::AddServer;
                     state.onboarding.server_url = TextEdit::new(crate::api::dev_server());
-                    state.onboarding.username = TextEdit::new("dev");
+                    state.onboarding.username = TextEdit::new(crate::api::dev_username());
                     state.onboarding.password = TextEdit::new(password).secure();
                     state.submit_server_source(tx);
                 } else if auto {

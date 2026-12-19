@@ -68,7 +68,7 @@ impl Default for OnboardingState {
             picked_folder: None,
             server_name: TextEdit::new(""),
             server_url: TextEdit::new(crate::api::dev_server()),
-            username: TextEdit::new("dev"),
+            username: TextEdit::new(crate::api::dev_username()),
             password: TextEdit::new("").secure(),
             seq: 0,
         }
@@ -168,7 +168,7 @@ impl State {
         self.onboarding.status_msg = None;
         self.onboarding.server_name = TextEdit::new("");
         self.onboarding.server_url = TextEdit::new(crate::api::dev_server());
-        self.onboarding.username = TextEdit::new("dev");
+        self.onboarding.username = TextEdit::new(crate::api::dev_username());
         self.onboarding.password = TextEdit::new("").secure();
     }
 

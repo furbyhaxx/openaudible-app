@@ -32,11 +32,24 @@ impl std::error::Error for Error {}
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// The Audiobookshelf dev server debug builds suggest at sign-in (see `scripts/dev-library.sh`).
+/// Release builds suggest nothing.
 pub fn dev_server() -> &'static str {
-    if cfg!(target_os = "android") {
+    if !cfg!(debug_assertions) {
+        ""
+    } else if cfg!(target_os = "android") {
         "http://10.0.2.2:13378"
     } else {
         "http://127.0.0.1:13378"
+    }
+}
+
+/// The dev server account debug builds suggest; empty in release builds.
+pub fn dev_username() -> &'static str {
+    if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        ""
     }
 }
 
