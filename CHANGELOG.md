@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-19
+
+### Added
+
+- Download Audiobookshelf books to listen without internet: tap **Download** on a book page or in its menu. Downloads continue where they stopped after a dropped connection and wait for Wi-Fi unless you allow mobile data under Profile › Downloads.
+- While a book streams, OpenAudible keeps the playing and the next track on the device, so playback no longer waits for the network. This listening cache stays under 1 GB and drops the books you played longest ago first.
+- Downloaded books show and play when the server is offline. Listening progress saved offline reaches the server once you are back online.
+- A book that is in a local folder and on the server shows once, as the local copy. Books match on title, length, author and language. When the local files are gone, the server copy plays instead.
+
+### Fixed
+
+- Books you stop during the closing song or credits now count as finished (within 5% of the end, at most 3 minutes). Audiobookshelf uses the same rule.
+- Replaying a finished book starts from the beginning and keeps it finished. Only **Mark as unfinished** clears it.
+- Release builds no longer fill in the developer test server and account at sign-in.
+- Saving the library index could fail when two saves overlapped.
+- The setup summary counts each book once.
+
+### Changed
+
+- The player uses lighter text and thinner icons, and the skip seconds sit in the middle of their rings.
+- Long narrator lists wrap on the book page.
+
 ## [0.1.13] - 2026-12-19
 
 ### Added
