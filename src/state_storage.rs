@@ -34,6 +34,7 @@ fn migrate_browser_prefs() {
 pub(super) struct Storage {
     backend: Option<Arc<Mutex<Backend>>>,
     revision: u64,
+    library_revision: u64,
     pub(super) demo_bookmarks: Vec<Bookmark>,
     pub(super) local_bookmarks: Vec<Bookmark>,
     pub(super) live_bookmarks: Vec<SavedBookmark>,
@@ -258,29 +259,31 @@ impl State {
         })));
     }
 
-    pub(super) fn flush_library_db_sync(&self) {
+    pub(super) fn flush_library_db_sync(&mut self) {
         if self.demo_scene {
             return;
         }
         let db = self.snapshot_library_db();
-        if let Err(err) = crate::library_db::save_db(&db) {
+        if let Err(err) = crate::library_db::save_db(&db, self.storage.library_revision) {
             eprintln!("open-audible: failed flushing library db: {err}");
         }
     }
 
-    pub(crate) fn save_library_db(&self) {
+    pub(crate) fn save_library_db(&mut self) {
         if self.demo_scene {
             return;
         }
         let db = self.snapshot_library_db();
+        let revision = self.storage.library_revision;
         background("save-library-db", async move {
-            if let Err(err) = crate::library_db::save_db(&db) {
+            if let Err(err) = crate::library_db::save_db(&db, revision) {
                 eprintln!("open-audible: failed saving library db: {err}");
             }
         });
     }
 
-    fn snapshot_library_db(&self) -> crate::library_db::LibraryDb {
+    fn snapshot_library_db(&mut self) -> crate::library_db::LibraryDb {
+        self.storage.library_revision += 1;
         let mut sources: HashMap<String, Vec<crate::library_db::PersistedBook>> = HashMap::new();
         for local in &self.local_sources {
             let entries: Vec<crate::library_db::PersistedBook> = self

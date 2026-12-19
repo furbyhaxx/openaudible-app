@@ -216,16 +216,38 @@ pub fn load_db_from(path: &std::path::Path) -> LibraryDb {
     }
 }
 
+/// Revision of the snapshot last written. Saves run on worker threads; the lock keeps two
+/// from sharing the temp file, and the revision keeps an older snapshot from landing last.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_db(db: &LibraryDb) -> Result<(), String> {
+static WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// Writes `db` unless a snapshot with a later `revision` is already on disk.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_db(db: &LibraryDb, revision: u64) -> Result<(), String> {
     let Some(path) = db_path() else {
         return Ok(());
     };
-    save_db_to(&path, db)
+    save_newest(&WRITTEN, &path, db, revision)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_newest(
+    written: &std::sync::Mutex<u64>,
+    path: &std::path::Path,
+    db: &LibraryDb,
+    revision: u64,
+) -> Result<(), String> {
+    let mut written = written.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if revision <= *written {
+        return Ok(());
+    }
+    save_db_to(path, db)?;
+    *written = revision;
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save_db(_db: &LibraryDb) -> Result<(), String> {
+pub fn save_db(_db: &LibraryDb, _revision: u64) -> Result<(), String> {
     Ok(())
 }
 
@@ -410,5 +432,26 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_saves_never_collide_and_the_newest_snapshot_wins() {
+        let dir = std::env::temp_dir().join(format!("oa-libdb-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("library_index.json");
+        let written = std::sync::Mutex::new(0);
+        let snapshot = |revision: u64| LibraryDb {
+            version: DB_VERSION,
+            sources: HashMap::from([(format!("rev-{revision}"), Vec::new())]),
+        };
+        std::thread::scope(|scope| {
+            for revision in (1..=32).rev() {
+                let (written, path) = (&written, &path);
+                scope.spawn(move || save_newest(written, path, &snapshot(revision), revision).unwrap());
+            }
+        });
+        let loaded = load_db_from(&path);
+        assert!(loaded.sources.contains_key("rev-32"), "{:?}", loaded.sources.keys());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
