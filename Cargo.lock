@@ -30,7 +30,7 @@ dependencies = [
 [[package]]
 name = "accesskit_android"
 version = "0.9.1"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -41,7 +41,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.21.1"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -64,7 +64,7 @@ dependencies = [
 [[package]]
 name = "accesskit_macos"
 version = "0.27.2"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -77,7 +77,7 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.24.1"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -94,7 +94,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.35.2"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -1475,8 +1475,8 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hobel"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -1493,6 +1493,7 @@ dependencies = [
  "console_error_panic_hook",
  "dioxus-devtools",
  "futures-lite",
+ "getrandom 0.4.4",
  "half",
  "hobel-core",
  "hobel-edit",
@@ -1511,6 +1512,7 @@ dependencies = [
  "js-sys",
  "libc",
  "libloading",
+ "mio",
  "naga",
  "ndk-sys",
  "objc2 0.6.5",
@@ -1527,6 +1529,7 @@ dependencies = [
  "rfd",
  "rustc-demangle",
  "rustc-hash 2.1.4",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "subsecond",
@@ -1555,8 +1558,8 @@ dependencies = [
 
 [[package]]
 name = "hobel-core"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "hobel-motion",
  "js-sys",
@@ -1574,8 +1577,8 @@ dependencies = [
 
 [[package]]
 name = "hobel-edit"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "hobel-core",
  "hobel-text",
@@ -1588,8 +1591,8 @@ dependencies = [
 
 [[package]]
 name = "hobel-gpu"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -1616,8 +1619,8 @@ dependencies = [
 
 [[package]]
 name = "hobel-highlights"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "unicode-ident",
  "wasmparser",
@@ -1625,8 +1628,8 @@ dependencies = [
 
 [[package]]
 name = "hobel-i18n"
-version = "0.1.3"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.1.18"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "fixed_decimal",
  "icu_decimal",
@@ -1645,16 +1648,16 @@ dependencies = [
 
 [[package]]
 name = "hobel-icons"
-version = "0.1.3"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.1.18"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "hobel-text",
 ]
 
 [[package]]
 name = "hobel-image"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "blake3",
  "hobel-core",
@@ -1671,20 +1674,22 @@ dependencies = [
 
 [[package]]
 name = "hobel-kit"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "hobel",
  "hobel-highlights",
  "hobel-motion",
  "icu_normalizer",
  "unicode-segmentation",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
 name = "hobel-media"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "ash",
  "async-channel",
@@ -1725,13 +1730,13 @@ dependencies = [
 
 [[package]]
 name = "hobel-motion"
-version = "0.1.3"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.1.18"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 
 [[package]]
 name = "hobel-notify"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "async-channel",
  "async-io",
@@ -1751,8 +1756,8 @@ dependencies = [
 
 [[package]]
 name = "hobel-spell"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "hobel-core",
  "js-sys",
@@ -1770,8 +1775,8 @@ dependencies = [
 
 [[package]]
 name = "hobel-staging"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "wgpu",
  "windows",
@@ -1779,8 +1784,8 @@ dependencies = [
 
 [[package]]
 name = "hobel-taffy"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "stacker",
  "taffy",
@@ -1788,14 +1793,15 @@ dependencies = [
 
 [[package]]
 name = "hobel-text"
-version = "0.0.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+version = "0.0.20"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "bytemuck",
  "fontique",
  "hobel-core",
  "hobel-image",
  "hobel-motion",
+ "hobel-tiny-skia-path",
  "icu_properties",
  "icu_segmenter",
  "objc2-core-foundation",
@@ -1803,7 +1809,6 @@ dependencies = [
  "objc2-core-text",
  "parley",
  "parley_engine",
- "rune-tiny-skia-path",
  "rustc-hash 2.1.4",
  "skrifa",
  "unicode-segmentation",
@@ -1813,6 +1818,16 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeno",
  "zeroize",
+]
+
+[[package]]
+name = "hobel-tiny-skia-path"
+version = "0.11.4"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
 ]
 
 [[package]]
@@ -2398,6 +2413,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mio"
+version = "1.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
+dependencies = [
+ "libc",
+ "log",
+ "wasi",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2416,7 +2443,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "naga"
 version = "30.0.1"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -3056,7 +3083,7 @@ checksum = "9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3"
 [[package]]
 name = "parley_engine"
 version = "0.12.0"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "fontique",
  "harfrust",
@@ -3535,16 +3562,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rune-tiny-skia-path"
-version = "0.11.4"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
-dependencies = [
- "arrayref",
- "bytemuck",
- "strict-num",
-]
-
-[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3669,7 +3686,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sctk-adwaita"
 version = "0.10.1"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "ab_glyph",
  "log",
@@ -4899,7 +4916,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -5282,7 +5299,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://git.viitrium.io/nukular/hobel.git?rev=7c7c76f7ca0e291c2598bbd58dadc3bb95acf206#7c7c76f7ca0e291c2598bbd58dadc3bb95acf206"
+source = "git+https://git.viitrium.io/nukular/hobel.git?rev=1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7#1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7"
 dependencies = [
  "ahash",
  "android-activity",
