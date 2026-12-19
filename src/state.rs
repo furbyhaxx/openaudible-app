@@ -150,6 +150,9 @@ pub struct State {
     pub(crate) folder_handles: HashMap<String, FolderHandle>,
     pub(crate) server_sessions: HashMap<String, AuthSession>,
     pub(crate) source_books: HashMap<String, Vec<Book>>,
+    /// Server copies of local books, keyed by the local book id: hidden from the library and
+    /// played when the local files are gone.
+    pub(crate) server_copies: HashMap<String, Book>,
     book_index: HashMap<String, usize>,
     handle: Option<AppHandle<Self>>,
     images: ImageCache,
@@ -249,6 +252,7 @@ impl Default for State {
             folder_handles: HashMap::new(),
             server_sessions: HashMap::new(),
             source_books: HashMap::new(),
+            server_copies: HashMap::new(),
             book_index: HashMap::new(),
             images: ImageCache::new(Arc::new(|| {})),
             covers: VecDeque::new(),
@@ -766,26 +770,49 @@ impl State {
         changed
     }
 
+    /// Copies the player's position into the library. Reaching the end marks the book
+    /// finished; a replay never clears that, only "Mark as unfinished" does.
     pub(crate) fn update_book_position(&mut self) {
-        if let Some(book) = self.player.book() {
-            let id = book.id.clone();
-            let position = self.player.position();
-            let finished = book.duration > 0.0 && position >= book.duration;
-            if let Some(book) = Arc::make_mut(&mut self.books)
-                .iter_mut()
-                .find(|book| book.id == id)
-            {
-                book.position = position;
-                book.finished = finished;
-            }
-            if let Some(book) = self.detail_cache.get_mut(&id) {
-                book.position = position;
-                book.finished = finished;
-            }
+        let Some(book) = self.player.book() else {
+            return;
+        };
+        let id = self.library_id(&book.id).to_owned();
+        let position = self.player.position();
+        let reached = crate::model::reached_end(position, book.duration);
+        if let Some(&idx) = self.book_index.get(&id)
+            && let Some(book) = Arc::make_mut(&mut self.books).get_mut(idx)
+        {
+            book.position = position;
+            book.finished |= reached;
+        }
+        if let Some(book) = self.detail_cache.get_mut(&id) {
+            book.position = position;
+            book.finished |= reached;
         }
     }
 
+    /// The library entry for a book id: the local book when `id` is its hidden server copy.
+    pub(crate) fn library_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.server_copies
+            .iter()
+            .find(|(_, copy)| copy.id == id)
+            .map_or(id, |(local, _)| local.as_str())
+    }
+
+    /// Whether the player holds this book or, for a local book, its server copy.
+    pub fn is_loaded(&self, id: &str) -> bool {
+        self.player.book().is_some_and(|book| {
+            book.id == id || self.server_copies.get(id).is_some_and(|copy| copy.id == book.id)
+        })
+    }
+
+    /// Whether the library shows this book as finished.
+    pub(crate) fn is_finished(&self, id: &str) -> bool {
+        self.book(self.library_id(id)).is_some_and(|book| book.finished)
+    }
+
     fn reset_library(&mut self) {
+        self.server_copies.clear();
         self.connection_seq += 1;
         self.detail_seq += 1;
         self.play_seq += 1;

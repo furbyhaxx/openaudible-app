@@ -16,6 +16,8 @@ pub struct Book {
     pub series: String,
     pub genres: Vec<String>,
     pub year: String,
+    /// Book language from explicit metadata, or empty when unknown.
+    pub language: String,
     pub duration: f64,
     pub has_cover: bool,
     pub chapter_count: usize,
@@ -23,6 +25,17 @@ pub struct Book {
     pub position: f64,
     pub finished: bool,
     pub added_at: u64,
+}
+
+/// Time left at which a book counts as heard: closing songs, credits and publisher jingles.
+/// 5% of the length, at most three minutes.
+pub fn finish_margin(duration: f64) -> f64 {
+    (duration * 0.05).min(180.0)
+}
+
+/// Whether `position` is close enough to the end for the book to count as finished.
+pub fn reached_end(position: f64, duration: f64) -> bool {
+    duration > 0.0 && position >= duration - finish_margin(duration)
 }
 
 impl Book {
@@ -440,3 +453,108 @@ pub fn fmt_duration_short(seconds: f64) -> String {
 #[path = "demo.rs"]
 mod demo;
 pub use demo::demo_books;
+
+/// Groups candidate twins: the title folded to lowercase words.
+pub fn merge_key(title: &str) -> String {
+    words(title).join(" ")
+}
+
+/// Whether two books from different sources are the same recording: the same title and
+/// length, a shared author and the same language. An unknown author or language on either
+/// side does not keep them apart; the title and length still have to match.
+pub fn same_book(a: &Book, b: &Book) -> bool {
+    let close = (a.duration - b.duration).abs() <= (a.duration.max(b.duration) * 0.005).max(2.0);
+    a.duration > 0.0
+        && b.duration > 0.0
+        && close
+        && merge_key(&a.title) == merge_key(&b.title)
+        && compatible(&authors(&a.author), &authors(&b.author), |x, y| x.iter().any(|n| y.contains(n)))
+        && compatible(&language(&a.language), &language(&b.language), |x, y| x == y)
+}
+
+fn compatible<T: Default + PartialEq>(a: &T, b: &T, same: impl Fn(&T, &T) -> bool) -> bool {
+    let unknown = T::default();
+    *a == unknown || *b == unknown || same(a, b)
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .replace('ß', "ss")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn authors(text: &str) -> Vec<String> {
+    let text = text.replace(" und ", ",").replace(" and ", ",");
+    text.split([',', '&', ';', '/'])
+        .map(|name| words(name).join(" "))
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// The ISO 639-1 code for a language tag or name, lowercase; empty when unknown.
+fn language(text: &str) -> String {
+    let primary = text.trim().split(['-', '_']).next().unwrap_or_default().to_lowercase();
+    match primary.as_str() {
+        "" | "und" | "unknown" => String::new(),
+        "ger" | "deu" | "german" | "deutsch" => "de".into(),
+        "eng" | "english" | "englisch" => "en".into(),
+        "fre" | "fra" | "french" | "französisch" => "fr".into(),
+        "spa" | "spanish" | "spanisch" => "es".into(),
+        "ita" | "italian" | "italienisch" => "it".into(),
+        "dut" | "nld" | "dutch" | "niederländisch" => "nl".into(),
+        _ => primary,
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::{finish_margin, reached_end, same_book, Book};
+
+    fn book(title: &str, author: &str, duration: f64, language: &str) -> Book {
+        let mut book = super::demo_books().remove(0);
+        book.title = title.into();
+        book.author = author.into();
+        book.duration = duration;
+        book.language = language.into();
+        book
+    }
+
+    #[test]
+    fn same_recording_from_two_sources_matches() {
+        let local = book("Das Klugscheißerchen", "Marc-Uwe Kling", 1741.93, "");
+        let server = book("das klugscheisserchen", "Marc-Uwe Kling", 1741.93, "");
+        assert!(same_book(&local, &server));
+        let co_author = book("Das NEINhorn", "Boris Löbsack, Marc-Uwe Kling", 2532.84, "de");
+        assert!(same_book(&book("Das NEINhorn", "Marc-Uwe Kling", 2533.9, "German"), &co_author));
+    }
+
+    #[test]
+    fn different_length_author_or_language_keeps_books_apart() {
+        let base = book("Der Ostermann", "Marc-Uwe Kling", 837.2, "de");
+        for other in [
+            book("Der Ostermann", "Marc-Uwe Kling", 900.0, "de"),
+            book("Der Ostermann", "Someone Else", 837.2, "de"),
+            book("Der Ostermann", "Marc-Uwe Kling", 837.2, "en-US"),
+            book("Der Osterhase", "Marc-Uwe Kling", 837.2, "de"),
+            book("Der Ostermann", "Marc-Uwe Kling", 0.0, "de"),
+        ] {
+            assert!(!same_book(&base, &other), "{} {} {}", other.title, other.author, other.duration);
+        }
+    }
+
+    #[test]
+    fn closing_credits_count_as_heard() {
+        let episode = 2260.78;
+        assert!((finish_margin(episode) - 113.04).abs() < 0.01);
+        assert!(reached_end(episode - 100.0, episode));
+        assert!(!reached_end(episode - 130.0, episode));
+        let novel = 20.0 * 3600.0;
+        assert_eq!(finish_margin(novel), 180.0);
+        assert!(!reached_end(novel - 600.0, novel));
+        assert!(!reached_end(0.0, 10.0));
+        assert!(!reached_end(0.0, 0.0));
+    }
+}

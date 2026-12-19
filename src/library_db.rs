@@ -68,6 +68,8 @@ pub struct PersistedBook {
     pub series: String,
     pub genres: Vec<String>,
     pub year: String,
+    #[serde(default)]
+    pub language: String,
     pub duration: f64,
     pub chapters: Vec<PersistedChapter>,
     pub tracks: Vec<PersistedTrack>,
@@ -95,6 +97,7 @@ impl PersistedBook {
             series: book.series.clone(),
             genres: book.genres.clone(),
             year: book.year.clone(),
+            language: book.language.clone(),
             duration: book.duration,
             chapters: book
                 .chapters
@@ -167,6 +170,7 @@ impl PersistedBook {
             self.series,
             self.genres,
             self.year,
+            self.language,
             self.duration,
             chapters,
             tracks,
@@ -382,6 +386,7 @@ mod tests {
             "Bibi Blocksberg #1".into(),
             vec!["Kids".into()],
             "1980".into(),
+            "de".into(),
             2034.5,
             vec![LocalChapter {
                 id: 0,

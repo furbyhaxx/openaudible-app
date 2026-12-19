@@ -26,6 +26,7 @@ pub(super) struct Metadata {
     pub series_position: String,
     pub genres: Vec<String>,
     pub year: String,
+    pub language: String,
     pub duration: f64,
     pub chapters: Vec<LocalChapter>,
 }
@@ -47,6 +48,7 @@ impl Metadata {
             prefer(&mut self.series_position, fallback.series_position);
         }
         prefer(&mut self.year, fallback.year);
+        prefer(&mut self.language, fallback.language);
         if self.genres.is_empty() {
             self.genres = fallback.genres;
         }
@@ -219,6 +221,7 @@ fn json_metadata(value: &Value) -> Metadata {
         series,
         series_position,
         genres: json_names(value, &["genres", "genre"]),
+        language: field(&["language"]),
         year: year(&field(&[
             "release_date",
             "releaseDate",
@@ -337,6 +340,7 @@ fn parse_nfo(text: &str) -> Option<Metadata> {
             explicit_position
         },
         genres: names("genre"),
+        language: field(&["language"]),
         year: year(&field(&["year"])),
         ..Metadata::default()
     })

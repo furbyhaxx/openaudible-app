@@ -43,6 +43,7 @@ pub fn demo_books() -> Vec<Book> {
                 series: series.into(),
                 genres: genres.iter().map(|g| (*g).into()).collect(),
                 year: year.into(),
+                language: "en".into(),
                 duration,
                 has_cover: false,
                 chapter_count: chapters.len(),

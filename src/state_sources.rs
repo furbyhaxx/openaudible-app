@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,7 +8,7 @@ use super::storage::background;
 use super::State;
 use crate::api::{Account, Client, Error};
 use crate::local::{LocalSourceConfig, ScanProgress, ScannedBook};
-use crate::model::{AuthSession, Book, Library};
+use crate::model::{merge_key, same_book, AuthSession, Book, Library};
 use crate::sources::{
     LibrarySource, LocalProgress, ServerSourceConfig, SourceStatus, book_from_scanned,
     build_source_list, next_source_id, tag_server_book,
@@ -282,6 +283,7 @@ impl State {
     fn rebuild_merged_catalog_inner(&mut self, queue_covers: bool) {
         let mut merged = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        self.server_copies.clear();
 
         for local in &self.local_sources {
             if !local.enabled {
@@ -297,7 +299,8 @@ impl State {
                             } else {
                                 progress.position.max(0.0)
                             };
-                            book.finished = progress.finished;
+                            book.finished = progress.finished
+                                || crate::model::reached_end(book.position, book.duration);
                         }
                         merged.push(book);
                     }
@@ -305,14 +308,35 @@ impl State {
             }
         }
 
+        let mut local_by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, book) in merged.iter().enumerate() {
+            local_by_key.entry(merge_key(&book.title)).or_default().push(idx);
+        }
         for srv in &self.server_sources {
             if !srv.enabled {
                 continue;
             }
             if let Some(books) = self.source_books.get(&srv.id) {
                 for book in books {
-                    if seen.insert(book.id.clone()) {
-                        merged.push(book.clone());
+                    if !seen.insert(book.id.clone()) {
+                        continue;
+                    }
+                    let twin = local_by_key.get(&merge_key(&book.title)).and_then(|candidates| {
+                        candidates.iter().copied().find(|&idx| {
+                            !self.server_copies.contains_key(&merged[idx].id)
+                                && same_book(&merged[idx], book)
+                        })
+                    });
+                    match twin {
+                        Some(idx) => {
+                            let local = &mut merged[idx];
+                            local.finished |= book.finished;
+                            if !local.finished && local.position <= 0.0 {
+                                local.position = book.position.min(local.duration);
+                            }
+                            self.server_copies.insert(local.id.clone(), book.clone());
+                        }
+                        None => merged.push(book.clone()),
                     }
                 }
             }
@@ -769,4 +793,96 @@ async fn load_library_from_account(
         .ok_or_else(crate::api::no_libraries)?;
     let books = client.fetch_library_items(&library.id).await?;
     Ok((account, library, books))
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use crate::local::{GroupingMode, LocalSourceConfig};
+    use crate::model::{demo_books, Book};
+    use crate::sources::{LocalProgress, ServerSourceConfig, SourceKind};
+    use crate::state::State;
+
+    fn book(id: &str, source: &str, kind: SourceKind, title: &str, duration: f64) -> Book {
+        let mut book = demo_books().remove(0);
+        book.id = id.into();
+        book.source_id = source.into();
+        book.source_kind = kind;
+        book.title = title.into();
+        book.author = "Marc-Uwe Kling".into();
+        book.language = String::new();
+        book.duration = duration;
+        book.position = 0.0;
+        book.finished = false;
+        book
+    }
+
+    fn library() -> State {
+        let mut state = State::default();
+        state.local_sources.push(LocalSourceConfig {
+            id: "local-1".into(),
+            name: "Kids".into(),
+            path: "/sdcard/Audiobooks".into(),
+            grouping: GroupingMode::Auto,
+            enabled: true,
+        });
+        state.server_sources.push(ServerSourceConfig {
+            id: "srv-1".into(),
+            name: "ABS".into(),
+            server: "http://abs".into(),
+            username: "kid".into(),
+            library_id: None,
+            library_name: None,
+            enabled: true,
+        });
+        state.source_books.insert(
+            "local-1".into(),
+            vec![book("local-a", "local-1", SourceKind::Local, "Das Klugscheißerchen", 1741.93)],
+        );
+        let mut heard = book("srv-1:a", "srv-1", SourceKind::Server, "Das Klugscheisserchen", 1741.93);
+        heard.finished = true;
+        heard.position = 1741.93;
+        state.source_books.insert(
+            "srv-1".into(),
+            vec![heard, book("srv-1:b", "srv-1", SourceKind::Server, "Das Klugscheißerchen", 1200.0)],
+        );
+        state
+    }
+
+    #[test]
+    fn a_book_in_both_sources_shows_once_as_the_local_copy_with_merged_progress() {
+        let mut state = library();
+        state.rebuild_merged_catalog();
+        let ids: Vec<&str> = state.books.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&"local-a") && ids.contains(&"srv-1:b"), "{ids:?}");
+        let local = state.book("local-a").unwrap();
+        assert!(local.finished, "finished on the server counts locally");
+        assert_eq!(state.server_copies["local-a"].id, "srv-1:a");
+
+        state.source_filter = Some("srv-1".into());
+        let shown: Vec<&str> =
+            state.filtered_sorted_books().into_iter().map(|i| state.books[i].id.as_str()).collect();
+        assert!(shown.contains(&"local-a"), "the server filter still lists the merged book");
+
+        state.source_filter = None;
+        let mut app = hobel::test::TestApp::phone(state, crate::spec().view);
+        app.runtime_mut()
+            .update(|s, tx| s.mark_finished(vec!["local-a".into()], false, tx));
+        app.runtime_mut().update(|s, _| s.rebuild_merged_catalog());
+        let state = app.state();
+        assert!(!state.book("local-a").unwrap().finished, "unmarking also clears the server copy");
+        assert!(!state.server_copies["local-a"].finished);
+    }
+
+    #[test]
+    fn progress_saved_in_the_closing_credits_counts_as_finished() {
+        let mut state = library();
+        state.source_books.remove("srv-1");
+        state.local_progress.insert(
+            "local-a".into(),
+            LocalProgress { position: 1741.93 - 60.0, finished: false, updated_at: 0 },
+        );
+        state.rebuild_merged_catalog();
+        assert!(state.book("local-a").unwrap().finished);
+    }
 }

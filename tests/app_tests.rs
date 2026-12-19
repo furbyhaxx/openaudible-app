@@ -433,6 +433,49 @@ fn running(scene: &'static str) -> TestApp<State> {
 }
 
 #[test]
+fn books_heard_into_the_credits_stay_finished_through_a_replay() {
+    let mut app = running("library");
+    let (id, other, duration) = {
+        let books = &app.state().books;
+        (books[0].id.clone(), books[1].id.clone(), books[0].duration)
+    };
+    let finished = |app: &TestApp<State>, id: &str| app.state().book(id).unwrap().finished;
+    assert!(!finished(&app, &id));
+
+    // She stops during the closing song, a minute before the end.
+    let play = id.clone();
+    app.runtime_mut().update(move |s, tx| s.play_book(&play, Some(duration - 61.0), tx));
+    app.advance(1.0);
+    app.runtime_mut().update(|s, tx| s.toggle_play(tx));
+    assert!(finished(&app, &id), "stopping in the credits counts as heard");
+
+    // A replay starts from the beginning and keeps the book finished.
+    let (play, next) = (id.clone(), other.clone());
+    app.runtime_mut().update(move |s, tx| {
+        s.play_book(&next, None, tx);
+        s.play_book(&play, None, tx);
+    });
+    assert!(app.state().player.position() < 1.0);
+    app.advance(5.0);
+    let replayed = app.state().player.position();
+    app.runtime_mut().update(|s, tx| s.toggle_play(tx));
+    assert!(finished(&app, &id), "replaying does not clear finished");
+
+    // Coming back to it continues the replay instead of starting over.
+    let (play, next) = (id.clone(), other);
+    app.runtime_mut().update(move |s, tx| {
+        s.play_book(&next, None, tx);
+        s.play_book(&play, None, tx);
+    });
+    assert!((app.state().player.position() - replayed).abs() < 1.0);
+
+    // Only "Mark as unfinished" clears it.
+    let mark = id.clone();
+    app.runtime_mut().update(move |s, tx| s.mark_finished(vec![mark.clone()], false, tx));
+    assert!(!finished(&app, &id));
+}
+
+#[test]
 fn playback_text_follows_the_clock_in_and_out_of_the_player() {
     let mut app = running("now-playing");
     app.tap_key("now-play");
@@ -833,6 +876,7 @@ fn large_series_collection_virtualizes_and_never_evicts_visible_covers() {
             series: format!("Bibi Blocksberg #{i}"),
             genres: vec!["Kids".into()],
             year: "2000".into(),
+            language: String::new(),
             duration: 1800.0,
             has_cover: true,
             chapter_count: 1,

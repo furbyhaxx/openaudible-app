@@ -259,7 +259,7 @@ impl State {
             return;
         }
         request_playback_notification_permission();
-        if self.player.book().is_some_and(|book| book.id == id) && self.player.error.is_none() {
+        if self.is_loaded(id) && self.player.error.is_none() {
             self.play_seq += 1;
             self.play_loading = None;
             if let Some(at) = at {
@@ -354,10 +354,16 @@ impl State {
 
     fn play_local(&mut self, book: Book, at: Option<f64>, tx: &mut Tx) {
         let Some(scanned) = self.scanned_books.get(&book.id).cloned() else {
+            if self.play_server_copy(&book.id, at, tx) {
+                return;
+            }
             self.toast(crate::t!("toast.local_files_missing"), tx);
             return;
         };
         let Some(prepared) = prepare_local(&book, &scanned, &self.unplayable_files, at) else {
+            if self.play_server_copy(&book.id, at, tx) {
+                return;
+            }
             self.toast(crate::t!("toast.no_playable_files"), tx);
             return;
         };
@@ -417,6 +423,9 @@ impl State {
                 state.scanned_books.insert(scanned.id.clone(), scanned.clone());
                 state.refresh_local_catalog(&scanned.id);
                 let Some(prepared) = prepared else {
+                    if state.play_server_copy(&id, at, tx) {
+                        return true;
+                    }
                     state.toast(crate::t!("toast.no_playable_files"), tx);
                     return true;
                 };
@@ -430,7 +439,9 @@ impl State {
                             Some(prepared.position),
                             tx.clock(),
                         ) {
-                            state.toast(err, tx);
+                            if !state.play_server_copy(&id, at, tx) {
+                                state.toast(err, tx);
+                            }
                         } else {
                             if let Some(bytes) = cover {
                                 state.store_cover(id.clone(), bytes);
@@ -440,7 +451,11 @@ impl State {
                             state.playback_changed(tx);
                         }
                     }
-                    Some(Err(err)) => state.toast(err, tx),
+                    Some(Err(err)) => {
+                        if !state.play_server_copy(&id, at, tx) {
+                            state.toast(err, tx);
+                        }
+                    }
                     None => state.toast(crate::t!("toast.no_playable_files"), tx),
                 }
                 true
@@ -449,6 +464,25 @@ impl State {
             self.play_loading = None;
             self.toast(crate::t!("toast.could_not_start_local"), tx);
         }
+    }
+
+    /// Plays the server copy of a local book whose files cannot be read, from where the local
+    /// book stopped. Returns false when there is no copy or no signed-in server.
+    fn play_server_copy(&mut self, local_id: &str, at: Option<f64>, tx: &mut Tx) -> bool {
+        let Some(copy) = self.server_copies.get(local_id).cloned() else {
+            return false;
+        };
+        if self.client_for(&copy.source_id).is_none() {
+            return false;
+        }
+        let at = at.or_else(|| {
+            self.book(local_id)
+                .filter(|book| !crate::model::reached_end(book.position, book.duration))
+                .map(|book| book.position)
+                .filter(|position| *position > 0.0)
+        });
+        self.play_server(copy, at, tx);
+        true
     }
 
     fn refresh_local_catalog(&mut self, id: &str) {
@@ -557,20 +591,27 @@ impl State {
         duration: f64,
         finished: Option<bool>,
     ) {
-        let Some(book) = self.book(&id).cloned() else {
+        let Some(mut book) = self.book(&id).cloned() else {
             return;
         };
         if book.source_kind == SourceKind::Local {
             self.record_local_progress(
                 &id,
                 position,
-                finished.unwrap_or(duration > 0.0 && position >= duration),
+                finished.unwrap_or_else(|| {
+                    self.is_finished(&id) || crate::model::reached_end(position, duration)
+                }),
             );
-            return;
+            // A mark the user sets on a merged book also goes to its server copy.
+            match (finished, self.server_copies.get(&id)) {
+                (Some(_), Some(copy)) => book = copy.clone(),
+                _ => return,
+            }
         }
         if book.source_kind != SourceKind::Server {
             return;
         }
+        let (position, duration) = (position.min(book.duration), book.duration);
         let (Some(client), Some(remote_id)) = (self.client_for(&book.source_id), book.remote_id)
         else {
             return;
@@ -591,7 +632,11 @@ impl State {
             return;
         };
         let position = self.player.position();
-        let finished = book.duration > 0.0 && position >= book.duration;
+        let reached = crate::model::reached_end(position, book.duration);
+        if reached && !self.is_finished(&book.id) {
+            self.update_book_position();
+        }
+        let finished = self.is_finished(&book.id);
         if book.source_kind == SourceKind::Local {
             if force
                 || self
@@ -615,6 +660,11 @@ impl State {
         else {
             return;
         };
+        // Audiobookshelf clears "finished" when the position moves away from the end, so a
+        // replay of a finished book stays on this device.
+        if finished && !reached {
+            return;
+        }
         if self
             .progress
             .last

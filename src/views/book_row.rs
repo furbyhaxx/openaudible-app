@@ -10,7 +10,7 @@ use crate::State;
 
 pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable: bool) -> El {
     let id = book.id.clone();
-    let is_active = s.player.book().is_some_and(|b| b.id == id);
+    let is_active = s.is_loaded(&id);
     let playing = is_active && s.player.is_playing();
     let selected = selectable && s.selected_books.contains(&id);
 
@@ -129,7 +129,7 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
         let play_id = id.clone();
         let menu_id = id.clone();
         let play_btn = outlined_play_button(&format!("row-play-{id}"), playing, k, move |s, tx| {
-            if s.player.book().is_some_and(|b| b.id == play_id) && s.player.is_playing() {
+            if s.is_loaded(&play_id) && s.player.is_playing() {
                 s.toggle_play(tx);
             } else {
                 s.play_book(&play_id, None, tx);

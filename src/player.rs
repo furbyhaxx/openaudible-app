@@ -632,8 +632,10 @@ impl Source {
     }
 }
 
+/// Where playback starts: at the saved position, or from the beginning once the book was
+/// heard to the end. A finished book replayed half-way resumes where the replay stopped.
 fn resume_position(book: &Book) -> f64 {
-    if book.finished {
+    if crate::model::reached_end(book.position, book.duration) {
         0.0
     } else {
         book.position.clamp(0.0, book.duration.max(0.0))

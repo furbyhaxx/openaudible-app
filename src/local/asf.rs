@@ -166,6 +166,7 @@ fn apply(probe: &mut TrackProbe, name: &str, value: String) {
         "narrator" => meta.narrator = value,
         "composer" if meta.narrator.is_empty() => meta.narrator = value,
         "year" | "date" => meta.year = year(&value),
+        "language" => meta.language = value,
         "description" | "comment" => meta.description = strip_html(&value),
         "genre" => meta.genres.push(value),
         "series" => {

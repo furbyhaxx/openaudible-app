@@ -245,6 +245,7 @@ mod tests {
             String::new(),
             Vec::new(),
             String::new(),
+            String::new(),
             duration,
             Vec::new(),
             tracks,

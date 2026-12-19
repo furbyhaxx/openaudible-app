@@ -151,7 +151,7 @@ pub fn book_from_scanned(
             } else {
                 p.position.max(0.0)
             };
-            (pos, p.finished)
+            (pos, p.finished || crate::model::reached_end(pos, duration))
         }
         None => (0.0, false),
     };
@@ -168,6 +168,7 @@ pub fn book_from_scanned(
         series: scanned.series.clone(),
         genres: scanned.genres.clone(),
         year: scanned.year.clone(),
+        language: scanned.language.clone(),
         duration,
         has_cover: scanned.cover_path.is_some() || scanned.has_embedded_cover,
         chapter_count: chapters.len(),

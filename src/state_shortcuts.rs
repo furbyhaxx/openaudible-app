@@ -75,7 +75,7 @@ impl State {
             return false;
         }
         if link.started {
-            if self.player.book().is_some_and(|book| book.id == link.book_id) {
+            if self.is_loaded(&link.book_id) {
                 self.pending_link = None;
                 self.open_player();
                 return true;
@@ -101,11 +101,14 @@ impl State {
         if !cfg!(target_os = "android") || !std::mem::take(&mut self.shortcuts_dirty) {
             return;
         }
-        let playing = self.player.book();
+        let playing = self
+            .player
+            .book()
+            .and_then(|book| self.book(self.library_id(&book.id)));
         let books = playing.into_iter().chain(
             self.books
                 .iter()
-                .filter(|book| book.in_progress() && playing.is_none_or(|p| p.id != book.id)),
+                .filter(|book| book.in_progress() && !self.is_loaded(&book.id)),
         );
         let wanted: Vec<(String, String)> = books
             .filter(|book| book.source_kind != SourceKind::Demo && !book.title.trim().is_empty())

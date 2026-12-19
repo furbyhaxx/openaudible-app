@@ -308,7 +308,7 @@ impl State {
             && book.source_kind == crate::sources::SourceKind::Local
         {
             let position = self.player.position();
-            let finished = book.duration > 0.0 && position >= book.duration;
+            let finished = self.is_finished(&book.id);
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);

@@ -286,7 +286,7 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
         168.0
     };
     let pixels = s.cover(&book.id);
-    let is_active = s.player.book().is_some_and(|active| active.id == book.id);
+    let is_active = s.is_loaded(&book.id);
     let playing = is_active && s.player.is_playing();
     let position = if is_active {
         s.player.position()
@@ -322,7 +322,7 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
         .progress(ratio)
         .tint(tint)
         .on_press_tx(move |s: &mut State, tx| {
-            if s.player.book().is_some_and(|b| b.id == id_play) && s.player.is_playing() {
+            if s.is_loaded(&id_play) && s.player.is_playing() {
                 s.toggle_play(tx);
             } else {
                 s.play_book(&id_play, None, tx);

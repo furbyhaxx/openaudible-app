@@ -20,7 +20,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
     let (grad_top, grad_bottom) = book_accent(book, pixels, k);
     let link_blue = k.c.border_active;
 
-    let is_active = s.player.book().is_some_and(|active| active.id == book.id);
+    let is_active = s.is_loaded(&book.id);
     let playing = is_active && s.player.is_playing();
     let position = if is_active {
         s.player.position()
@@ -78,7 +78,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                         .a11y_hidden(),
                 )
                 .on_press_tx(move |s: &mut State, tx| {
-                    if s.player.book().is_some_and(|b| b.id == id_owned) && s.player.is_playing() {
+                    if s.is_loaded(&id_owned) && s.player.is_playing() {
                         s.toggle_play(tx);
                     } else {
                         s.play_book(&id_owned, None, tx);
@@ -548,7 +548,7 @@ pub(super) fn chapter_rows(book: &Book, k: &Kit, from_player: bool) -> El {
                 }
                 .expect("book");
                 let chapter = &book.chapters[i];
-                let active = s.player.book().is_some_and(|b| b.id == book.id)
+                let active = s.is_loaded(&book.id)
                     && s.player.chapter_index() == Some(i);
                 let id = target.clone();
                 let title = chapter.title.clone();

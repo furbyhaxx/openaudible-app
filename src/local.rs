@@ -159,6 +159,9 @@ pub struct ScannedBook {
     pub genres: Vec<String>,
     /// Four-digit release year, or empty if unknown.
     pub year: String,
+    /// Book language from explicit metadata (a `language` tag or sidecar field), or empty.
+    /// Per-stream codec language codes are ignored: encoders default them to `eng`.
+    pub language: String,
     /// Length in seconds, or zero if unknown.
     pub duration: f64,
     /// Chapters in playback order.
@@ -207,6 +210,7 @@ impl ScannedBook {
         series: String,
         genres: Vec<String>,
         year: String,
+        language: String,
         duration: f64,
         chapters: Vec<LocalChapter>,
         tracks: Vec<LocalTrack>,
@@ -243,6 +247,7 @@ impl ScannedBook {
             series,
             genres,
             year,
+            language,
             duration,
             chapters,
             tracks,

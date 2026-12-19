@@ -128,6 +128,18 @@ impl State {
                 detail.finished = finished;
                 detail.position = if finished { detail.duration } else { 0.0 };
             }
+            if let Some(copy) = self.server_copies.get_mut(id) {
+                copy.finished = finished;
+                copy.position = if finished { copy.duration } else { 0.0 };
+                if let Some(slot) = self
+                    .source_books
+                    .get_mut(&copy.source_id)
+                    .and_then(|books| books.iter_mut().find(|b| b.id == copy.id))
+                {
+                    slot.finished = copy.finished;
+                    slot.position = copy.position;
+                }
+            }
         }
         self.active_dialog = None;
         self.select_mode = false;
@@ -263,7 +275,10 @@ impl State {
                 let source_ok = self
                     .source_filter
                     .as_deref()
-                    .is_none_or(|src| book.source_id == src);
+                    .is_none_or(|src| {
+                        book.source_id == src
+                            || self.server_copies.get(&book.id).is_some_and(|copy| copy.source_id == src)
+                    });
                 (source_ok && self.filter.includes(book)).then_some(idx)
             })
             .collect();
@@ -337,7 +352,7 @@ impl State {
     }
 
     pub fn add_clip(&mut self, id: &str, title: Option<String>, note: String, tx: &mut Tx) {
-        let bookmark = if self.player.book().is_some_and(|book| book.id == id) {
+        let bookmark = if self.is_loaded(id) {
             let default_title = crate::tf!("toast.clip_at", "time" => fmt_hms(self.player.position()));
             let title = title
                 .map(|t| t.trim().to_owned())

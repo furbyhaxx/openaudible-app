@@ -57,7 +57,8 @@ impl Account {
         let lookup = book.remote_id.as_deref().unwrap_or(&book.id);
         if let Some(progress) = self.progress.get(lookup) {
             book.position = progress.current_time.clamp(0.0, book.duration);
-            book.finished = progress.is_finished;
+            book.finished =
+                progress.is_finished || crate::model::reached_end(book.position, book.duration);
         }
     }
 }
@@ -199,6 +200,8 @@ impl Client {
         Ok(play)
     }
 
+    /// Saves the listening position. With `finished` unset, the server decides: it marks the
+    /// book finished within the app's finish margin of the end. `Some` sets it explicitly.
     pub async fn sync_progress(
         &self,
         id: &str,
@@ -206,27 +209,21 @@ impl Client {
         duration: f64,
         finished: Option<bool>,
     ) -> Result<()> {
-        let progress = if finished == Some(true) {
-            1.0
-        } else if duration > 0.0 {
-            (position / duration).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let is_finished = finished.unwrap_or(progress >= 1.0);
         let url = self.url(&["api", "me", "progress", id]);
-        self.bytes(
-            "PATCH",
-            url,
-            Some(json!({
-                "currentTime": if is_finished { duration } else { position },
+        let body = match finished {
+            Some(finished) => json!({
+                "currentTime": position,
                 "duration": duration,
-                "progress": progress,
-                "isFinished": is_finished,
-            })),
-            JSON_LIMIT,
-        )
-        .await?;
+                "isFinished": finished,
+            }),
+            None => json!({
+                "currentTime": position,
+                "duration": duration,
+                "progress": if duration > 0.0 { (position / duration).clamp(0.0, 1.0) } else { 0.0 },
+                "markAsFinishedTimeRemaining": crate::model::finish_margin(duration),
+            }),
+        };
+        self.bytes("PATCH", url, Some(body), JSON_LIMIT).await?;
         Ok(())
     }
 
@@ -415,7 +412,8 @@ impl Item {
             .user_media_progress
             .as_ref()
             .map_or(0.0, |p| p.current_time.clamp(0.0, duration));
-        let finished = self.user_media_progress.is_some_and(|p| p.is_finished);
+        let finished = self.user_media_progress.is_some_and(|p| p.is_finished)
+            || crate::model::reached_end(position, duration);
         Book {
             id: self.id.clone(),
             source_id: String::new(),
@@ -429,6 +427,7 @@ impl Item {
             series: metadata.series_name.unwrap_or_default(),
             genres: metadata.genres,
             year: metadata.published_year.unwrap_or_default(),
+            language: metadata.language.unwrap_or_default(),
             duration,
             has_cover: cover_path.is_some_and(|path| !path.is_empty()),
             chapter_count: num_chapters.unwrap_or(chapters.len()),
@@ -462,6 +461,7 @@ struct Metadata {
     #[serde(default)]
     genres: Vec<String>,
     published_year: Option<String>,
+    language: Option<String>,
 }
 
 fn plain_description(value: String) -> String {

@@ -658,6 +658,7 @@ fn build_book_ref(source_id: &str, entry: &BookEntry<'_>, probe_audio: bool) -> 
         series,
         genres: meta.genres,
         year: meta.year,
+        language: meta.language,
         duration,
         chapters,
         tracks,

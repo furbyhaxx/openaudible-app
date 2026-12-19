@@ -148,6 +148,9 @@ fn inspect(result: &mut ProbeResult, book: &mut TrackProbe) {
             .filter(|tag| tag.std_key == Some(Key::Genre))
             .filter_map(|tag| text(&tag.value))
             .collect(),
+        language: custom(&["language"])
+            .or_else(|| std(Key::Language))
+            .unwrap_or_default(),
         year: year(
             &std(Key::Date)
                 .or_else(|| std(Key::ReleaseDate))

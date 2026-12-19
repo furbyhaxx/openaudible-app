@@ -7,7 +7,7 @@ use super::onboarding_parts::{
 };
 use super::viewport;
 use crate::local::GroupingMode;
-use crate::sources::{grouping_hint, grouping_key, grouping_label, SourceKind, SourceStatus};
+use crate::sources::{grouping_hint, grouping_key, grouping_label, SourceKind};
 use crate::state::OnboardingStep;
 use crate::theme::{body, heading};
 use crate::State;
@@ -358,15 +358,7 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
 
 fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
     let sources = s.configured_sources();
-    let total: usize = sources
-        .iter()
-        .map(|src| match src.status {
-            SourceStatus::Ready { count } => count,
-            SourceStatus::Enriching { total, .. } => total,
-            _ => 0,
-        })
-        .sum();
-    let books_str = crate::tp!("count.audiobooks", total);
+    let books_str = crate::tp!("count.audiobooks", s.books.len());
     let sources_str = crate::tp!("count.sources", sources.len());
     let subtitle = crate::tf!(
         "onboarding.ready_subtitle",
