@@ -4,6 +4,10 @@ use hobel_kit::{ControlSize, Kit, Slider};
 use crate::model::fmt_hms;
 use crate::State;
 
+/// Player icons draw their strokes at this share of Lucide's 2 px, closer to Audible's
+/// light line weight.
+pub(super) const PLAYER_STROKE: f32 = 0.75;
+
 pub(super) fn format_rate(rate: f32) -> String {
     let rounded = (rate * 100.0).round() as i32;
     if rounded % 100 == 0 {
@@ -36,15 +40,18 @@ pub(super) fn skip_ring_button(
                         .size(44.0, 44.0)
                         .center()
                         .a11y_hidden()
-                        .child(icon(symbol, 38.0).color(k.c.text_base))
+                        .child(
+                            icon(symbol, 40.0)
+                                .icon_stroke_scale(PLAYER_STROKE)
+                                .color(k.c.text_base),
+                        )
                         .child(
                             row()
                                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                                 .center()
-                                .pt(4.0)
                                 .child(
                                     text(seconds.to_string())
-                                        .font(TextStyle::new(10.5, 750.0).lh(11.0))
+                                        .font(TextStyle::new(12.5, 600.0).lh(14.0))
                                         .font_features([(*b"tnum", 1)])
                                         .color(k.c.text_base),
                                 ),

@@ -4,9 +4,9 @@ use hobel::{
 };
 use hobel_kit::{BottomSheet, Kit, SheetDetent};
 
-use super::player_controls::{format_rate, scrubber, skip_ring_button};
+use super::player_controls::{format_rate, scrubber, skip_ring_button, PLAYER_STROKE};
 use super::glyphs;
-use super::{car_mode, frameless_icon, player_panels};
+use super::{car_mode, frameless_icon_stroked, player_panels};
 use crate::State;
 use crate::model::{Book, SleepTimer, fmt_hms, fmt_remaining};
 use crate::state::PlayerPanel;
@@ -207,7 +207,10 @@ fn player_main(
             .items_center()
             .gap(2.0)
             .child(
-                heading(chapter_title, 19.0, k)
+                text(chapter_title)
+                    .font(TextStyle::new(19.0, 560.0).lh(24.0).tracking(-0.15))
+                    .color(k.c.text_base)
+                    .role("heading")
                     .w_full()
                     .align(Align::Center)
                     .max_lines(1),
@@ -401,11 +404,12 @@ fn player_main(
         },
     );
 
-    let prev_ch = frameless_icon(
+    let prev_ch = frameless_icon_stroked(
         "now-prev-chapter",
         crate::t!("player.prev_chapter"),
         &hobel_icons::SKIP_BACK,
-        24.0,
+        26.0,
+        PLAYER_STROKE,
         k.c.text_base,
         k,
         |s, tx| {
@@ -415,11 +419,12 @@ fn player_main(
         },
     );
 
-    let next_ch = frameless_icon(
+    let next_ch = frameless_icon_stroked(
         "now-next-chapter",
         crate::t!("player.next_chapter"),
         &hobel_icons::SKIP_FORWARD,
-        24.0,
+        26.0,
+        PLAYER_STROKE,
         k.c.text_base,
         k,
         |s, tx| {
@@ -642,7 +647,12 @@ fn glass_circle_btn(
                 .role("button")
                 .label(label)
                 .cursor(Cursor::Pointer)
-                .child(icon(symbol, 20.0).color(k.c.text_base).a11y_hidden())
+                .child(
+                    icon(symbol, 20.0)
+                        .icon_stroke_scale(PLAYER_STROKE)
+                        .color(k.c.text_base)
+                        .a11y_hidden(),
+                )
                 .on_press_tx(f),
         ),
         2.0,
@@ -669,14 +679,19 @@ fn outline_pill(
                 .center()
                 .radius(999.0)
                 .fill(k.c.layer_01.alpha(0.68))
-                .border(1.25, k.c.border_strong)
+                .border(1.0, k.c.border_strong)
                 .role("button")
                 .label(label)
                 .cursor(Cursor::Pointer)
-                .children(symbol.map(|s| icon(s, 17.0).color(k.c.text_base).a11y_hidden()))
+                .children(symbol.map(|s| {
+                    icon(s, 18.0)
+                        .icon_stroke_scale(PLAYER_STROKE)
+                        .color(k.c.text_base)
+                        .a11y_hidden()
+                }))
                 .children(show_label.then(|| {
                     text(label.to_string())
-                        .font(TextStyle::new(13.5, 650.0).lh(18.0))
+                        .font(TextStyle::new(14.0, 500.0).lh(18.0))
                         .color(k.c.text_base)
                         .a11y_hidden()
                 }))
@@ -698,10 +713,10 @@ fn util_stack(
 ) -> El {
     let fg = if accent { k.c.text_accent } else { k.c.text_base };
     let top = if let Some(sym) = symbol {
-        icon(sym, 21.0).color(fg).a11y_hidden()
+        icon(sym, 22.0).icon_stroke_scale(PLAYER_STROKE).color(fg).a11y_hidden()
     } else {
         text(top_text.unwrap_or_default())
-            .font(TextStyle::new(15.5, 700.0).lh(21.0))
+            .font(TextStyle::new(15.5, 500.0).lh(21.0))
             .font_features([(*b"tnum", 1)])
             .color(fg)
             .a11y_hidden()
@@ -722,7 +737,7 @@ fn util_stack(
                 .child(top)
                 .child(
                     text(label.to_string())
-                        .font(TextStyle::new(12.0, 500.0).lh(15.0))
+                        .font(TextStyle::new(12.5, 450.0).lh(15.0))
                         .color(if accent { k.c.text_accent } else { k.c.text_muted })
                         .truncate()
                         .a11y_hidden(),

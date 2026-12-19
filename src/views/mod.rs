@@ -432,6 +432,21 @@ pub(super) fn frameless_icon(
     k: &Kit,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
+    frameless_icon_stroked(key, label, symbol, icon_size, 1.0, color, k, f)
+}
+
+/// [`frameless_icon`] with the icon's strokes scaled by `stroke`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn frameless_icon_stroked(
+    key: &str,
+    label: &str,
+    symbol: &'static Icon,
+    icon_size: f32,
+    stroke: f32,
+    color: Color,
+    k: &Kit,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     k.focus_ring(
         k.interactive(
             row()
@@ -442,7 +457,12 @@ pub(super) fn frameless_icon(
                 .role("button")
                 .label(label)
                 .cursor(Cursor::Pointer)
-                .child(icon(symbol, icon_size).color(color).a11y_hidden())
+                .child(
+                    icon(symbol, icon_size)
+                        .icon_stroke_scale(stroke)
+                        .color(color)
+                        .a11y_hidden(),
+                )
                 .on_press_tx(f),
         ),
         2.0,
