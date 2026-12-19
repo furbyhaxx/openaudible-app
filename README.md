@@ -31,3 +31,14 @@ cargo run -- --scene now-playing --size 390x844 --scale 1 --snap player.png
 ```
 
 Scenes: `demo`, `home`, `library`, `detail`, `now-playing`, `settings`. The live integration test uses `OPENAUDIBLE_TEST_SERVER`, `OPENAUDIBLE_TEST_USERNAME`, and `OPENAUDIBLE_TEST_PASSWORD`; without the password it skips the server request. For unattended development login, set `OPENAUDIBLE_AUTO_LOGIN=1` and pass the dev account password through `OPENAUDIBLE_PASSWORD`.
+
+### Real library for development
+
+On devsrv01, `scripts/dev-library.sh` starts the Audiobookshelf dev server on port 13378 over the kids library on stor01 (account `dev`, password `openaudible-dev`). With `ANDROID_SERIAL` set, it also copies six small books from that library to `/sdcard/Audiobooks` on the emulator.
+
+```sh
+ANDROID_SERIAL=emulator-5554 scripts/dev-library.sh
+OPENAUDIBLE_TEST_PASSWORD=openaudible-dev HOBEL_PAINT_KEEP_STRICT=1 cargo test
+```
+
+In the app, add **Local Audiobook Folder** › **Browse Folder** › `Audiobooks`, then **Audiobookshelf Server** with `http://10.0.2.2:13378`. The same books exist in both sources, so each appears twice.
