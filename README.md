@@ -24,6 +24,8 @@ OpenAudible pins [Hobel](https://git.viitrium.io/nukular/hobel) in `Cargo.toml`.
 
 Set up Git credentials for `git.viitrium.io` before the first build. If Cargo cannot use your credentials, set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
 
+Run `bash scripts/owned-deps.sh --install` once per clone with Git that supports `git hook list` and GNU `timeout`. On `dev`, checkout, merge, history rewrites and pre-commit check owned HTTPS Git dependencies in `Cargo.lock` against upstream `dev` or the default branch. Run `bash scripts/owned-deps.sh` to check manually. Warnings never block Git. See `AGENTS.md` for the update and feature planning rules.
+
 For the web, use `hobel run -d web` to preview and `hobel build web` to bundle. Serve the bundle from the Audiobookshelf origin or use a reverse proxy that routes the UI and Audiobookshelf API through the same origin. Stock Audiobookshelf does not allow cross-origin login, and an HTTPS page cannot fetch a plain HTTP server other than browser-permitted local addresses.
 
 Preferences and bookmarks are stored locally. On Linux and Android, OpenAudible stores the sign-in token in the system credential store when available. On the web, sign in again after reloading.
