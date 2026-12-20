@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.16] - 2026-12-20
+
 ### Added
 
 - Save books in supported browsers and resume after an offline reload.
@@ -14,6 +16,10 @@
 
 ### Fixed
 
+- Finished books stop at the end without seeking past the last audio packet. Press Play to restart from the first chapter.
+- Browser downloads now report expired sessions and unavailable storage. Removing an account clears incomplete downloads as well as finished ones.
+- Resume a paused server book without closing its listening session. Choosing Stay keeps a nonzero position when clearing a remote finish. Tab now reaches the source choices and secondary player controls.
+- Android waits for audio focus before playback, keeps the lock-screen clock steady when artwork changes and matches system bar icons to the app theme.
 - When a media key changes chapters during a sync conflict, Stay shows the new position. The player reports when no audio output is available.
 - Choose one or more server libraries, sign out without removing the source, and reconnect an existing account.
 - Browser audio and cover requests keep credentials out of URLs. Web bundles now require the media worker.
