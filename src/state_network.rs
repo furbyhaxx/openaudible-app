@@ -326,6 +326,9 @@ impl State {
         self.queue_start = None;
         self.remote_lists.remote_queue_start = None;
         self.player.cancel_pending_play_focus();
+        if let Some(cancel) = self.play_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 
     pub fn play_queued(&mut self, id: &str, automatic: bool, tx: &mut Tx) {
@@ -383,7 +386,9 @@ impl State {
             if let Some(at) = at {
                 self.player.seek(at);
             }
-            self.player.play(tx.clock());
+            if self.player.error.is_none() {
+                self.player.play(tx.clock());
+            }
             self.ensure_session_for_loaded(tx.clock());
             self.playback_changed(tx);
             return;
@@ -414,30 +419,125 @@ impl State {
         }
     }
 
+    pub(super) fn handle_failed_local(
+        &mut self,
+        failed: crate::player::FailedLocal,
+        tx: &mut Tx,
+    ) -> bool {
+        let Some(book) = self.player.book().cloned() else {
+            return false;
+        };
+        if crate::playable::is_device_error(&failed.reason) {
+            return false;
+        }
+        match book.source_kind {
+            SourceKind::Server => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if crate::playable::is_unplayable_reason(&failed.reason)
+                        || !local_file_intact(&failed.track)
+                    {
+                        self.invalidate_downloaded_track(
+                            &book.id,
+                            failed.track_index,
+                            &failed.reason,
+                        );
+                        if self.network_status.online()
+                            && self.client_for(&book.source_id).is_some()
+                        {
+                            self.play_book(&book.id, Some(failed.position), tx);
+                            return true;
+                        }
+                        self.update_book_position();
+                        return false;
+                    }
+                }
+                self.verify_failed_track(failed.track, failed.position);
+                false
+            }
+            SourceKind::Local => {
+                if crate::playable::is_unplayable_reason(&failed.reason) {
+                    self.verify_failed_track(failed.track, failed.position);
+                    return false;
+                }
+                self.play_server_copy(&book.id, Some(failed.position), tx)
+            }
+            SourceKind::Demo => false,
+        }
+    }
+
     /// Re-probes a file the player rejected. Only a file the probe also finds without audio is
-    /// hidden; a player-side failure leaves the library untouched.
-    pub(super) fn verify_failed_track(&mut self, track: LocalTrack) {
-        let Some(handle) = self.handle.clone() else {
+    /// hidden or invalidated; a player-side failure leaves the library untouched.
+    pub(super) fn verify_failed_track(&mut self, track: LocalTrack, position: f64) {
+        let book_id = self.player.book().map(|book| book.id.clone());
+        let book_kind = self.player.book().map(|book| book.source_kind);
+        let Some(handle) = self.ui_dispatcher() else {
+            #[cfg(not(target_arch = "wasm32"))]
+            if track.file_handle().path().is_some() {
+                let playable = crate::local::track_playable(&track);
+                if playable == Some(false) && book_kind == Some(SourceKind::Local) {
+                    let file = crate::playable::FileIdentity::from_track(&track);
+                    let stamp = file.stamp();
+                    self.unplayable_files.insert(file.key, stamp);
+                    self.save_preferences();
+                    if let Some(id) = &book_id {
+                        self.refresh_local_catalog(id);
+                    }
+                }
+            }
             return;
         };
-        let book_id = self.player.book().map(|book| book.id.clone());
         background("verify-track", async move {
-            if crate::local::track_playable(&track) != Some(false) {
+            let playable = crate::local::track_playable(&track);
+            if playable == Some(true) {
                 return;
             }
             let file = crate::playable::FileIdentity::from_track(&track);
             handle.update_if(move |state, tx| {
-                if state.player.book().map(|book| &book.id) != book_id.as_ref() {
-                    let stamp = file.stamp();
-                    state.unplayable_files.insert(file.key, stamp);
-                    state.save_preferences();
-                    if let Some(id) = &book_id {
-                        state.refresh_local_catalog(id);
+                if playable == Some(false) {
+                    if book_kind == Some(SourceKind::Server) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if state.player.book().map(|book| &book.id) == book_id.as_ref()
+                            && let Some((id, track_idx)) = state
+                                .player
+                                .active_track()
+                                .map(|(id, idx)| (id.to_owned(), idx))
+                        {
+                            let reason = state
+                                .player
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| "Unplayable downloaded audio".into());
+                            state.invalidate_downloaded_track(&id, track_idx, &reason);
+                            if let Some(book) = state.player.book().cloned()
+                                && state.network_status.online()
+                                && state.client_for(&book.source_id).is_some()
+                            {
+                                state.play_book(&id, Some(position), tx);
+                            }
+                        }
+                        return true;
                     }
+                    if state.player.book().map(|book| &book.id) != book_id.as_ref() {
+                        let stamp = file.stamp();
+                        state.unplayable_files.insert(file.key, stamp);
+                        state.save_preferences();
+                        if let Some(id) = &book_id {
+                            state.refresh_local_catalog(id);
+                        }
+                        return true;
+                    }
+                    state.hide_unplayable_file(file, tx);
                     return true;
                 }
-                state.hide_unplayable_file(file, tx);
-                true
+                if playable.is_none()
+                    && book_kind == Some(SourceKind::Local)
+                    && let Some(id) = &book_id
+                    && state.player.book().is_some_and(|book| &book.id == id)
+                {
+                    return state.play_server_copy(id, Some(position), tx);
+                }
+                false
             });
         });
     }
@@ -449,6 +549,10 @@ impl State {
     ) {
         let book_id = self.player.book().map(|book| book.id.clone());
         let position = self.player.position();
+        let server_copy_id = book_id
+            .as_ref()
+            .and_then(|id| self.server_copies.get(id))
+            .map(|copy| copy.id.clone());
         let scanned = book_id
             .as_ref()
             .and_then(|id| self.scanned_books.get(id).cloned());
@@ -491,6 +595,11 @@ impl State {
             if self.book(&id).is_some() {
                 self.play_book(&id, mapped, tx);
                 self.toast(crate::t!("toast.file_unplayable"), tx);
+            } else if let Some(copy_id) = server_copy_id
+                && self.book(&copy_id).is_some()
+            {
+                self.play_book(&copy_id, Some(position), tx);
+                self.toast(crate::t!("toast.file_unplayable"), tx);
             } else {
                 self.toast(crate::t!("toast.no_playable_files"), tx);
             }
@@ -531,7 +640,7 @@ impl State {
         let target_track = tracks[track_idx].clone();
         let book = prepared.book;
 
-        let Some(handle) = self.handle.clone() else {
+        let Some(handle) = self.ui_dispatcher() else {
             match resolve_local_track_path(&target_track) {
                 Ok(resolved) => {
                     if let Err(err) = self.player.play_local_book(
@@ -541,16 +650,27 @@ impl State {
                         track_idx,
                         Some(start_pos),
                         tx.clock(),
-                    ) {
+                    ) && !self.play_server_copy(&book.id, at, tx)
+                    {
+                        if self.is_loaded(&book.id) {
+                            self.player.set_error_paused(err.clone(), at);
+                        }
                         self.toast(err, tx);
-                    } else {
+                    } else if self.is_loaded(&book.id) {
                         let pos = self.player.position();
                         self.start_listening_session(&book, None, pos, tx.clock());
                         self.attach_cached_artwork(&book.id);
                         self.playback_changed(tx);
                     }
                 }
-                Err(err) => self.toast(err, tx),
+                Err(err) => {
+                    if !self.play_server_copy(&book.id, at, tx) {
+                        if self.is_loaded(&book.id) {
+                            self.player.set_error_paused(err.clone(), at);
+                        }
+                        self.toast(err, tx);
+                    }
+                }
             }
             return;
         };
@@ -559,6 +679,8 @@ impl State {
         self.play_seq += 1;
         let attempt = self.play_seq;
         self.play_loading = Some(id.clone());
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.play_cancel = Some(cancel.clone());
         let focus_epoch = self.player.begin_play_focus();
         let records = self.unplayable_files.clone();
         let old_timeline = self.local_timelines.get(&id).cloned();
@@ -571,15 +693,27 @@ impl State {
             let mut records = records;
             crate::playable::reconcile(&mut records, &scanned);
             let prepared = prepare_local(&book, &scanned, &records, old_timeline.as_deref(), at);
-            let resolved = prepared
-                .as_ref()
-                .map(|prepared| resolve_local_track_path(&prepared.tracks[prepared.track_idx]));
+            #[cfg(not(target_arch = "wasm32"))]
+            let resolved = prepared.as_ref().map(|prepared| {
+                crate::player::resolve_local_track_path_cancellable(
+                    &prepared.tracks[prepared.track_idx],
+                    Some(&cancel),
+                )
+            });
+            #[cfg(target_arch = "wasm32")]
+            let resolved = {
+                let _ = cancel;
+                prepared
+                    .as_ref()
+                    .map(|prepared| resolve_local_track_path(&prepared.tracks[prepared.track_idx]))
+            };
             let cover = crate::local::read_cover_bytes(&scanned);
             handle.update_if(move |state, tx| {
                 if state.play_seq != attempt || state.queue_expired(tx.clock()) {
                     return false;
                 }
                 state.play_loading = None;
+                state.play_cancel = None;
                 let old_sig = state
                     .scanned_books
                     .get(&scanned.id)
@@ -615,6 +749,9 @@ impl State {
                             allow_play,
                         ) {
                             if !state.play_server_copy(&id, at, tx) {
+                                if state.is_loaded(&id) {
+                                    state.player.set_error_paused(err.clone(), at);
+                                }
                                 #[cfg(target_os = "android")]
                                 state.report_auto_play_failure(&err, false);
                                 state.toast(err, tx);
@@ -632,8 +769,12 @@ impl State {
                             state.playback_changed(tx);
                         }
                     }
+                    Some(Err(err)) if err == "cancelled" => return false,
                     Some(Err(err)) => {
                         if !state.play_server_copy(&id, at, tx) {
+                            if state.is_loaded(&id) {
+                                state.player.set_error_paused(err.clone(), at);
+                            }
                             #[cfg(target_os = "android")]
                             state.report_auto_play_failure(&err, false);
                             state.toast(err, tx);
@@ -649,6 +790,7 @@ impl State {
             });
         }) {
             self.play_loading = None;
+            self.play_cancel = None;
             self.toast(crate::t!("toast.could_not_start_local"), tx);
         }
     }
@@ -659,8 +801,8 @@ impl State {
         let Some(copy) = self.server_copies.get(local_id).cloned() else {
             return false;
         };
-        if self.client_for(&copy.source_id).is_none() && !self.downloads.store.is_complete(&copy.id)
-        {
+        let can_stream = self.network_status.online() && self.client_for(&copy.source_id).is_some();
+        if !can_stream && !self.downloads.store.is_complete(&copy.id) {
             return false;
         }
         let at = at.or_else(|| {
@@ -729,7 +871,7 @@ impl State {
         let Some(remote_id) = book.remote_id.clone() else {
             return;
         };
-        let (Some(handle), Some(client)) = (self.handle.clone(), self.client_for(&book.source_id))
+        let (Some(handle), Some(client)) = (self.ui_dispatcher(), self.client_for(&book.source_id))
         else {
             self.toast(crate::t!("toast.sign_in_to_play"), tx);
             return;
@@ -795,6 +937,9 @@ impl State {
                             state.expire_server_session(&source_id);
                         }
                         let msg = error.to_string();
+                        if state.is_loaded(&id) && state.player.error.is_some() {
+                            state.player.error = Some(msg.clone());
+                        }
                         #[cfg(target_os = "android")]
                         state.report_auto_play_failure(
                             &msg,
@@ -929,4 +1074,21 @@ fn prepare_local(
         track_idx,
         position,
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn local_file_intact(track: &LocalTrack) -> bool {
+    let Ok(meta) = std::fs::metadata(&track.path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return false;
+    }
+    if let Some(expected) = track.file_size
+        && expected > 0
+        && meta.len() != expected
+    {
+        return false;
+    }
+    std::fs::File::open(&track.path).is_ok()
 }

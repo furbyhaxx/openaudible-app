@@ -20,6 +20,8 @@ mod media;
 #[path = "player_sleep.rs"]
 mod sleep;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use local::resolve_local_track_path_cancellable;
 pub use local::{local_track_at, resolve_local_track_path};
 pub(crate) use media::listened_secs;
 use media::{
@@ -172,6 +174,14 @@ const FADE_INTERVAL_MS: u64 = 200;
 #[cfg(not(target_arch = "wasm32"))]
 const CHECKPOINT_INTERVAL_MS: u64 = 2_000;
 
+#[derive(Clone, Debug)]
+pub(crate) struct FailedLocal {
+    pub track: LocalTrack,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub track_index: usize,
+    pub position: f64,
+    pub reason: String,
+}
 pub struct PlaybackController {
     pub(super) active: Option<Active>,
     pub(super) controls: MediaControls,
@@ -184,6 +194,17 @@ pub struct PlaybackController {
     pub skip: (u32, u32),
     pub error: Option<String>,
     failed_track: Option<LocalTrack>,
+    failed_local: Option<FailedLocal>,
+    #[cfg(not(target_arch = "wasm32"))]
+    failed_cached: Option<(String, usize, String)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    cached_stream_retried: Option<(String, usize)>,
+    retry_target: Option<f64>,
+    transition_seq: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_transition: Option<local::PendingTransition>,
+    #[cfg(not(target_arch = "wasm32"))]
+    prefetch: Option<local::PrefetchTask>,
     /// The clock reading of the latest poll or timer change, so a view can show time left.
     pub(super) clock: f64,
     /// Downloaded and cached server tracks; a stored track plays from disk instead of the network.
@@ -208,6 +229,17 @@ impl Default for PlaybackController {
             skip: (15, 30),
             error: None,
             failed_track: None,
+            failed_local: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            failed_cached: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            cached_stream_retried: None,
+            retry_target: None,
+            transition_seq: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_transition: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            prefetch: None,
             clock: 0.0,
             files: crate::downloads::Store::default(),
             sleep_settings: SleepSettings::default(),
@@ -227,9 +259,40 @@ impl PlaybackController {
         self.wake = Some(wake);
     }
 
+    pub(crate) fn set_wake_if_unset(&mut self, wake: Waker) {
+        if self.wake.is_none() {
+            self.controls.set_waker(wake.clone());
+            self.wake = Some(wake);
+        }
+    }
+
     /// The local file whose playback just failed with a decode-type error, once.
     pub fn take_failed_track(&mut self) -> Option<LocalTrack> {
         self.failed_track.take()
+    }
+
+    pub(crate) fn take_failed_local(&mut self) -> Option<FailedLocal> {
+        self.failed_local.take()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_failed_cached(&mut self) -> Option<(String, usize, String)> {
+        self.failed_cached.take()
+    }
+
+    pub fn retry_position(&self) -> f64 {
+        self.retry_target.unwrap_or_else(|| self.position())
+    }
+
+    pub fn is_transitioning(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.pending_transition.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 
     pub fn book(&self) -> Option<&Book> {
@@ -289,6 +352,7 @@ impl PlaybackController {
 
     pub(crate) fn audio_started(&self) -> bool {
         self.is_playing()
+            && !self.is_transitioning()
             && self.error.is_none()
             && self.active.as_ref().is_some_and(|a| {
                 a.source
@@ -296,7 +360,6 @@ impl PlaybackController {
                     .is_none_or(|p| matches!(p.state(), PlayerState::Playing))
             })
     }
-
     pub(crate) fn clock_deadline(&self) -> Option<f64> {
         match self.active.as_ref()?.timer {
             Timer::Minutes { due, .. } => Some(due),
@@ -659,13 +722,22 @@ impl PlaybackController {
             now,
             play,
         );
+        self.maybe_prefetch_next_local();
         Ok(())
     }
 
     fn activate(&mut self, book: Book, source: Source, position: f64, now: f64, play: bool) {
+        self.cancel_pending_transition();
+        self.cancel_prefetch();
         self.clock = now;
         self.error = None;
         self.failed_track = None;
+        self.failed_local = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.cached_stream_retried = None;
+        }
+        self.retry_target = None;
         // A clock timer belongs to the listener, not to one book, so it survives the queue
         // moving on; chapter and book timers end with their book.
         let (timer, artwork) = match self.active.take() {
@@ -769,9 +841,19 @@ impl PlaybackController {
     }
 
     pub fn stop(&mut self) {
+        self.cancel_pending_transition();
+        self.cancel_prefetch();
         self.remote_commands.clear();
         self.active = None;
         self.error = None;
+        self.failed_track = None;
+        self.failed_local = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.failed_cached = None;
+            self.cached_stream_retried = None;
+        }
+        self.retry_target = None;
         self.watchdog = None;
         self.focus = FocusPhase::Idle;
         self.pending_focus_play = false;
@@ -788,19 +870,60 @@ impl PlaybackController {
         }
     }
 
+    pub fn retry(&mut self, now: f64) {
+        if self.active.is_none() || (!self.is_remote() && !self.acquire_focus_for_play()) {
+            return;
+        }
+        self.clock = now;
+        let target = self.retry_position();
+        self.error = None;
+        self.failed_track = None;
+        self.failed_local = None;
+        self.retry_target = None;
+        self.seek_or_reopen(target, true, true, now);
+    }
+
+    pub fn set_error_paused(&mut self, error: String, retry_target: Option<f64>) {
+        self.cancel_pending_transition();
+        self.error = Some(error);
+        if retry_target.is_some() {
+            self.retry_target = retry_target;
+        }
+        self.pause_transport_only();
+    }
     pub fn play(&mut self, now: f64) {
         if self.is_playing() || self.active.is_none() {
             return;
         }
         self.clock = now;
+        if self.error.is_some()
+            || self.retry_target.is_some()
+            || self.active.as_ref().is_some_and(|a| {
+                a.source
+                    .player()
+                    .is_some_and(|p| matches!(p.state(), PlayerState::Failed(_)))
+            })
+        {
+            self.retry(now);
+            return;
+        }
         if !self.is_remote() && !self.acquire_focus_for_play() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pending) = &mut self.pending_transition {
+            pending.want_play = true;
+            self.start_transport(now);
             return;
         }
         if self
             .book()
             .is_some_and(|book| book.duration > 0.0 && self.position() >= book.duration)
         {
-            self.seek(0.0);
+            self.seek_or_reopen(0.0, false, true, now);
+            if self.error.is_some() || self.is_transitioning() {
+                return;
+            }
         }
         let rate = self.rate;
         if let Some(active) = &mut self.active {
@@ -842,6 +965,10 @@ impl PlaybackController {
     }
 
     pub(super) fn pause_transport_only(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pending) = &mut self.pending_transition {
+            pending.want_play = false;
+        }
         let rate = self.rate;
         if let Some(active) = &mut self.active {
             if let Some(player) = active.source.player() {
@@ -865,16 +992,100 @@ impl PlaybackController {
         }
     }
 
+    fn start_transport(&mut self, now: f64) {
+        let rate = self.rate;
+        if let Some(active) = &mut self.active {
+            if active.listen.anchor.is_some() {
+                active.listen.commit(now, active.position, rate, false);
+            }
+            active.transport = Transport::Playing { clock: now };
+            if now.is_finite() {
+                active.listen.banked_wall = 0.0;
+                active.listen.anchor = Some((now, active.position));
+            }
+        }
+        self.publish_status();
+        self.sync_watchdog();
+        self.apply_volume();
+        self.sync_motion_listener();
+    }
+    fn fail_transition(&mut self, reason: String, target: f64, failed_local: Option<FailedLocal>) {
+        self.cancel_pending_transition();
+        self.error = Some(reason);
+        self.retry_target = Some(target);
+        self.failed_local = failed_local;
+        self.pause_transport_only();
+    }
+
+    fn cancel_pending_transition(&mut self) {
+        self.transition_seq = self.transition_seq.wrapping_add(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pending) = self.pending_transition.take() {
+            pending.cancel.store(true, Ordering::Release);
+            if let Some(prefetch) = &pending.joined_prefetch {
+                prefetch.cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn cancel_prefetch(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(prefetch) = self.prefetch.take() {
+            prefetch.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn maybe_prefetch_next_local(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(active) = &self.active else { return };
+            let Source::Local { tracks, track, .. } = &active.source else {
+                return;
+            };
+            let next_idx = *track + 1;
+            let Some(next_track) = tracks.get(next_idx).cloned() else {
+                return;
+            };
+            if next_track.file_handle().path().is_some() {
+                return;
+            }
+            let book_id = active.book.id.clone();
+            if self.prefetch.as_ref().is_some_and(|p| {
+                p.book_id == book_id && p.track_index == next_idx && !p.has_finished_error()
+            }) {
+                return;
+            }
+            self.cancel_prefetch();
+            self.prefetch = local::PrefetchTask::spawn(book_id, next_idx, next_track);
+        }
+    }
+
     pub fn seek(&mut self, position: f64) {
+        let want_play = self.is_playing();
+        let now = self.clock;
+        self.seek_or_reopen(position, false, want_play, now);
+    }
+
+    fn seek_or_reopen(&mut self, position: f64, force_reopen: bool, want_play: bool, now: f64) {
         self.sync_clock();
         if !position.is_finite() {
             return;
         }
+        self.error = None;
+        self.failed_track = None;
+        self.failed_local = None;
+        self.retry_target = None;
         let Some(active) = &self.active else { return };
         let position = position.clamp(0.0, active.book.duration.max(0.0));
-        let playing = self.is_playing();
         let previous_chapter = self.chapter_index();
-        let replacement = match &active.source {
+        enum NextAction {
+            Done,
+            OpenLive(String, Client, PlaySession, usize),
+            Swap(usize, Player),
+            AsyncLocal(usize),
+            Failed(String, Option<FailedLocal>),
+        }
+        let action = match &active.source {
             Source::Live {
                 client,
                 session,
@@ -882,17 +1093,19 @@ impl PlaybackController {
                 player,
             } => {
                 let next = track_at(session, position);
-                if next == *track {
+                let need_open = next != *track
+                    || force_reopen
+                    || matches!(player.state(), PlayerState::Failed(_));
+                if !need_open {
                     player.seek((position - session.audio_tracks[next].start_offset).max(0.0));
-                    None
+                    NextAction::Done
                 } else {
-                    match self.open_track(&active.book.id, client, session, next, position) {
-                        Ok(player) => Some((next, player)),
-                        Err(error) => {
-                            self.error = Some(error.to_string());
-                            return;
-                        }
-                    }
+                    NextAction::OpenLive(
+                        active.book.id.clone(),
+                        client.clone(),
+                        session.clone(),
+                        next,
+                    )
                 }
             }
             Source::Local {
@@ -901,15 +1114,43 @@ impl PlaybackController {
                 player,
             } => {
                 let next = local_track_at(tracks, position);
-                if next == *track {
+                let same_track = next == *track
+                    && !force_reopen
+                    && !matches!(player.state(), PlayerState::Failed(_));
+                #[cfg(not(target_arch = "wasm32"))]
+                let same_pending = self
+                    .pending_transition
+                    .as_ref()
+                    .is_some_and(|p| p.target_track == next && !force_reopen);
+                #[cfg(target_arch = "wasm32")]
+                let same_pending = false;
+                if same_pending {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(pending) = &mut self.pending_transition {
+                        pending.target_position = position;
+                        pending.want_play = want_play;
+                    }
+                    return;
+                } else if same_track {
                     player.seek((position - tracks[next].start_offset).max(0.0));
-                    None
+                    if want_play && !self.is_playing() {
+                        player.play();
+                    }
+                    NextAction::Done
+                } else if tracks[next].file_handle().path().is_none() {
+                    NextAction::AsyncLocal(next)
                 } else {
-                    match self.open_local_track(&tracks[next], position) {
-                        Ok(player) => Some((next, player)),
+                    let target_track = tracks[next].clone();
+                    match self.open_local_track(&target_track, position) {
+                        Ok(player) => NextAction::Swap(next, player),
                         Err(error) => {
-                            self.error = Some(error);
-                            return;
+                            let failed = FailedLocal {
+                                track: target_track,
+                                track_index: next,
+                                position,
+                                reason: error.clone(),
+                            };
+                            NextAction::Failed(error, Some(failed))
                         }
                     }
                 }
@@ -921,16 +1162,18 @@ impl PlaybackController {
                 player,
             } => {
                 let next = track_at_list(tracks, position);
-                if next == *track {
+                let need_open = next != *track
+                    || force_reopen
+                    || matches!(player.state(), PlayerState::Failed(_));
+                if !need_open {
                     player.seek((position - tracks[next].start_offset).max(0.0));
-                    None
+                    NextAction::Done
                 } else {
-                    match self.open_public_track(&tracks[next], cookie.as_deref(), position) {
-                        Ok(player) => Some((next, player)),
-                        Err(error) => {
-                            self.error = Some(error.to_string());
-                            return;
-                        }
+                    let target_track = tracks[next].clone();
+                    let cookie = cookie.clone();
+                    match self.open_public_track(&target_track, cookie.as_deref(), position) {
+                        Ok(player) => NextAction::Swap(next, player),
+                        Err(error) => NextAction::Failed(error.to_string(), None),
                     }
                 }
             }
@@ -942,7 +1185,7 @@ impl PlaybackController {
                         track_index: next,
                         track_position: rel,
                         book_position: position,
-                        playing,
+                        playing: want_play,
                     }
                 } else {
                     RemoteCommand::Seek {
@@ -951,49 +1194,260 @@ impl PlaybackController {
                         book_position: position,
                     }
                 });
-                None
+                NextAction::Done
             }
-            Source::Standby | Source::Demo => None,
+            Source::Standby | Source::Demo => NextAction::Done,
         };
-        let active = self.active.as_mut().expect("active playback");
+        match action {
+            NextAction::OpenLive(book_id, client, session, next) => {
+                self.cancel_pending_transition();
+                match self.open_track(&book_id, &client, &session, next, position) {
+                    Ok(replacement) => {
+                        self.apply_track_swap(
+                            next,
+                            replacement,
+                            position,
+                            want_play,
+                            previous_chapter,
+                            now,
+                        );
+                    }
+                    Err(error) => {
+                        self.fail_transition(error.to_string(), position, None);
+                    }
+                }
+                return;
+            }
+            NextAction::Failed(reason, failed_local) => {
+                self.fail_transition(reason, position, failed_local);
+                return;
+            }
+            NextAction::AsyncLocal(next) => {
+                self.start_async_local_transition(next, position, want_play, now);
+                return;
+            }
+            NextAction::Swap(next, replacement) => {
+                self.cancel_pending_transition();
+                self.apply_track_swap(
+                    next,
+                    replacement,
+                    position,
+                    want_play,
+                    previous_chapter,
+                    now,
+                );
+                return;
+            }
+            NextAction::Done => {
+                self.cancel_pending_transition();
+            }
+        }
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
         if let Source::Remote { tracks, track } = &mut active.source {
             *track = track_at_list(tracks, position);
         }
-        if let Some((next, replacement)) = replacement {
-            if playing {
-                replacement.play();
-            }
-            match &mut active.source {
-                Source::Live { track, player, .. }
-                | Source::PublicStream { track, player, .. }
-                | Source::Local { track, player, .. } => {
-                    *track = next;
-                    *player = replacement;
-                }
-                Source::Standby | Source::Remote { .. } | Source::Demo => unreachable!(),
-            }
-        }
-        if playing {
+        if want_play {
             active.listen.bank(active.position, self.rate);
             if let Some((_, last_pos)) = &mut active.listen.anchor {
                 *last_pos = position;
             }
         }
         active.position = position;
+        if want_play && !self.is_playing() {
+            self.start_transport(now);
+        }
         if self.chapter_index() != previous_chapter {
             self.publish_metadata();
         }
         self.publish_status();
     }
 
+    fn apply_track_swap(
+        &mut self,
+        next: usize,
+        replacement: Player,
+        position: f64,
+        want_play: bool,
+        previous_chapter: Option<usize>,
+        now: f64,
+    ) {
+        let was_playing = self.is_playing();
+        let rate = self.rate;
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if want_play {
+            replacement.play();
+        } else {
+            replacement.pause();
+        }
+        match &mut active.source {
+            Source::Live { track, player, .. }
+            | Source::PublicStream { track, player, .. }
+            | Source::Local { track, player, .. } => {
+                *track = next;
+                *player = replacement;
+            }
+            Source::Remote { .. } | Source::Standby | Source::Demo => unreachable!(),
+        }
+        if want_play {
+            active.listen.bank(active.position, rate);
+            if let Some((_, last_pos)) = &mut active.listen.anchor {
+                *last_pos = position;
+            } else if now.is_finite() {
+                active.listen.banked_wall = 0.0;
+                active.listen.anchor = Some((now, position));
+            }
+            active.transport = Transport::Playing { clock: now };
+        } else {
+            active.transport = Transport::Paused;
+        }
+        active.position = position;
+        self.maybe_prefetch_next_local();
+        if self.chapter_index() != previous_chapter {
+            self.publish_metadata();
+        }
+        if was_playing != want_play {
+            self.sync_watchdog();
+            self.apply_volume();
+            self.sync_motion_listener();
+        }
+        self.publish_status();
+    }
+
+    fn start_async_local_transition(
+        &mut self,
+        next: usize,
+        position: f64,
+        want_play: bool,
+        now: f64,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (next, want_play, now);
+            self.fail_transition(
+                "Local audio playback is not available in the browser.".into(),
+                position,
+                None,
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let previous_chapter = self.chapter_index();
+            let (book_id, target_track) = {
+                let Some(active) = &self.active else { return };
+                let Source::Local { tracks, .. } = &active.source else {
+                    return;
+                };
+                (active.book.id.clone(), tracks[next].clone())
+            };
+            let ready_prefetched = self
+                .prefetch
+                .as_ref()
+                .filter(|p| p.book_id == book_id && p.track_index == next)
+                .and_then(|p| p.try_ready_path());
+            if let Some(path) = ready_prefetched {
+                self.cancel_pending_transition();
+                self.prefetch = None;
+                let offset = target_track.start_offset;
+                match self.open_local_path(&path, (position - offset).max(0.0)) {
+                    Ok(replacement) => {
+                        self.apply_track_swap(
+                            next,
+                            replacement,
+                            position,
+                            want_play,
+                            previous_chapter,
+                            now,
+                        );
+                    }
+                    Err(err) => {
+                        let failed = FailedLocal {
+                            track: target_track,
+                            track_index: next,
+                            position,
+                            reason: err.clone(),
+                        };
+                        self.fail_transition(err, position, Some(failed));
+                    }
+                }
+                return;
+            }
+            self.cancel_pending_transition();
+            if let Some(active) = &self.active
+                && let Some(player) = active.source.player()
+            {
+                player.pause();
+            }
+            let joined_prefetch = self.prefetch.take().filter(|p| {
+                p.book_id == book_id && p.track_index == next && !p.has_finished_error()
+            });
+            let seq = self.transition_seq;
+            match local::spawn_local_transition(
+                seq,
+                next,
+                position,
+                want_play,
+                target_track.clone(),
+                joined_prefetch,
+                self.wake.clone(),
+            ) {
+                Ok(pending) => {
+                    self.pending_transition = Some(pending);
+                    if want_play && !self.is_playing() {
+                        self.start_transport(now);
+                    }
+                }
+                Err(err) => {
+                    let failed = FailedLocal {
+                        track: target_track,
+                        track_index: next,
+                        position,
+                        reason: err.clone(),
+                    };
+                    self.fail_transition(err, position, Some(failed));
+                }
+            }
+        }
+    }
+
+    fn effective_position(&self) -> f64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pending) = &self.pending_transition {
+            return pending.target_position;
+        }
+        self.position()
+    }
+
+    fn effective_track_index(&self) -> Option<usize> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pending) = &self.pending_transition {
+            return Some(pending.target_track);
+        }
+        self.track_index()
+    }
+
+    fn effective_chapter_index(&self) -> Option<usize> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pending) = &self.pending_transition {
+            return self
+                .active
+                .as_ref()
+                .and_then(|active| active.book.chapter_at(pending.target_position));
+        }
+        self.chapter_index()
+    }
+
     pub fn skip_back(&mut self) {
         self.sync_clock();
-        self.seek(self.position() - f64::from(self.skip.0));
+        self.seek(self.effective_position() - f64::from(self.skip.0));
     }
 
     pub fn skip_forward(&mut self) {
         self.sync_clock();
-        self.seek(self.position() + f64::from(self.skip.1));
+        self.seek(self.effective_position() + f64::from(self.skip.1));
     }
 
     pub fn set_skip(&mut self, skip: (u32, u32)) {
@@ -1026,13 +1480,16 @@ impl PlaybackController {
 
     pub fn prev_chapter(&mut self) {
         self.sync_clock();
-        let idx = self.chapter_index().unwrap_or(0).saturating_sub(1);
+        let idx = self
+            .effective_chapter_index()
+            .unwrap_or(0)
+            .saturating_sub(1);
         self.jump_to_chapter(idx);
     }
 
     pub fn next_chapter(&mut self) {
         self.sync_clock();
-        let next = self.chapter_index().map_or(0, |i| i + 1);
+        let next = self.effective_chapter_index().map_or(0, |i| i + 1);
         self.jump_to_chapter(next);
     }
 
@@ -1045,14 +1502,14 @@ impl PlaybackController {
 
     pub fn prev_track(&mut self) {
         self.sync_clock();
-        if let Some(idx) = self.track_index() {
+        if let Some(idx) = self.effective_track_index() {
             self.jump_to_track(idx.saturating_sub(1));
         }
     }
 
     pub fn next_track(&mut self) {
         self.sync_clock();
-        if let Some(idx) = self.track_index()
+        if let Some(idx) = self.effective_track_index()
             && idx + 1 < self.track_count()
         {
             self.jump_to_track(idx + 1);
@@ -1160,6 +1617,7 @@ impl PlaybackController {
         };
         if !self.is_playing()
             || (!visible && self.watchdog.is_some())
+            || self.is_transitioning()
             || active
                 .source
                 .player()
@@ -1170,6 +1628,84 @@ impl PlaybackController {
         let due = now
             + ((active.position.floor() + 1.0 - active.position) / f64::from(self.rate)).max(0.05);
         Some(timer.map_or(due, |timer| timer.min(due)))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_pending_transition(&mut self, now: f64) -> bool {
+        let ready = {
+            let Some(pending) = &self.pending_transition else {
+                return false;
+            };
+            pending
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        };
+        let Some(result) = ready else {
+            return false;
+        };
+        let Some(pending) = self.pending_transition.take() else {
+            return false;
+        };
+        if result.seq != pending.seq || result.seq != self.transition_seq {
+            return false;
+        }
+        let target_pos = pending.target_position;
+        let target_track = pending.target_track;
+        let want_play = pending.want_play;
+        let previous_chapter = self.chapter_index();
+        let track_meta = {
+            let Some(active) = &self.active else {
+                return false;
+            };
+            let Source::Local { tracks, .. } = &active.source else {
+                return false;
+            };
+            tracks.get(target_track).cloned()
+        };
+        let Some(track_meta) = track_meta else {
+            return false;
+        };
+        match result.outcome {
+            Ok(path) => {
+                let offset = track_meta.start_offset;
+                match self.open_local_path(&path, (target_pos - offset).max(0.0)) {
+                    Ok(replacement) => {
+                        self.apply_track_swap(
+                            target_track,
+                            replacement,
+                            target_pos,
+                            want_play,
+                            previous_chapter,
+                            now,
+                        );
+                        true
+                    }
+                    Err(err) => {
+                        let failed = FailedLocal {
+                            track: track_meta,
+                            track_index: target_track,
+                            position: target_pos,
+                            reason: err.clone(),
+                        };
+                        self.fail_transition(err, target_pos, Some(failed));
+                        true
+                    }
+                }
+            }
+            Err(err) if err == "cancelled" => false,
+            Err(err) => {
+                let failed = FailedLocal {
+                    track: track_meta,
+                    track_index: target_track,
+                    position: target_pos,
+                    reason: err.clone(),
+                };
+                self.fail_transition(err, target_pos, Some(failed));
+                true
+            }
+        }
     }
 
     pub fn poll_tick(&mut self, now: f64) -> Tick {
@@ -1187,14 +1723,20 @@ impl PlaybackController {
         if self.motion.poll_platform(now) {
             self.reset_sleep_timer_by_shake(now);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let transition_settled = self.poll_pending_transition(now);
+        #[cfg(target_arch = "wasm32")]
+        let transition_settled = false;
+        let transitioning = self.is_transitioning();
         let Some(active) = &mut self.active else {
             return Tick::default();
         };
         let mut track_end = None;
-        let mut failed_reason = None;
-        let mut failed_file = None;
+        let mut failed_live = None;
+        let mut failed_public = None;
+        let mut failed_local = None;
         let mut pause_ready = false;
-        if let Transport::Playing { clock } = &mut active.transport {
+        if !transitioning && let Transport::Playing { clock } = &mut active.transport {
             match &active.source {
                 Source::Demo => {
                     active.position = (active.position
@@ -1230,7 +1772,7 @@ impl PlaybackController {
                         PollOutcome::Position(pos) => active.position = pos,
                         PollOutcome::Ended(next) => track_end = Some(next),
                         PollOutcome::PauseReady => pause_ready = true,
-                        PollOutcome::Failed(msg) => failed_reason = Some(msg),
+                        PollOutcome::Failed(msg) => failed_live = Some((*track, msg)),
                         PollOutcome::None => {}
                     }
                 }
@@ -1251,7 +1793,7 @@ impl PlaybackController {
                         PollOutcome::Position(pos) => active.position = pos,
                         PollOutcome::Ended(next) => track_end = Some(next),
                         PollOutcome::PauseReady => pause_ready = true,
-                        PollOutcome::Failed(msg) => failed_reason = Some(msg),
+                        PollOutcome::Failed(msg) => failed_public = Some(msg),
                         PollOutcome::None => {}
                     }
                 }
@@ -1272,53 +1814,87 @@ impl PlaybackController {
                         PollOutcome::Ended(next) => track_end = Some(next),
                         PollOutcome::PauseReady => pause_ready = true,
                         PollOutcome::Failed(msg) => {
-                            if crate::playable::is_unplayable_reason(&msg) {
-                                failed_file = Some(tracks[*track].clone());
-                            }
-                            failed_reason = Some(msg);
+                            failed_local = Some((tracks[*track].clone(), *track, msg));
                         }
                         PollOutcome::None => {}
                     }
                 }
             }
         }
-        if let Some(reason) = failed_reason {
-            self.error = Some(reason);
-            if let Some(file) = failed_file {
-                self.failed_track = Some(file);
+        if let Some((track_idx, reason)) = failed_live {
+            #[cfg(not(target_arch = "wasm32"))]
+            let recovered = self.recover_failed_live_cache(track_idx, &reason);
+            #[cfg(target_arch = "wasm32")]
+            let recovered = {
+                let _ = track_idx;
+                false
+            };
+            if !recovered {
+                let pos = self.position();
+                self.fail_transition(reason, pos, None);
             }
-            active.listen.bank(active.position, self.rate);
-            active.transport = Transport::Paused;
+        } else if let Some(reason) = failed_public {
+            let pos = self.position();
+            self.fail_transition(reason, pos, None);
+        } else if let Some((track, track_idx, reason)) = failed_local {
+            let pos = self.position();
+            if crate::playable::is_unplayable_reason(&reason) {
+                self.failed_track = Some(track.clone());
+            }
+            self.fail_transition(
+                reason.clone(),
+                pos,
+                Some(FailedLocal {
+                    track,
+                    track_index: track_idx,
+                    position: pos,
+                    reason,
+                }),
+            );
         } else if pause_ready {
-            active.listen.bank(active.position, self.rate);
-            active.transport = Transport::Paused;
+            self.pause_transport_only();
         }
-        if let Some(next) = track_end {
-            active.position = next.unwrap_or(active.book.duration);
-        }
-        let timer_end = match active.timer {
-            Timer::Off => false,
-            Timer::Minutes { due, .. } => now >= due,
-            Timer::Chapters { end, .. } | Timer::Book { end } => active.position >= end,
-        };
-        if timer_end {
-            if let Timer::Chapters { end, .. } | Timer::Book { end } = active.timer {
-                active.position = end;
-            }
-            active.timer = Timer::Off;
-        }
-        let end = active.book.duration > 0.0
-            && active.position >= active.book.duration
-            && !matches!(active.source, Source::Remote { .. });
-        let slept = timer_end && self.is_playing();
-        if timer_end || (end && self.is_playing()) {
-            let target = self.position();
-            self.pause();
-            if timer_end || end {
+        let mut slept = false;
+        if let Some(active) = &mut self.active {
+            let check_pos = match track_end {
+                Some(Some(next)) => next,
+                Some(None) => active.book.duration,
+                None => active.position,
+            };
+            let timer_end = match active.timer {
+                Timer::Off => false,
+                Timer::Minutes { due, .. } => now >= due,
+                Timer::Chapters { end, .. } | Timer::Book { end } => check_pos >= end,
+            };
+            if timer_end {
+                if let Timer::Chapters { end, .. } | Timer::Book { end } = active.timer {
+                    active.position = end;
+                }
+                active.timer = Timer::Off;
+                slept = self.is_playing();
+                let target = self.position();
+                self.pause();
+                self.seek(target);
+            } else if let Some(None) = track_end {
+                active.position = active.book.duration;
+                let end = active.book.duration > 0.0 && active.position >= active.book.duration;
+                if end && self.is_playing() {
+                    let target = self.position();
+                    self.pause();
+                    self.seek(target);
+                }
+            } else if let Some(Some(next)) = track_end {
+                let want_play = self.is_playing();
+                self.seek_or_reopen(next, false, want_play, now);
+            } else if !matches!(active.source, Source::Remote { .. })
+                && active.book.duration > 0.0
+                && active.position >= active.book.duration
+                && self.is_playing()
+            {
+                let target = self.position();
+                self.pause();
                 self.seek(target);
             }
-        } else if let Some(Some(next)) = track_end {
-            self.seek(next);
         }
         if self
             .active
@@ -1336,9 +1912,6 @@ impl PlaybackController {
             self.is_fading(),
             self.motion_capability(),
         );
-        if before.0 != after.0 {
-            self.publish_status();
-        }
         let playing = self.is_playing();
         let rate = self.rate;
         if let Some(active) = &mut self.active
@@ -1348,15 +1921,68 @@ impl PlaybackController {
         }
         self.sync_watchdog();
         Tick {
-            status: before != after || previous_error != self.error.is_some(),
+            status: transition_settled || before != after || previous_error != self.error.is_some(),
             second: second != self.position().floor(),
             slept,
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn recover_failed_live_cache(&mut self, track_index: usize, reason: &str) -> bool {
+        if crate::playable::is_device_error(reason) {
+            return false;
+        }
+        let Some(active) = &self.active else {
+            return false;
+        };
+        let Source::Live {
+            client,
+            session,
+            player,
+            ..
+        } = &active.source
+        else {
+            return false;
+        };
+        if !matches!(player.source(), hobel::MediaSource::File(_)) {
+            return false;
+        }
+        let book_id = active.book.id.clone();
+        if self.cached_stream_retried.as_ref() == Some(&(book_id.clone(), track_index)) {
+            return false;
+        }
+        let Some(track_meta) = session.audio_tracks.get(track_index).cloned() else {
+            return false;
+        };
+        let position = active.position;
+        let client = client.clone();
+        self.cached_stream_retried = Some((book_id.clone(), track_index));
+        if let Some((_, path, remove_folder)) = self.files.mark_track_invalid(&book_id, track_index)
+        {
+            let files = self.files.clone();
+            let id = book_id.clone();
+            let _ = hobel::task::spawn("openaudible-invalidate-cache", move || {
+                files.commit_track_invalidation(&id, path, remove_folder);
+            });
+        }
+        self.failed_cached = Some((book_id, track_index, reason.to_owned()));
+        let Ok(replacement) = self.open_stream_track(&client, &track_meta, position) else {
+            return false;
+        };
+        replacement.play();
+        if let Some(Active {
+            source: Source::Live { player, .. },
+            ..
+        }) = &mut self.active
+        {
+            *player = replacement;
+        }
+        true
+    }
+
     fn open_track(
-        &self,
-        book_id: &str,
+        &mut self,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] book_id: &str,
         client: &Client,
         session: &PlaySession,
         track_index: usize,
@@ -1367,16 +1993,38 @@ impl PlaybackController {
                 "Track index out of range.".to_string(),
             ));
         };
+        #[cfg(not(target_arch = "wasm32"))]
         if self.files.matches_session(book_id, &session.audio_tracks)
             && let Some(path) = self.files.cached_track(book_id, track_index)
         {
-            return self
-                .open_local_path(
-                    &path.to_string_lossy(),
-                    (position - track.start_offset).max(0.0),
-                )
-                .map_err(crate::api::Error::from);
+            match self.open_local_path(
+                &path.to_string_lossy(),
+                (position - track.start_offset).max(0.0),
+            ) {
+                Ok(player) => return Ok(player),
+                Err(err) => {
+                    if let Some((_, file_path, remove_folder)) =
+                        self.files.mark_track_invalid(book_id, track_index)
+                    {
+                        let files = self.files.clone();
+                        let id = book_id.to_owned();
+                        let _ = hobel::task::spawn("openaudible-invalidate-cache", move || {
+                            files.commit_track_invalidation(&id, file_path, remove_folder);
+                        });
+                    }
+                    self.failed_cached = Some((book_id.to_owned(), track_index, err));
+                }
+            }
         }
+        self.open_stream_track(client, track, position)
+    }
+
+    fn open_stream_track(
+        &self,
+        client: &Client,
+        track: &AudioTrack,
+        position: f64,
+    ) -> Result<Player, crate::api::Error> {
         let stream = client.stream(&track.content_url)?;
         #[cfg(not(target_arch = "wasm32"))]
         let player = Player::request(stream.url)
@@ -1438,6 +2086,13 @@ impl PlaybackController {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let meta = std::fs::metadata(path)
+                .map_err(|e| format!("Could not open audio file {path}: {e}"))?;
+            if !meta.is_file() {
+                return Err(format!("Audio path is not a file: {path}"));
+            }
+            std::fs::File::open(path)
+                .map_err(|e| format!("Could not open audio file {path}: {e}"))?;
             let player = Player::audio(hobel::MediaSource::File(PathBuf::from(path)));
             if let Some(wake) = &self.wake {
                 player.set_waker(wake.clone());

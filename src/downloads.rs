@@ -680,6 +680,61 @@ mod disk {
                 Outcome::Ok => self.save_locked(book_id),
             }
         }
+        /// Marks `track` incomplete in memory so it is never reopened while invalidation flushes.
+        /// Returns `(pinned, file_to_remove, remove_folder)` when `track` was previously complete.
+        pub(crate) fn mark_track_invalid(
+            &self,
+            book_id: &str,
+            track: usize,
+        ) -> Option<(bool, Option<PathBuf>, bool)> {
+            let folder = self.folder(book_id);
+            let mut books = self.lock();
+            let manifest = books.get_mut(book_id)?;
+            let pinned = manifest.pinned;
+            let file = manifest.tracks.get_mut(track)?;
+            if !file.complete {
+                return None;
+            }
+            file.complete = false;
+            file.part_size = 0;
+            let path = folder.map(|f| f.join(&file.file));
+            let remove_folder = !pinned
+                && manifest
+                    .tracks
+                    .iter()
+                    .all(|t| !t.complete && t.part_size == 0);
+            if remove_folder {
+                books.remove(book_id);
+            }
+            Some((pinned, path, remove_folder))
+        }
+
+        /// Deletes an invalidated track file from disk and persists the updated manifest.
+        pub(crate) fn commit_track_invalidation(
+            &self,
+            book_id: &str,
+            path: Option<PathBuf>,
+            remove_folder: bool,
+        ) {
+            let _guard = self
+                .publication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(file) = path
+                && !self.live_track_paths().contains(&file)
+            {
+                let _ = fs::remove_file(file);
+            }
+            if remove_folder {
+                if let Some(folder) = self.folder(book_id)
+                    && !self.lock().contains_key(book_id)
+                {
+                    let _ = fs::remove_dir_all(folder);
+                }
+            } else {
+                let _ = self.save_locked(book_id);
+            }
+        }
 
         pub(crate) fn evict_tracks(&self, victims: &[(String, usize)]) -> EvictionPlan {
             let mut plan = EvictionPlan::default();

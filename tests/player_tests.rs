@@ -603,3 +603,79 @@ fn sleep_fade_extend_near_expiry_motion_disable_and_settings_persistence() {
     assert_eq!(saved["sleep_fade_out"], serde_json::Value::Bool(true));
     assert_eq!(saved["sleep_shake_reset"], serde_json::Value::Bool(false));
 }
+
+#[test]
+fn removed_local_file_after_selection_keeps_position_pauses_once_and_retries() {
+    let dir = TempAudio::new();
+    let f0 = dir.write_wav("01.wav", 6.0);
+    let f1 = dir.write_wav("02.wav", 6.0);
+    let mut app = sized("now-playing", (390.0, 844.0));
+    let f1_for_play = f1.clone();
+    app.runtime_mut().update(move |s, tx| {
+        let mut book = s.player.book().unwrap().clone();
+        book.id = "local-test:two".into();
+        book.source_kind = open_audible::sources::SourceKind::Local;
+        book.duration = 12.0;
+        book.chapters.clear();
+        book.chapter_count = 0;
+        let tracks = vec![
+            open_audible::local::LocalTrack::from_persisted(
+                f0.clone(),
+                None,
+                "File 1".into(),
+                0.0,
+                6.0,
+                None,
+                None,
+                Some(true),
+            ),
+            open_audible::local::LocalTrack::from_persisted(
+                f1_for_play,
+                None,
+                "File 2".into(),
+                6.0,
+                6.0,
+                None,
+                None,
+                Some(true),
+            ),
+        ];
+        s.player
+            .play_local_book(book, tracks, f0, 0, Some(4.0), tx.clock())
+            .unwrap();
+        s.playback_changed(tx);
+    });
+    app.settle();
+    assert!(app.state().player.is_playing());
+    let pos_before_jump = app.state().player.position();
+
+    // Remove the second file after selection, then transition to it.
+    std::fs::remove_file(&f1).unwrap();
+    app.tap_key("now-next-track");
+    app.settle();
+
+    assert!(!app.state().player.is_playing());
+    let paused_pos = app.state().player.position();
+    assert!(app.state().player.error.is_some());
+    assert!(
+        paused_pos >= pos_before_jump && paused_pos < 6.0,
+        "failed transition must keep position on track 0, got {paused_pos}"
+    );
+    assert_eq!(app.state().player.retry_position(), 6.0);
+
+    // Advancing polls must not loop, move position, or falsely report playing.
+    app.advance(2.0);
+    app.settle();
+    assert!(!app.state().player.is_playing());
+    assert!(app.state().player.error.is_some());
+    assert_eq!(app.state().player.position(), paused_pos);
+
+    // Restore the file and tap Play to retry from the saved target.
+    dir.write_wav("02.wav", 6.0);
+    app.tap_key("now-play");
+    app.settle();
+    assert!(app.state().player.error.is_none());
+    assert!(app.state().player.is_playing());
+    assert_eq!(app.state().player.track_index(), Some(1));
+    assert!(app.state().player.position() >= 6.0);
+}

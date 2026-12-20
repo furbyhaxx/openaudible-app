@@ -741,6 +741,9 @@ impl State {
             self.downloads.evicted_in_window.clear();
             return;
         };
+        if self.downloads.failed.contains_key(&book.id) {
+            return;
+        }
         let (book, id, tracks) = (book.clone(), book.id.clone(), tracks.to_vec());
         if self
             .downloads
@@ -1114,6 +1117,37 @@ impl State {
         let plan = self.downloads.store.evict_tracks(&victims);
         self.apply_eviction(plan);
     }
+    pub(super) fn invalidate_downloaded_track(
+        &mut self,
+        book_id: &str,
+        track: usize,
+        reason: &str,
+    ) {
+        if let Some((pinned, path, remove_folder)) =
+            self.downloads.store.mark_track_invalid(book_id, track)
+        {
+            let store = self.downloads.store.clone();
+            let save_id = book_id.to_owned();
+            if self.ui_dispatcher().is_some() {
+                background("download-invalidate", async move {
+                    store.commit_track_invalidation(&save_id, path, remove_folder);
+                });
+            } else {
+                store.commit_track_invalidation(&save_id, path, remove_folder);
+            }
+            if pinned {
+                self.downloads
+                    .failed
+                    .insert(book_id.to_owned(), reason.to_owned());
+            } else {
+                self.downloads
+                    .evicted_in_window
+                    .insert((book_id.to_owned(), track));
+                self.downloads.around = None;
+            }
+        }
+    }
+
     /// Plays a fully downloaded server book from disk, with or without a network.
     pub(super) fn play_downloaded(
         &mut self,
@@ -1172,6 +1206,19 @@ impl State {
             .unwrap_or(0);
         let path = tracks[index].path.clone();
         let id = book.id.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        if !super::network::local_file_intact(&tracks[index]) {
+            let error = format!("Downloaded audio file is missing or incomplete: {path}");
+            self.invalidate_downloaded_track(&id, index, &error);
+            if self.network_status.online() && self.client_for(&book.source_id).is_some() {
+                return false;
+            }
+            if self.is_loaded(&id) {
+                self.player.set_error_paused(error.clone(), Some(position));
+            }
+            self.toast(error, tx);
+            return true;
+        }
         if store.touch_track(&id, index, now_ms()) {
             let store_save = store.clone();
             let save_id = id.clone();
@@ -1195,8 +1242,16 @@ impl State {
                 true
             }
             Err(error) => {
-                self.toast(error, tx);
-                true
+                self.invalidate_downloaded_track(&id, index, &error);
+                if self.network_status.online() && self.client_for(&book.source_id).is_some() {
+                    false
+                } else {
+                    if self.is_loaded(&id) {
+                        self.player.set_error_paused(error.clone(), Some(position));
+                    }
+                    self.toast(error, tx);
+                    true
+                }
             }
         }
     }

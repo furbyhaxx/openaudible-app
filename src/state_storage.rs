@@ -825,9 +825,9 @@ impl State {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if rev > prefs.prefs_revision {
-                    prefs.prefs_revision = rev;
                     match prefs.prefs.set("settings", &settings) {
                         Ok(()) => {
+                            prefs.prefs_revision = rev;
                             if prefs.prefs.is_persistent() {
                                 prefs.prefs_writes += 1;
                             }
@@ -1093,9 +1093,9 @@ impl State {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if revision > prefs.prefs_revision {
-                prefs.prefs_revision = revision;
                 match prefs.prefs.set("settings", &settings) {
                     Ok(()) => {
+                        prefs.prefs_revision = revision;
                         if prefs.prefs.is_persistent() {
                             prefs.prefs_writes += 1;
                         }

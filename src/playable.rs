@@ -87,6 +87,20 @@ pub fn is_unplayable_reason(reason: &str) -> bool {
     DECODE.iter().any(|marker| reason.contains(marker))
 }
 
+/// Whether `reason` is an audio output device failure rather than a missing or damaged file.
+pub fn is_device_error(reason: &str) -> bool {
+    let reason = reason.to_ascii_lowercase();
+    [
+        "audio output",
+        "output device",
+        "audio device",
+        "pulseaudio",
+        "alsa",
+    ]
+    .iter()
+    .any(|marker| reason.contains(marker))
+}
+
 /// True when the file's size or mtime no longer matches the hidden stamp.
 pub fn changed(saved: &FileStamp, size: Option<u64>, modified_ms: Option<u64>) -> bool {
     stamp_field_changed(saved.size, size) || stamp_field_changed(saved.modified_ms, modified_ms)

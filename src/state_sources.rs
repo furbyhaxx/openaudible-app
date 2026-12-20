@@ -75,8 +75,7 @@ impl State {
         self.stop_source_events(id);
         self.detail_seq += 1;
         self.detail_loading = None;
-        self.play_seq += 1;
-        self.play_loading = None;
+        self.cancel_play_request();
         self.close_source_active_session(id);
         self.teardown_receiver_for_source(id, 0.0);
         if self.player.book().is_some_and(|b| b.source_id == id) {

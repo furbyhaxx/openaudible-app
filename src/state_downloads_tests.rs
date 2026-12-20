@@ -651,6 +651,246 @@ fn offline_play_persists_track_recency_to_manifest() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn downloaded_book_plays_without_credentials_and_recovers_from_corrupt_track() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn wav_bytes(seconds: f64) -> Vec<u8> {
+        let sample_rate: u32 = 8_000;
+        let samples = (f64::from(sample_rate) * seconds).round() as u32;
+        let data_bytes = samples * 2;
+        let mut out = Vec::with_capacity(44 + data_bytes as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16_u32.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        out.extend_from_slice(&2_u16.to_le_bytes());
+        out.extend_from_slice(&16_u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_bytes.to_le_bytes());
+        out.resize(44 + data_bytes as usize, 0);
+        out
+    }
+
+    // 1. Complete download plays offline with no credentials (`server_sessions` empty).
+    let root = temp_root("no-creds-offline");
+    let mut book = server_book("srv-1:dl-book", "Downloaded", 12.0);
+    book.chapters = vec![crate::model::Chapter {
+        id: 0,
+        start: 0.0,
+        end: 12.0,
+        title: "Ch 1".into(),
+    }];
+    book.chapter_count = 1;
+    let mut state = seeded_state(&root, vec![book.clone()], NetworkStatus::unknown());
+    state.server_sessions.clear();
+    let wav = wav_bytes(6.0);
+    let tracks: Vec<RemoteTrack> = (0..2)
+        .map(|i| RemoteTrack {
+            content_url: format!("/api/items/dl-book/file/{i}"),
+            start_offset: i as f64 * 6.0,
+            duration: 6.0,
+            mime_type: "audio/wav".into(),
+            size: wav.len() as u64,
+        })
+        .collect();
+    assert!(state.downloads.store.track_book(&book, &tracks, true, 10));
+    for idx in 0..2 {
+        let (_, dest) = state.downloads.store.part_and_final(&book.id, idx).unwrap();
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, &wav).unwrap();
+        state
+            .downloads
+            .store
+            .finish_track(&book.id, idx, wav.len() as u64)
+            .unwrap();
+    }
+
+    let mut app = TestApp::phone(state, spec().view);
+    app.runtime_mut().update(|s, tx| {
+        s.play_book("srv-1:dl-book", Some(1.0), tx);
+    });
+    app.settle();
+    assert!(app.state().player.is_playing());
+    assert!(app.state().player.error.is_none());
+
+    // 2. Delete track 1 while offline with no credentials: transition invalidates track 1, stays paused, keeps position.
+    let track1_path = app
+        .state()
+        .downloads
+        .store
+        .cached_track("srv-1:dl-book", 1)
+        .unwrap();
+    std::fs::remove_file(&track1_path).unwrap();
+    app.runtime_mut().update(|s, tx| {
+        s.player.seek(7.0);
+        s.playback_changed(tx);
+    });
+    app.settle();
+    assert!(!app.state().player.is_playing());
+    assert!(app.state().player.error.is_some());
+    assert!(
+        app.state()
+            .downloads
+            .store
+            .cached_track("srv-1:dl-book", 1)
+            .is_none()
+    );
+    assert!(
+        !app.state()
+            .downloads
+            .store
+            .manifest("srv-1:dl-book")
+            .unwrap()
+            .complete()
+    );
+    let _ = std::fs::remove_dir_all(&root);
+
+    // 3. Online with credentials and a corrupt (missing) track 0: invalidates and falls back to streaming.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server_url = format!("http://127.0.0.1:{port}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let saw_play = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let saw_play_bg = saw_play.clone();
+    let wav_for_srv = wav.clone();
+    let srv_thread = std::thread::spawn(move || {
+        while !stop_bg.load(std::sync::atomic::Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    if first.starts_with("POST /api/items/dl-book/play") {
+                        saw_play_bg.store(true, std::sync::atomic::Ordering::Release);
+                        let body = serde_json::json!({
+                            "id": "sess-fallback",
+                            "libraryItemId": "dl-book",
+                            "currentTime": 0.0,
+                            "duration": 12.0,
+                            "audioTracks": [
+                                {
+                                    "index": 0,
+                                    "startOffset": 0.0,
+                                    "duration": 6.0,
+                                    "title": "T0",
+                                    "contentUrl": "/api/items/dl-book/file/0",
+                                    "mimeType": "audio/wav"
+                                },
+                                {
+                                    "index": 1,
+                                    "startOffset": 6.0,
+                                    "duration": 6.0,
+                                    "title": "T1",
+                                    "contentUrl": "/api/items/dl-book/file/1",
+                                    "mimeType": "audio/wav"
+                                }
+                            ],
+                            "chapters": [{"id": 0, "start": 0.0, "end": 12.0, "title": "Ch 1"}]
+                        })
+                        .to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if first.starts_with("GET /api/items/dl-book/file/0") {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            wav_for_srv.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&wav_for_srv);
+                    } else {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        );
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let root = temp_root("corrupt-online");
+    let mut state = seeded_state(&root, vec![book.clone()], wifi());
+    state.server_sources[0].server = server_url.clone();
+    state.server_sessions.get_mut("srv-1").unwrap().server = server_url;
+    assert!(state.downloads.store.track_book(&book, &tracks, true, 10));
+    for idx in 0..2 {
+        let (_, dest) = state.downloads.store.part_and_final(&book.id, idx).unwrap();
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, &wav).unwrap();
+        state
+            .downloads
+            .store
+            .finish_track(&book.id, idx, wav.len() as u64)
+            .unwrap();
+    }
+    // Overwrite track 0 with corrupt bytes of matching size so async playback fails and falls back.
+    let track0_path = state
+        .downloads
+        .store
+        .cached_track("srv-1:dl-book", 0)
+        .unwrap();
+    std::fs::write(&track0_path, vec![b'X'; wav.len()]).unwrap();
+
+    let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+    state.storage.test_ui = Some(ui_tx);
+    let cell = std::sync::Mutex::new(Some(state));
+    let app_builder = hobel::App::new(crate::spec());
+    let handle = app_builder.handle();
+    let app_builder = app_builder.init(move || {
+        let mut s = cell.lock().unwrap().take().unwrap();
+        s.handle = Some(handle.clone());
+        s
+    });
+    let mut app = TestApp::from_app(app_builder);
+    app.settle();
+    app.runtime_mut().update(|s, tx| {
+        s.play_book("srv-1:dl-book", Some(1.5), tx);
+    });
+    for _ in 0..50 {
+        while let Ok(cb) = ui_rx.try_recv() {
+            app.runtime_mut().update(|s, tx| cb(s, tx));
+        }
+        app.settle();
+        if saw_play.load(std::sync::atomic::Ordering::Acquire) && app.state().player.is_playing() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    let _ = srv_thread.join();
+
+    assert!(saw_play.load(std::sync::atomic::Ordering::Acquire));
+    assert!(app.state().player.is_playing());
+    assert!(
+        app.state()
+            .downloads
+            .store
+            .cached_track("srv-1:dl-book", 0)
+            .is_none(),
+        "failed={:?} manifest={:?}",
+        app.state().downloads.failed,
+        app.state().downloads.store.manifest("srv-1:dl-book"),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 pub mod live_tests {
     use std::sync::atomic::AtomicBool;
 

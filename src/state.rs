@@ -249,6 +249,7 @@ pub struct State {
     connection_seq: u64,
     detail_seq: u64,
     play_seq: u64,
+    play_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     toast_seq: u64,
     toast_due: f64,
     stats_clock: crate::stats::StatsClock,
@@ -389,6 +390,7 @@ impl Default for State {
             connection_seq: 0,
             detail_seq: 0,
             play_seq: 0,
+            play_cancel: None,
             toast_seq: 0,
             toast_due: 0.0,
             stats_clock: crate::stats::StatsClock::system(),
@@ -421,7 +423,8 @@ fn initial_nav() -> TabNav<AppTab, Route> {
 impl State {
     pub fn setup(&mut self, wake: Waker) {
         self.images = ImageCache::new(wake.clone());
-        self.cover_wake = Some(wake);
+        self.cover_wake = Some(wake.clone());
+        self.player.set_wake_if_unset(wake);
     }
 
     pub fn on_visibility(&mut self, visible: bool) {
@@ -765,12 +768,6 @@ impl State {
 
     pub fn toggle_play(&mut self, tx: &mut Tx) {
         self.cancel_play_request();
-        if self.player.error.is_some()
-            && let Some(id) = self.player.book().map(|book| book.id.clone())
-        {
-            self.play_book(&id, Some(self.player.position()), tx);
-            return;
-        }
         if !self.player.is_playing() {
             self.resume_playback(tx);
             return;
@@ -783,6 +780,18 @@ impl State {
 
     pub fn resume_playback(&mut self, tx: &mut Tx) {
         self.cancel_play_request();
+        if self.player.error.is_some()
+            && let Some(id) = self.player.book().map(|book| book.id.clone())
+        {
+            let target = self.player.retry_position();
+            if self.book(&id).is_some() {
+                self.play_book(&id, Some(target), tx);
+            } else {
+                self.player.retry(tx.clock());
+                self.playback_changed(tx);
+            }
+            return;
+        }
         if self.player.is_standby()
             && let Some(id) = self.player.book().map(|book| book.id.clone())
         {
@@ -850,6 +859,18 @@ impl State {
     }
 
     pub fn playback_changed(&mut self, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((book_id, track_idx, reason)) = self.player.take_failed_cached() {
+            self.invalidate_downloaded_track(&book_id, track_idx, &reason);
+        }
+        if let Some(failed) = self.player.take_failed_local() {
+            let _ = self.player.take_failed_track();
+            if !self.handle_failed_local(failed, tx)
+                && let Some(err) = self.player.error.clone()
+            {
+                self.toast(err, tx);
+            }
+        }
         self.last_mono_clock = tx.clock();
         self.account_listening_at(tx.clock(), true);
         if self.player.is_playing() {
@@ -1037,12 +1058,23 @@ impl State {
             return true;
         }
         let mut changed = tick.status | receiver_changed;
-        if !had_error && let Some(err) = self.player.error.clone() {
-            self.toast(err, tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((book_id, track_idx, reason)) = self.player.take_failed_cached() {
+            self.invalidate_downloaded_track(&book_id, track_idx, &reason);
             changed = true;
         }
-        if let Some(track) = self.player.take_failed_track() {
-            self.verify_failed_track(track);
+        let mut recovered = false;
+        if let Some(failed) = self.player.take_failed_local() {
+            let _ = self.player.take_failed_track();
+            recovered = self.handle_failed_local(failed, tx);
+            changed = true;
+        }
+        if !recovered
+            && !had_error
+            && let Some(err) = self.player.error.clone()
+        {
+            self.toast(err, tx);
+            changed = true;
         }
         self.sample_listening(now);
         if self.account_listening_at(now, true) {
@@ -1186,7 +1218,7 @@ impl State {
         self.source_requests.clear();
         self.stale_server_sources.clear();
         self.detail_seq += 1;
-        self.play_seq += 1;
+        self.cancel_play_request();
         self.pending_link = None;
         self.nav = initial_nav();
         self.books = Arc::default();
@@ -1205,7 +1237,6 @@ impl State {
         self.swipe_rows.clear();
         self.swipe_lru.clear();
         self.detail_loading = None;
-        self.play_loading = None;
         self.search = TextEdit::new("");
         self.browse = BrowseState::default();
         self.filter = BookFilter::All;
