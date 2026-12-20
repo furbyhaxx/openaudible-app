@@ -43,4 +43,21 @@ Linux x86_64 debug build on devsrv01, Docker `open-audible-desktop:trixie`, 1280
 | B-0009 | Separate `secret-tool` processes store, look up and clear a disposable value | **pass** for Secret Service availability. Account restoration after app restart still needs a connected lab. |
 | B-0070 | Tab twice with Orca active, before playing any book | **pass** for service activation: AT-SPI listed the app and Orca. Speech Dispatcher used eSpeak NG. Four seconds of monitor capture had RMS 0.058369. Exact spoken labels and order remain unverified. |
 
-Hobel backlog at `58ee4e6cc`: B-0042 focus result, B-0043 interruption acknowledgement, B-0044 metadata clock and B-0045 system bar icon contrast. These are framework IDs, separate from this plan’s numbering.
+## 0.1.16 release candidate
+
+Hobel `2b39f5630` (v0.0.22) implements framework B-0042–0045. Framework and application IDs are independent. The merged Android JVM suite passed, as did 13 session tests and the Android cross-check. The initial app gate ran 334 native tests with required ABS credentials. Focused reruns after fixes included 69 playback, session and UI cases, 60 API, progress, podcast, session and event cases and 55 playback and caller cases. These sets overlap.
+
+The reverse run used ABS 2.38.0, QA Chaptered With Art, English, Linux 390×844, Chrome 390×844 and API 37 x86_64 1080×2400 (captures scaled). Native clients used debug builds. Chrome used a release bundle. [Connected desktop checks](desktopqa.md) used a separate container.
+
+| Surface and state | Observed |
+|---|---|
+| Linux merged local + server, light | **pass**: 9 local and 6 server entries became 12 rows. One search result for Chaptered. PulseAudio monitor measured −21.1 dB mean. Space paused at ABS 2.885 s. |
+| Chrome and Android, light | **pass**: [Chrome paused](rc16-browser.webp) at ABS 5.390 s. Android reported PLAYING at 5390 ms. Denying TAKE_AUDIO_FOCUS first left ABS unchanged with no Playing session. |
+| Linux dark, sync off | **pass**: playback and seek reached [Chapter Two](rc16-localoff.webp) while ABS stayed at 9.586 s. After enabling sync, [Continue](rc16-resumeLinux.webp) accepted Android’s 35.937 s. Linux paused in [Chapter Two](rc16-continued.webp) at ABS 36.382 s. |
+| Android transient focus | **pass after fix**: a second app requested GAIN_TRANSIENT. Initially gain paused immediately because a live session blocked a position read. On retest pause at 8337 ms resumed at 8345 ms. Explicit Pause during the next interruption stayed at 9586 ms. `tests/android_playback.sh --focus` passed asleep, including audio output and simulated route loss. |
+| Android screen off | **pass for commands**: Next reported Chapter Two at 20000 ms. Fast-forward reported Chapter Three at 50414 ms and rewind Chapter Two at 35414 ms. ABS marked finished at 50.414 s and the app paused for a conflict. This does not prove uninterrupted playback across the server’s finish threshold. |
+| Android downloaded, restart offline | **pass**: [Continue](rc16-reconnected.webp) chose 42 s over the 20 s replay. On another offline restart [Stay](rc16-finalconflict.webp) chose 43 s over a remote finish. ABS initially reset an explicit unfinish to zero. After the API fix it returned 43.554739229 s and isFinished=false. |
+| Android gesture navigation | **pass**: [dark app, light OS](rc16-dark.webp), [light app, dark OS](rc16-light.webp), [automatic restored](rc16-auto.webp). No pre-30 phone image installed. |
+| Linux Tab, light | **pass**: visible focus on the [first choice](rc16-focusL.webp) and [Speed](rc16-secondary.webp). Space opened the folder form. |
+
+A Linux decoder logged an end-of-stream seek at natural completion. The final player stops without seeking back to EOF. R8 warned about Kotlin metadata during Android packaging. No physical phone, Bluetooth route, vehicle, speaker or physical receiver was available. The emulator had Android Auto installed but no automotive service or head unit. No claim of full hardware coverage.
