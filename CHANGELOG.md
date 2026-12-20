@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- When a media key changes chapters during a sync conflict, Stay shows the new position. The player reports when no audio output is available.
 - Choose one or more server libraries, sign out without removing the source, and reconnect an existing account.
 - Browser audio and cover requests keep credentials out of URLs. Web bundles now require the media worker.
 - Downloaded books keep their chapters after restart. Interrupted downloads validate the server’s range response before appending bytes.

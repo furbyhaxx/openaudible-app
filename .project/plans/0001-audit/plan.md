@@ -5,15 +5,15 @@ document:
   title: "OpenAudible audit repair and verification"
   description: "Work order, evidence, expected behavior and Linux, Android and web checks for the complete 0.1.15 audit."
   status: "published"
-  revision: 3
+  revision: 4
   created_at: "2026-12-20T12:44:10+01:00"
-  updated_at: "2026-12-20T17:28:02+01:00"
+  updated_at: "2026-12-20T18:31:03+01:00"
   created_by: "orchestrator"
   updated_by: "orchestrator"
   changelog:
-    - revision: 3
-      reason: "Record the first isolated checks without closing incomplete rows."
-      changes: ["Linked Linux, Android and web evidence and recorded device gaps."]
+    - revision: 4
+      reason: "Record the combined candidate and correct a selector that ran zero tests."
+      changes: ["Added handoff, update, offline and emulator evidence with outstanding checks."]
 ---
 
 # OpenAudible · audit repair and verification
@@ -23,10 +23,9 @@ The release must build on Linux, Android and the web. Preserve accounts, saved w
 
 ## Progress and order
 
-- **Done:** isolated ABS 2.38.0 lab, Hobel pin update, wasm compilation, initial [platform checks](evidence/checks.md). No row has passed its full matrix yet.
-- **Now:** combine playback, storage, discovery and server changes. Recheck native and browser login, authenticated streaming and cold offline resume on the combined build.
-- **Next:** exercise upgrade, revocation and cross-device conflicts. Physical audio, keyguard, Bluetooth and assistive technology checks need suitable devices.
-- **Then:** run 04–11 by prerequisites below. Bring forward independent P1 work, especially Android installer consent and hit testing after 00. Start list migrations after 01–02 and lock-screen changes after 03. Integrate 12 by capability, without holding correctness fixes for unrelated new products.
+- **Done:** isolated ABS 2.38.0 lab, Hobel pin update and combined builds for all three targets. [Platform checks](evidence/checks.md) include the Linux → Android → Chrome → Linux position circuit. No row has passed its full matrix yet.
+- **Now:** verify the reverse circuit, merged and sync-off variants, 0.1.15 upgrades, browser storage failures and installer consent. Android focus denial still needs an upstream result before playback starts.
+- **Next:** complete the per-item matrix, including the physical audio, keyguard, Bluetooth, receiver, Android Auto and assistive technology checks.
 
 Stage numbers group work, not mandatory serial releases. P1 = broken flow, privacy, data or release risk, P2 = incorrect or missing normal behavior, P3 = polish or optional expansion. Each row is one completion unit; its linked evidence, detailed steps and platform controls are part of this plan. Split risky changes into tested commits without closing the row early. If multiple rows touch one state owner, serialize integration there. Otherwise use isolated worktrees and separate test profiles.
 
@@ -97,7 +96,7 @@ for key in OPENAUDIBLE_TEST_SERVER OPENAUDIBLE_TEST_USERNAME OPENAUDIBLE_TEST_PA
     test -n "$(printenv "$key")" || exit 1
 done
 HOBEL_PAINT_KEEP_STRICT=1 kache targets lease -- cargo test --test app_tests live_audiobookshelf_catalog_and_stream -- --exact --nocapture
-HOBEL_PAINT_KEEP_STRICT=1 kache targets lease -- cargo test --lib state::download_manager::live_tests::a_downloaded_book_resumes_and_plays_offline -- --exact --nocapture
+HOBEL_PAINT_KEEP_STRICT=1 kache targets lease -- cargo test --lib state::download_manager::tests::live_tests::a_downloaded_book_resumes_and_plays_offline -- --exact --nocapture
 HOBEL_PAINT_KEEP_STRICT=1 kache targets lease -- cargo test --test app_tests multisource_merge_filter_local_multitrack_playback_and_server_merge -- --exact --nocapture
 HOBEL_PAINT_KEEP_STRICT=1 kache targets lease -- cargo test
 kache targets lease -- hobel audit .
