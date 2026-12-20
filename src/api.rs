@@ -768,17 +768,29 @@ impl Client {
         finished: Option<bool>,
     ) -> Result<()> {
         let url = self.url(&["api", "me", "progress", id]);
+        self.patch_audio_progress(url, position, duration, finished)
+            .await
+    }
+
+    async fn patch_audio_progress(
+        &self,
+        url: Url,
+        position: f64,
+        duration: f64,
+        finished: Option<bool>,
+    ) -> Result<()> {
+        // ABS resets the cursor to zero when isFinished changes to false.
         let body = match finished {
-            Some(finished) => json!({
+            Some(mark) if mark || position == 0.0 => json!({
                 "currentTime": position,
                 "duration": duration,
-                "isFinished": finished,
+                "isFinished": mark,
             }),
-            None => json!({
+            _ => json!({
                 "currentTime": position,
                 "duration": duration,
                 "progress": if duration > 0.0 { (position / duration).clamp(0.0, 1.0) } else { 0.0 },
-                "markAsFinishedTimeRemaining": crate::model::finish_margin(duration),
+                "markAsFinishedTimeRemaining": if finished.is_some() { 0.0 } else { crate::model::finish_margin(duration) },
             }),
         };
         self.bytes("PATCH", url, Some(body), JSON_LIMIT).await?;

@@ -1013,6 +1013,17 @@ mod tests {
                 .unwrap();
             let mut b = c.fetch_library_items(&lib.id).await.unwrap();
             b.retain(|book| book.duration > 25.0);
+            if let Some(book) = b.first() {
+                c.sync_progress(&book.id, book.duration, book.duration, Some(true))
+                    .await
+                    .unwrap();
+                assert!(c.read_position(&book.id).await.unwrap().1);
+                c.sync_progress(&book.id, 12.0, book.duration, Some(false))
+                    .await
+                    .unwrap();
+                let (position, finished, _) = c.read_position(&book.id).await.unwrap();
+                assert_eq!((position, finished), (12.0, false));
+            }
             for book in b.iter().take(2) {
                 c.sync_progress(&book.id, 0.0, book.duration, Some(false))
                     .await

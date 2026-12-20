@@ -361,21 +361,8 @@ impl Client {
         finished: Option<bool>,
     ) -> Result<()> {
         let url = self.url(&["api", "me", "progress", item_id, episode_id]);
-        let body = match finished {
-            Some(finished) => json!({
-                "currentTime": position,
-                "duration": duration,
-                "isFinished": finished,
-            }),
-            None => json!({
-                "currentTime": position,
-                "duration": duration,
-                "progress": if duration > 0.0 { (position / duration).clamp(0.0, 1.0) } else { 0.0 },
-                "markAsFinishedTimeRemaining": crate::model::finish_margin(duration),
-            }),
-        };
-        self.bytes("PATCH", url, Some(body), JSON_LIMIT).await?;
-        Ok(())
+        self.patch_audio_progress(url, position, duration, finished)
+            .await
     }
 
     pub(crate) async fn episode_listening_device(
