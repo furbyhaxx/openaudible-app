@@ -5,15 +5,15 @@ document:
   title: "OpenAudible audit repair and verification"
   description: "Work order, evidence, expected behavior and Linux, Android and web checks for the complete 0.1.15 audit."
   status: "published"
-  revision: 1
+  revision: 2
   created_at: "2026-12-20T12:44:10+01:00"
-  updated_at: "2026-12-20T12:44:10+01:00"
+  updated_at: "2026-12-20T17:11:00+01:00"
   created_by: "orchestrator"
   updated_by: "orchestrator"
   changelog:
-    - revision: 1
-      reason: "Carry the 0.1.15 audit into implementation and verification."
-      changes: ["Recorded scope, evidence, actions and acceptance checks."]
+    - revision: 2
+      reason: "Record extension decisions and the disposable lab commands."
+      changes: ["Kept three targets and confirmed the administration, sharing and reader scope."]
 ---
 
 # OpenAudible · audit repair and verification
@@ -46,7 +46,7 @@ Start these checks during 00. A missing facility blocks that evidence row and it
 
 - **Linux:** devsrv01 can cover headless input, layout, missing-service errors and builds. Reserve an authorized desktop with working audio, Secret Service, a file portal and screen reader for the positive cases. Confirm those services with actual playback, credential readback after restart, folder selection and spoken navigation. Record the host and output device. Until available, mark those results blocked; a demo clock or silent sink does not count.
 - **Android:** reserve a dedicated test-signed arm64 handset with an existing secure lock, wired and Bluetooth outputs at the start. Use a disposable emulator for the scripted noisy event. The script requires an emulator serial and privileged broadcast, so never run it on the phone. Manually lock the handset, wake to the still-locked keyguard, record the visible media title and position, operate pause, seek and resume, wait through a track transition, then disconnect each route separately. Compare output and position after unlock; never capture an unlock secret. Record physical-device rows as blocked until the equipment is assigned.
-- **Isolated test harness to implement in 00:** add `scripts/qa-lab.sh` with `up`, `web`, `updates` and `down` operations. These commands are planned, not currently available. Use per-run leased loopback ports and a unique directory under `/mnt/cache/user/$USER/`. Pin a tested ABS image digest, mount only generated writable fixtures plus fresh config and metadata, wait for `/status`, seed the accounts below and verify expected IDs and item counts. Generate labelled tones with FFmpeg, including a 10-second single-track book, two distinguishable short tracks, chaptered audio with art and longer credits fixtures. Keep credentials in a private session environment; print only non-secret endpoints. `down` must remove only that run’s container, proxy, test data and leases, including after failure.
+- **Isolated test harness to implement in 00:** add `scripts/qa-lab.sh` with `up`, `web`, `updates` and `down` operations. Run them from the checkout. Use `OPENAUDIBLE_TEST_SERVER_LIBRARY` for the ABS name and `OPENAUDIBLE_TEST_LIBRARY` for the local path. Use per-run leased loopback ports and a unique directory under `/mnt/cache/user/$USER/`. Pin a tested ABS image digest, mount only generated writable fixtures plus fresh config and metadata, wait for `/status`, seed the accounts below and verify expected IDs and item counts. Generate labelled tones with FFmpeg, including a 10-second single-track book, two distinguishable short tracks, chaptered audio with art and longer credits fixtures. Keep credentials in a private session environment; print only non-secret endpoints. `down` must remove only that run’s container, proxy, test data and leases, including after failure.
 - **Browser:** implement `bash scripts/qa-lab.sh web <bundle-dir>` to serve the release output with correct wasm MIME type on a leased secure loopback origin. Serve the UI and its assets locally and proxy ABS routes including login, authorization, media ranges and event upgrades to that run’s container. Preserve query and range semantics without logging secrets. Check `window.isSecureContext`, real login, a cover and a seek against the same origin before taking browser evidence. Use the same frontend port for restart tests.
 - **Updates:** implement `bash scripts/qa-lab.sh updates <fixture-dir>` to serve private version listings, hashes, good and bad test packages. Use `OPENAUDIBLE_UPDATE_API_URL` on isolated Linux copies. The runtime environment lookup at `src/updater.rs:371-391` is insufficient for installed Android apps. Add a test-build-only endpoint injection and verify the resolved origin before any request. Fail closed if missing. Confirm the distribution artifact contains no fixture endpoint and perform no live installation against public releases.
 
@@ -318,7 +318,7 @@ Start consent and ABI checks immediately after 00, independent of catalog work. 
 
 Before this stage, label unsupported podcast and ebook items and avoid routing them to empty audio sessions. After the relevant foundations: 01–02 for sessions, auth and events; 04 for browser offline storage; 07 and 10 for collections and new media; 05 for remote playback. Verify each [ABS capability](https://audiobookshelf.org/docs/documentation/introduction/) against the test server before choosing an API. Deliver one complete operation at a time, including permissions, disabled sync, offline recovery and second-client readback. Recheck earlier controls after expansion.
 
-Separate proposals from defects. Default to implementing the listed capabilities on the three current targets. Before invasive scope changes record the product decision on server administration, public sharing, reader formats and receiver support. For CarPlay, compare an iOS target with keeping the current three platforms; do not assume authorization to add a fourth. An unavailable device or unresolved decision is blocked, not a pass. Drop scope only by explicit decision with a reason. Test private shares only on an isolated network.
+Decision, 2026-12-20: keep Linux, Android and web. Include permission-checked metadata edits, uploads and library management, private links by default, explicit public shares and RSS with expiry and revocation, in-app EPUB/PDF/CBZ/CBR, receivers and Android Auto. Exclude CarPlay because it requires a fourth target and an iOS host. An unavailable device or unresolved decision is blocked, not a pass. Drop scope only by explicit decision with a reason. Test private shares only on an isolated network.
 
 | Item | Work | Audit IDs | Primary QA | Required result |
 |---|---|---|---|---|
