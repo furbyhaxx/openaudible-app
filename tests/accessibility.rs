@@ -101,7 +101,7 @@ fn the_panel_close_button_names_the_panel_it_closes() {
 fn book_rows_and_sort_options_expose_author_progress_and_selection() {
     let tree = nodes(&app("library-books"));
     let row = tree.get("book-lantern").expect("row");
-    assert_eq!(row["description"], "By Mara Vale, 3h 37m left");
+    assert_eq!(row["description"], "By Mara Vale, 3h\u{a0}37m left");
 
     let tree = nodes(&app("sort-sheet"));
     let checked = |key: &str| {

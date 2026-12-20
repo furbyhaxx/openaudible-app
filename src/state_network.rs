@@ -50,7 +50,12 @@ impl State {
                         }
                         if status.online() {
                             state.flush_progress();
+                            state.flush_sessions();
+                            state.flush_bookmarks();
                             state.check_current_position();
+                            state.sync_event_subscriptions(tx);
+                        } else {
+                            state.stop_all_events();
                         }
                         true
                     } else {
@@ -59,7 +64,7 @@ impl State {
                 });
             }));
         }
-        if self.demo_scene {
+        if self.demo_scene || self.storage.has_backend() {
             return;
         }
         let attempt = self.connection_seq;
@@ -96,6 +101,8 @@ impl State {
                     return true;
                 }
                 state.flush_progress();
+                state.flush_sessions();
+                state.flush_bookmarks();
                 if state.has_configured_sources() {
                     state.onboarding.open = false;
                     // Hydrate persisted local library entries immediately so the full library
@@ -134,6 +141,7 @@ impl State {
                     for id in server_ids {
                         state.refresh_server_source(&id, tx);
                     }
+                    state.sync_event_subscriptions(tx);
                 } else if let Some(password) = password {
                     state.onboarding.open = true;
                     state.onboarding.step = super::OnboardingStep::AddServer;
@@ -154,6 +162,8 @@ impl State {
 
     pub fn refresh_library(&mut self, tx: &mut Tx) {
         self.flush_progress();
+        self.flush_sessions();
+        self.flush_bookmarks();
         self.check_current_position();
         self.refresh_all_sources(tx);
     }
@@ -337,10 +347,12 @@ impl State {
         if self.is_loaded(id) && self.player.error.is_none() {
             self.play_seq += 1;
             self.play_loading = None;
+            self.sync_and_account_listening(tx.clock());
             if let Some(at) = at {
                 self.player.seek(at);
             }
             self.player.play(tx.clock());
+            self.ensure_session_for_loaded(tx.clock());
             self.playback_changed(tx);
             return;
         }
@@ -349,8 +361,10 @@ impl State {
         };
         self.update_book_position();
         self.sync_progress(tx.clock(), true);
+        self.sync_and_account_listening(tx.clock());
         match book.source_kind {
             SourceKind::Demo => {
+                self.close_active_session(tx.clock());
                 self.player.load_demo(book, tx.clock(), true);
                 if let Some(at) = at {
                     self.player.seek(at);
@@ -414,6 +428,7 @@ impl State {
         if let Some(id) = &book_id {
             self.refresh_local_catalog(id);
         }
+        self.close_active_session(tx.clock());
         self.player.stop();
         if let Some(id) = book_id {
             if self.book(&id).is_some() {
@@ -461,6 +476,8 @@ impl State {
                     ) {
                         self.toast(err, tx);
                     } else {
+                        let pos = self.player.position();
+                        self.start_listening_session(&book, None, pos, tx.clock());
                         self.attach_cached_artwork(&book.id);
                         self.playback_changed(tx);
                     }
@@ -508,6 +525,8 @@ impl State {
                 };
                 match resolved {
                     Some(Ok(path)) => {
+                        state.sync_and_account_listening(tx.clock());
+                        let session_book = prepared.book.clone();
                         if let Err(err) = state.player.play_local_book(
                             prepared.book,
                             prepared.tracks,
@@ -520,6 +539,8 @@ impl State {
                                 state.toast(err, tx);
                             }
                         } else {
+                            let pos = state.player.position();
+                            state.start_listening_session(&session_book, None, pos, tx.clock());
                             if let Some(bytes) = cover {
                                 state.store_cover(id.clone(), bytes);
                             } else {
@@ -615,10 +636,15 @@ impl State {
         self.play_seq += 1;
         let attempt = self.play_seq;
         self.play_loading = Some(id.clone());
+        let device = self.device_info();
         if !background("play", async move {
-            let result = prepare_play(&client, book, &remote_id, &source_id, &source_name).await;
+            let result =
+                prepare_play(&client, book, &remote_id, &source_id, &source_name, &device).await;
             handle.update_if(move |state, tx| {
                 if state.play_seq != attempt || state.queue_expired(tx.clock()) {
+                    if let Ok((_, play)) = result {
+                        super::sessions::close_orphaned_session(client, play.id);
+                    }
                     return false;
                 }
                 state.play_loading = None;
@@ -627,11 +653,26 @@ impl State {
                         let id = book.id.clone();
                         state.cache_detail(book);
                         let book = state.book(&id).expect("fetched book").clone();
-                        if let Err(error) =
-                            state.player.play_book(book, client, play, at, tx.clock())
-                        {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        state.reconcile_streaming_manifest(&book, &play.audio_tracks);
+                        state.sync_and_account_listening(tx.clock());
+                        let session_id = play.id.clone();
+                        if let Err(error) = state.player.play_book(
+                            book.clone(),
+                            client.clone(),
+                            play,
+                            at,
+                            tx.clock(),
+                        ) {
+                            super::sessions::close_orphaned_session(client, session_id);
                             state.toast(error.to_string(), tx);
                         } else {
+                            state.start_listening_session(
+                                &book,
+                                Some(session_id),
+                                state.player.position(),
+                                tx.clock(),
+                            );
                             state.attach_cached_artwork(&id);
                             state.playback_changed(tx);
                         }
@@ -656,6 +697,10 @@ impl State {
         self.update_book_position();
         self.progress.last = None;
         self.sync_progress(tx.clock(), true);
+        self.sync_active_session(tx.clock(), true);
+        self.flush_sessions();
+        self.flush_bookmarks();
+        self.sync_bookmarks_for_active_book();
         let has_server = self.player.book().is_some_and(|b| {
             b.source_kind == SourceKind::Server && self.client_for(&b.source_id).is_some()
         });
@@ -687,6 +732,7 @@ async fn prepare_play(
     remote_id: &str,
     source_id: &str,
     source_name: &str,
+    device: &crate::api::sessions::DeviceInfo,
 ) -> Result<(Book, PlaySession), Error> {
     let book = if book.chapters.is_empty() {
         let raw = client.fetch_item_detail(remote_id).await?;
@@ -694,7 +740,7 @@ async fn prepare_play(
     } else {
         book
     };
-    let play = client.start_play_session(remote_id).await?;
+    let play = client.start_play_session_for(remote_id, device).await?;
     Ok((book, play))
 }
 

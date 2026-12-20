@@ -9,7 +9,7 @@ use super::margins;
 use crate::State;
 use crate::model::{BookFilter, FacetKind};
 use crate::state::ActiveDialog;
-use crate::theme::{Leading, Reflow, hairline, ts};
+use crate::theme::{Leading, hairline, ts};
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool) -> El {
     let indexes = s.filtered_sorted_books();
@@ -190,6 +190,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .py(2.0)
             .center_y()
             .gap(4.0)
+            .flex_wrap()
             .child({
                 let count = crate::tp!("count.titles_cap", indexes.len());
                 let label = if active_filters > 0 {
@@ -204,6 +205,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
                     .font(ts(15.0, 700.0).leading(20.0))
                     .font_features([(*b"tnum", 1)])
                     .color(k.c.text_base)
+                    .min_w(0.0)
                     .grow(1.0)
             })
             .child(strip_button(
@@ -238,7 +240,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
     };
 
     let extra_pad = if s.select_mode {
-        bottom_pad + 64.0
+        bottom_pad + 16.0
     } else {
         bottom_pad
     };
@@ -375,6 +377,7 @@ fn multi_select_bar(s: &State, k: &Kit, pad: f32) -> El {
         .px(pad)
         .py(8.0)
         .gap(8.0)
+        .flex_wrap()
         .center_y()
         .fill(k.c.layer_01)
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
@@ -425,8 +428,10 @@ fn bulk_btn(
     let mut btn = row()
         .key(key)
         .grow(1.0)
+        .min_w(116.0)
         .min_h(44.0)
         .px(10.0)
+        .py(6.0)
         .gap(6.0)
         .center()
         .radius(12.0)
@@ -460,7 +465,8 @@ fn bulk_btn(
                 } else {
                     k.c.text_base
                 })
-                .reflow()
+                .wrap()
+                .max_lines(2)
                 .a11y_hidden(),
         );
     if !disabled {

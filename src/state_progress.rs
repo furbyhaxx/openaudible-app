@@ -13,21 +13,23 @@ const BACKOFF_SECONDS: f64 = 5.0;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct SavedPositions {
+    #[serde(default)]
+    hidden: HashSet<String>,
     disabled: bool,
     last_book: Option<String>,
-    books: HashMap<String, Entry>,
+    pub(super) books: HashMap<String, Entry>,
 }
 
 /// One server book's progress: the device cursor, what the server last agreed to, and an
 /// explicit finished mark that waits for its own acknowledgement.
 #[derive(Clone, Serialize, Deserialize)]
-struct Entry {
-    title: String,
-    duration: f64,
-    local: Point,
-    baseline: Point,
-    pending: bool,
-    mark: Option<bool>,
+pub(super) struct Entry {
+    pub(super) title: String,
+    pub(super) duration: f64,
+    pub(super) local: Point,
+    pub(super) baseline: Point,
+    pub(super) pending: bool,
+    pub(super) mark: Option<bool>,
     /// Where the pending mark was made; later replay never moves it.
     #[serde(default)]
     mark_position: f64,
@@ -37,31 +39,31 @@ struct Entry {
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-struct Point {
-    seconds: f64,
-    finished: bool,
+pub(super) struct Point {
+    pub(super) seconds: f64,
+    pub(super) finished: bool,
 }
 
 impl Point {
-    fn from_book(book: &Book) -> Self {
+    pub(super) fn from_book(book: &Book) -> Self {
         Self {
             seconds: book.position,
             finished: book.finished,
         }
     }
 
-    fn matches(self, other: Self) -> bool {
+    pub(super) fn matches(self, other: Self) -> bool {
         (self.seconds - other.seconds).abs() < 1.0 && self.finished == other.finished
     }
 
-    fn apply(self, book: &mut Book) {
+    pub(super) fn apply(self, book: &mut Book) {
         book.position = self.seconds.clamp(0.0, book.duration);
         book.finished = self.finished;
     }
 }
 
 impl Entry {
-    fn new(book: &Book) -> Self {
+    pub(super) fn new(book: &Book) -> Self {
         let local = Point::from_book(book);
         Self {
             title: book.title.clone(),
@@ -76,7 +78,7 @@ impl Entry {
     }
 
     /// The point the pending mark asks the server to hold.
-    fn intent(&self) -> Option<Point> {
+    pub(super) fn intent(&self) -> Option<Point> {
         self.mark.map(|finished| Point {
             seconds: self.mark_position,
             finished,
@@ -88,7 +90,7 @@ impl Entry {
         self.local.finished && !crate::model::reached_end(self.local.seconds, self.duration)
     }
 
-    fn refresh_pending(&mut self) {
+    pub(super) fn refresh_pending(&mut self) {
         self.pending =
             self.mark.is_some() || (!self.local.matches(self.baseline) && !self.replay());
     }
@@ -154,17 +156,18 @@ pub(super) struct ProgressSync {
     pub(super) last: Option<(String, i64, f64)>,
     checks: VecDeque<String>,
     /// Sources with a request in flight; each account is served one request at a time.
-    busy: HashSet<String>,
+    pub(super) busy: HashSet<String>,
     /// Books waiting out a failure: until the time given, or for a wake event when `None`.
     failed: HashMap<String, Option<f64>>,
     attempts: HashMap<String, u32>,
-    prompts: VecDeque<PositionPrompt>,
+    pub(super) last_sent: HashMap<String, Point>,
+    pub(super) prompts: VecDeque<PositionPrompt>,
     play: Option<(String, Option<f64>)>,
     generation: u64,
 }
 
 pub(crate) struct PositionPrompt {
-    id: String,
+    pub(super) id: String,
     pub title: String,
     pub device: Option<String>,
     /// Where this device continues if the user stays: the pending chapter jump, the playing
@@ -188,14 +191,17 @@ impl State {
     /// Server positions of `source_id` that no server has acknowledged yet.
     pub(crate) fn unsent_positions(&self, source_id: &str) -> usize {
         let prefix = format!("{source_id}:");
-        self.progress
+        let counted: HashSet<&str> = self
+            .progress
             .saved
             .books
             .iter()
             .filter(|(id, entry)| {
                 id.starts_with(&prefix) && (entry.pending || entry.mark.is_some())
             })
-            .count()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        counted.len() + self.unsent_sessions_for_source(source_id, &counted)
     }
 
     pub fn set_progress_sync(&mut self, enabled: bool, _tx: &mut Tx) {
@@ -210,19 +216,49 @@ impl State {
         self.progress.failed.clear();
         self.progress.attempts.clear();
         self.progress.prompts.clear();
+        self.progress.last_sent.clear();
         self.progress.play = None;
         for entry in self.progress.saved.books.values_mut() {
             entry.pending = false;
             entry.mark = None;
         }
+        if !enabled {
+            self.disable_session_sync();
+        }
         self.flush_storage();
         if enabled {
+            self.flush_sessions();
             self.check_current_position();
         }
+        self.sync_event_subscriptions(_tx);
+    }
+
+    pub fn hidden_from_continue(&self, id: &str) -> bool {
+        self.progress.saved.hidden.contains(id)
+    }
+
+    pub fn toggle_continue_visibility(&mut self, id: &str) {
+        if !self.progress.saved.hidden.remove(id) {
+            self.progress.saved.hidden.insert(id.to_owned());
+        }
+        self.active_dialog = None;
+        self.save_preferences();
+    }
+
+    pub fn reset_progress(&mut self, id: &str, tx: &mut Tx) {
+        if self.is_loaded(id) {
+            self.player.pause();
+        }
+        self.mark_finished(vec![id.to_owned()], false, tx);
+        self.toast(crate::t!("toast.reset"), tx);
     }
 
     pub(super) fn forget_positions(&mut self, source: &str) {
         let prefix = format!("{source}:");
+        self.progress
+            .saved
+            .hidden
+            .retain(|id| !id.starts_with(&prefix));
         self.progress
             .saved
             .books
@@ -237,6 +273,9 @@ impl State {
         self.progress
             .prompts
             .retain(|prompt| !prompt.id.starts_with(&prefix));
+        self.progress
+            .last_sent
+            .retain(|id, _| !id.starts_with(&prefix));
         if self
             .progress
             .play
@@ -268,26 +307,43 @@ impl State {
 
     /// Writes one authoritative point to every copy a screen can read: the source row a
     /// rebuild starts from, the visible book, its details and the local twin.
-    fn apply_point(&mut self, id: &str, point: Point) {
+    pub(super) fn apply_point(&mut self, id: &str, point: Point) {
+        self.apply_point_timestamp(id, point, 0);
+    }
+
+    pub(super) fn apply_point_timestamp(&mut self, id: &str, point: Point, updated_at: u64) {
         let library = self.library_id(id).to_owned();
         if let Some(slot) = source_of(id)
             .and_then(|source| self.source_books.get_mut(source))
             .and_then(|books| books.iter_mut().find(|book| book.id == id))
         {
             point.apply(slot);
+            if updated_at > 0 {
+                slot.last_listened_at = updated_at;
+            }
         }
         if library != id {
             if let Some(copy) = self.server_copies.get_mut(&library) {
                 point.apply(copy);
+                if updated_at > 0 {
+                    copy.last_listened_at = updated_at;
+                }
             }
             self.record_local_progress(&library, point.seconds, point.finished);
         }
         for key in [id, library.as_str()] {
             if let Some(&idx) = self.book_index.get(key) {
-                point.apply(&mut Arc::make_mut(&mut self.books)[idx]);
+                let book = &mut Arc::make_mut(&mut self.books)[idx];
+                point.apply(book);
+                if updated_at > 0 {
+                    book.last_listened_at = updated_at;
+                }
             }
             if let Some(detail) = self.detail_cache.get_mut(key) {
                 point.apply(detail);
+                if updated_at > 0 {
+                    detail.last_listened_at = updated_at;
+                }
             }
         }
     }
@@ -340,7 +396,7 @@ impl State {
         let Some(book) = self.player.book() else {
             return;
         };
-        if book.source_kind == SourceKind::Demo {
+        if book.source_kind == SourceKind::Demo || book.source_id.starts_with("public-") {
             return;
         }
         let position = self.player.position();
@@ -462,6 +518,7 @@ impl State {
     pub(super) fn flush_progress(&mut self) {
         self.progress.failed.clear();
         self.progress.attempts.clear();
+        self.flush_sessions();
         self.pump_progress();
     }
 
@@ -484,10 +541,13 @@ impl State {
     /// it sits out a failure.
     fn next_progress_job(&mut self) -> Option<String> {
         let progress = &self.progress;
+        let sessions_busy = &self.sessions.busy;
         let blocked = |id: &str| {
-            source_of(id).is_none_or(|source| progress.busy.contains(source))
-                || progress.prompts.iter().any(|prompt| prompt.id == id)
+            source_of(id).is_none_or(|source| {
+                progress.busy.contains(source) || sessions_busy.contains(source)
+            }) || progress.prompts.iter().any(|prompt| prompt.id == id)
                 || progress.failed.contains_key(id)
+                || self.session_owns_progress_upload(id)
         };
         if let Some(index) = progress.checks.iter().position(|id| !blocked(id)) {
             return self.progress.checks.remove(index);
@@ -500,8 +560,11 @@ impl State {
             .map(|(id, _)| id.clone())
     }
 
-    fn pump_progress(&mut self) {
-        if !self.progress_sync_enabled() || !self.network_status.online() || self.handle.is_none() {
+    pub(super) fn pump_progress(&mut self) {
+        if !self.progress_sync_enabled()
+            || !self.network_status.online()
+            || self.ui_dispatcher().is_none()
+        {
             return;
         }
         while let Some(id) = self.next_progress_job() {
@@ -510,7 +573,7 @@ impl State {
     }
 
     fn start_progress_job(&mut self, id: String) {
-        let Some(handle) = self.handle.clone() else {
+        let Some(handle) = self.ui_dispatcher() else {
             return;
         };
         let Some((source, remote_id)) = id.split_once(':') else {
@@ -555,6 +618,7 @@ impl State {
                 state.progress.busy.remove(&source);
                 state.checked(job_id, result, tx);
                 state.pump_progress();
+                state.pump_sessions();
                 true
             });
         }) {
@@ -618,7 +682,13 @@ impl State {
         }
     }
 
-    fn compare_position(&mut self, id: String, remote: Point, device: Option<String>, tx: &mut Tx) {
+    pub(super) fn compare_position(
+        &mut self,
+        id: String,
+        remote: Point,
+        device: Option<String>,
+        tx: &mut Tx,
+    ) {
         let entry = &self.progress.saved.books[&id];
         if entry.conflict(remote) {
             let loaded = self.is_loaded(&id);
@@ -681,13 +751,14 @@ impl State {
             return;
         };
         let (source, remote_id) = (source.to_owned(), remote_id.to_owned());
-        let (Some(handle), Some(client)) = (self.handle.clone(), self.client_for(&source)) else {
+        let (Some(handle), Some(client)) = (self.ui_dispatcher(), self.client_for(&source)) else {
             return;
         };
         let entry = self.progress.saved.books[&id].clone();
         let sent = entry.payload();
         let generation = self.progress.generation;
         self.progress.busy.insert(source.clone());
+        self.progress.last_sent.insert(id.clone(), sent.point);
         let release = source.clone();
         let job_id = id.clone();
         if !background("progress", async move {
@@ -701,6 +772,7 @@ impl State {
                 state.progress.busy.remove(&source);
                 state.sent(job_id, sent, result, tx);
                 state.pump_progress();
+                state.pump_sessions();
                 true
             });
         }) {
@@ -722,6 +794,7 @@ impl State {
                 }
                 current.refresh_pending();
                 self.progress.attempts.remove(&id);
+                self.progress.last_sent.remove(&id);
                 self.save_preferences();
             }
             Err(error) => self.progress_failed(&id, &error, true, tx),
@@ -822,6 +895,38 @@ impl State {
         }
         self.finish_check(&id, tx);
         self.pump_progress();
+    }
+
+    pub(super) fn progress_blocks_session_override(&self, id: &str) -> bool {
+        self.progress
+            .saved
+            .books
+            .get(id)
+            .is_some_and(|entry| entry.mark.is_some() || entry.local.finished)
+    }
+
+    pub(super) fn replay_safe_server_time(&self, id: &str, duration: f64) -> f64 {
+        if let Some(entry) = self.progress.saved.books.get(id) {
+            if entry.mark == Some(true) {
+                return entry.mark_position.clamp(0.0, duration.max(0.0));
+            }
+            if entry.baseline.finished {
+                return entry.baseline.seconds.clamp(0.0, duration.max(0.0));
+            }
+        }
+        duration.max(0.0)
+    }
+
+    pub(super) fn acknowledge_session_progress(&mut self, id: &str, seconds: f64) {
+        let Some(entry) = self.progress.saved.books.get_mut(id) else {
+            return;
+        };
+        if entry.mark.is_some() || entry.replay() {
+            return;
+        }
+        entry.baseline.seconds = seconds.clamp(0.0, entry.duration.max(0.0));
+        entry.refresh_pending();
+        self.save_preferences();
     }
 }
 
@@ -948,6 +1053,36 @@ mod tests {
             .insert("srv-1".into(), vec![book.clone()]);
         state.rebuild_merged_catalog();
         (state, book)
+    }
+
+    #[test]
+    fn hiding_survives_restart_and_reset_obeys_sync_choice() {
+        for enabled in [false, true] {
+            let (mut state, book) = server_library();
+            state.player.seek(20.0);
+            state.sync_progress(1.0, true);
+            state.update_book_position();
+            assert_eq!(state.continue_listening(), vec![0]);
+            state.toggle_continue_visibility(&book.id);
+            state.progress.saved =
+                serde_json::from_slice(&serde_json::to_vec(&state.progress.saved).unwrap())
+                    .unwrap();
+            assert!(state.continue_listening().is_empty());
+            assert_eq!(state.book(&book.id).unwrap().position, 20.0);
+            state.toggle_continue_visibility(&book.id);
+            assert_eq!(state.continue_listening(), vec![0]);
+            let mut app = TestApp::phone(state, crate::spec().view);
+            let id = book.id.clone();
+            app.runtime_mut().update(move |s, tx| {
+                s.set_progress_sync(enabled, tx);
+                s.reset_progress(&id, tx);
+                s.rebuild_merged_catalog();
+            });
+            let entry = &app.state().progress.saved.books[&book.id];
+            assert_eq!(entry.local.seconds, 0.0);
+            assert_eq!(entry.mark, enabled.then_some(false));
+            assert!(app.state().continue_listening().is_empty());
+        }
     }
 
     fn prompt_for(id: &str) -> PositionPrompt {

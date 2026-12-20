@@ -18,7 +18,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         .map(|idx| &s.books[idx])
         .collect();
 
-    let mut content = col().w_full().px(pad).pt(8.0).pb(bottom_pad).gap(26.0);
+    let mut content = col().w_full().px(pad).pt(24.0).pb(bottom_pad).gap(26.0);
 
     if let Some((name, status)) = s.active_scan_banner() {
         content = content.child(super::scan_progress_banner(&name, &status, k));
@@ -78,16 +78,8 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         );
     }
 
-    let mut series_groups = s.series_groups();
+    let series_groups = s.continue_series_groups();
     if !series_groups.is_empty() {
-        series_groups.sort_by(|a, b| {
-            let a_active = a.1.iter().any(|&idx| s.books[idx].in_progress());
-            let b_active = b.1.iter().any(|&idx| s.books[idx].in_progress());
-            b_active
-                .cmp(&a_active)
-                .then_with(|| b.1.len().cmp(&a.1.len()))
-                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
-        });
         let series_header = row()
             .w_full()
             .center_y()
@@ -175,9 +167,12 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .child(recent_body),
     );
 
-    PullToRefresh::new("home", &s.refresh, |s: &mut State| &mut s.refresh, content)
-        .on_refresh_tx(crate::t!("home.pull_refresh"), State::refresh_library)
-        .build(k)
+    col().w_full().h_full().min_h(0.0).clip_rounded(0.0).child(
+        PullToRefresh::new("home", &s.refresh, |s: &mut State| &mut s.refresh, content)
+            .on_refresh_tx(crate::t!("home.pull_refresh"), State::refresh_library)
+            .build(k)
+            .pin(Some(0.0), Some(-16.0), Some(0.0), Some(0.0)),
+    )
 }
 
 fn section_link(
@@ -226,11 +221,7 @@ fn series_card(
     width: f32,
     k: &Kit,
 ) -> El {
-    let lead_idx = book_idxs
-        .iter()
-        .copied()
-        .find(|&idx| s.books[idx].in_progress())
-        .unwrap_or(book_idxs[0]);
+    let lead_idx = s.series_lead_book(book_idxs);
     let lead = &s.books[lead_idx];
     let count_label = crate::tp!("count.books", book_idxs.len());
     let cover_size = width;

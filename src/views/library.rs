@@ -17,7 +17,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         .key("library-subtabs")
         .w_full()
         .px(pad)
-        .gap(22.0)
+        .gap(if width < 360.0 { 8.0 } else { 14.0 })
         .role("tablist")
         .label(crate::t!("subtab.sections"))
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
@@ -29,10 +29,12 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
                         .key(format!("subtab-{}", tab.key()))
                         .min_h(44.0)
                         .min_w(52.0)
+                        .px(10.0)
+                        .radius(10.0)
+                        .continuous_corners()
                         .justify_between()
                         .items_center()
                         .pt(8.0)
-                        .role("tab")
                         .label(tab.label())
                         .checked(active)
                         .cursor(Cursor::Pointer)
@@ -97,8 +99,9 @@ pub(super) fn tile(s: &State, book: &Book, k: &Kit, size: f32, match_cover: bool
         cover
     };
 
+    let downloaded = s.downloads.store.is_pinned(&id) && s.downloads.store.is_complete(&id);
     let progress = book.progress() as f32;
-    let cover_with_badge = if book.finished {
+    let mut cover_with_badge = if book.finished {
         col().size(size, size).child(cover).child(
             row()
                 .pin(None, None, Some(8.0), Some(8.0))
@@ -128,9 +131,28 @@ pub(super) fn tile(s: &State, book: &Book, k: &Kit, size: f32, match_cover: bool
                         .fill(k.c.bg_accent),
                 ),
         )
+    } else if downloaded {
+        col().size(size, size).child(cover)
     } else {
         cover
     };
+    if downloaded {
+        cover_with_badge = cover_with_badge.child(
+            row()
+                .key(format!("tile-downloaded-{id}"))
+                .pin(None, Some(8.0), Some(8.0), None)
+                .size(22.0, 22.0)
+                .center()
+                .radius(999.0)
+                .fill(Color::BLACK.alpha(0.72))
+                .a11y_hidden()
+                .child(
+                    icon(&hobel_icons::CHECK_CIRCLE_2, 13.0)
+                        .color(k.c.bg_accent)
+                        .a11y_hidden(),
+                ),
+        );
+    }
 
     k.focus_ring(
         col()

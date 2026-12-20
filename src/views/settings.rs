@@ -106,7 +106,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
         .enabled()
         .then(|| render_downloads_section(s, k));
     #[cfg(target_arch = "wasm32")]
-    let downloads_card: Option<El> = None;
+    let downloads_card = Some(render_web_downloads_section(k));
 
     let about = section(crate::t!("settings.about"), k)
         .child(
@@ -125,28 +125,68 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
         );
 
     let stats = {
-        let hours = s.stats.total_minutes / 60;
-        let mins = s.stats.total_minutes % 60;
+        let total_secs = s.stats.total_seconds();
+        let total_mins = total_secs / 60;
+        let hours = total_mins / 60;
+        let mins = total_mins % 60;
+        let listened_label = if hours > 0 {
+            crate::tf!("time.listened_hm", "h" => hours, "m" => mins)
+        } else if total_mins > 0 || total_secs == 0 {
+            crate::tf!("time.listened_m", "m" => mins)
+        } else {
+            crate::tf!("settings.stats_listened_s", "s" => total_secs)
+        };
+        let streak = s.current_streak_days();
+        let streak_label = crate::tp!("count.streak", streak as usize);
+        let sessions_label = crate::tp!("settings.stats_sessions", s.stats.sessions as usize);
+        let summary_line = format!("{streak_label} · {listened_label} · {sessions_label}");
+
+        let today_secs = s.today_listened_seconds();
+        let today_mins = today_secs / 60;
+        let today_short = if today_mins >= 60 {
+            crate::tf!("time.short_hm", "h" => today_mins / 60, "m" => today_mins % 60)
+        } else if today_mins > 0 || today_secs == 0 {
+            crate::tf!("time.short_m", "m" => today_mins)
+        } else {
+            crate::tf!("settings.stats_short_s", "s" => today_secs)
+        };
+        let today_label = crate::tf!("settings.stats_today", "time" => today_short);
         let finished_count = s.books.iter().filter(|b| b.finished).count();
-        section(crate::t!("settings.listening_stats"), k).child(body(
-            crate::tf!(
-                "settings.stats_line",
-                "streak" => s.stats.streak_days,
-                "hours" => hours,
-                "mins" => mins,
-                "finished" => finished_count,
-                "queued" => s.queue.len(),
-            ),
-            k,
-        ))
+        let finished_label = crate::tf!("settings.stats_finished", "count" => finished_count);
+        let queued_label = crate::tf!("count.queued", "count" => s.queue.len());
+        let best = s.stats.longest_streak().max(streak);
+        let mut details = vec![today_label];
+        if best > 0 {
+            let best_days = crate::tp!("settings.stats_days", best as usize);
+            details.push(crate::tf!("settings.stats_best_streak", "streak" => best_days));
+        }
+        details.push(finished_label);
+        details.push(queued_label);
+
+        section(crate::t!("settings.listening_stats"), k)
+            .key("settings-listening-stats")
+            .child(
+                text(crate::t!("settings.stats_device_only"))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap(),
+            )
+            .child(
+                text(summary_line)
+                    .key("settings-stats-summary")
+                    .font(ts(14.5, 600.0).leading(20.0))
+                    .color(k.c.text_base)
+                    .wrap(),
+            )
+            .child(body(details.join(" · "), k).key("settings-stats-details"))
     };
 
     let sections = if width < 780.0 {
         col()
             .w_full()
             .gap(14.0)
-            .child(stats)
             .child(sources_card)
+            .child(stats)
             .children(downloads_card)
             .children(updates_card)
             .child(language)
@@ -311,16 +351,21 @@ fn render_updates_section(s: &State, k: &Kit) -> El {
                 |s, tx| s.skip_staged_update(tx),
             ));
         }
+        let mut check_btn = hobel_kit::Button::new(crate::t!("updater.check_now"))
+            .variant(hobel_kit::ButtonVariant::Neutral)
+            .icon(&hobel_icons::REFRESH_CW)
+            .disabled(s.updater.is_busy());
         if !s.updater.is_busy() {
-            actions = actions.child(action(
-                "settings-check-updates",
-                crate::t!("updater.check_now"),
-                Some(&hobel_icons::REFRESH_CW),
-                false,
-                k,
-                |s, tx| s.check_for_updates(true, tx),
-            ));
+            check_btn = check_btn.on_press_tx(|s: &mut State, tx| s.check_for_updates(true, tx));
         }
+        actions = actions.child(
+            check_btn
+                .build(k)
+                .key("settings-check-updates")
+                .min_h(44.0)
+                .min_w(44.0)
+                .radius(999.0),
+        );
         card = card.child(actions);
     }
 
@@ -391,6 +436,14 @@ fn render_sources_section(s: &State, k: &Kit) -> El {
             false,
             k,
             State::refresh_library,
+        ))
+        .child(action(
+            "settings-open-share-link",
+            crate::t!("shares.open_link_btn"),
+            Some(&hobel_icons::SHARE_2),
+            false,
+            k,
+            |s, _| s.open_public_link_dialog(),
         ));
 
     card.child(add_row)
@@ -504,13 +557,44 @@ fn source_row(s: &State, src: &LibrarySource, k: &Kit) -> El {
                                         .font(ts(12.0, 600.0).leading(16.0))
                                         .color(status_color)
                                         .reflow(),
+                                )
+                                .children(
+                                    (src.kind == SourceKind::Server
+                                        && src.enabled
+                                        && s.server_sessions.contains_key(&src.id))
+                                    .then(|| match s.event_status(&src.id) {
+                                        crate::state::EventStatus::Live => Some((
+                                            crate::t!("settings.events_live"),
+                                            k.c.text_accent,
+                                        )),
+                                        crate::state::EventStatus::Reconnecting => Some((
+                                            crate::t!("settings.events_reconnecting"),
+                                            k.c.text_muted,
+                                        )),
+                                        _ => None,
+                                    })
+                                    .flatten()
+                                    .map(|(label, color)| {
+                                        text(label)
+                                            .key(format!("source-events-{}", src.id))
+                                            .font(ts(11.5, 600.0).leading(15.0))
+                                            .color(color)
+                                            .reflow()
+                                    }),
                                 ),
                         )
                         .child(
-                            text(format!("{kind_meta} · {}", src.detail))
+                            text(kind_meta)
                                 .font(ts(12.5, 450.0).leading(16.0))
                                 .color(k.c.text_muted)
-                                .reflow(),
+                                .wrap(),
+                        )
+                        .child(
+                            text(src.detail.clone())
+                                .key(format!("source-detail-{}", src.id))
+                                .font(ts(12.5, 450.0).leading(16.0))
+                                .color(k.c.text_muted)
+                                .wrap(),
                         ),
                 ),
         )
@@ -529,6 +613,8 @@ fn source_actions(s: &State, src: &LibrarySource, k: &Kit) -> El {
     let enabled = src.enabled;
     let server = src.kind == SourceKind::Server;
     let signed_in = s.server_sessions.contains_key(&src.id);
+    let can_manage = server && signed_in && s.can_manage_server(&src.id);
+    let admin_id = src.id.clone();
     let reconnect_id = src.id.clone();
     let library_id = src.id.clone();
     let sign_out_id = src.id.clone();
@@ -589,6 +675,16 @@ fn source_actions(s: &State, src: &LibrarySource, k: &Kit) -> El {
                 false,
                 k,
                 move |s, _| s.begin_switch_library(&library_id),
+            )
+        }))
+        .children(can_manage.then(|| {
+            small_action_btn(
+                &format!("src-admin-{}", src.id),
+                crate::t!("admin.manage_server"),
+                &hobel_icons::SLIDERS_HORIZONTAL,
+                false,
+                k,
+                move |s, tx| s.open_server_admin(&admin_id, tx),
             )
         }))
         .children((server && signed_in).then(|| {
@@ -776,10 +872,18 @@ fn switch_row(
         )
 }
 
+#[cfg(target_arch = "wasm32")]
+fn render_web_downloads_section(k: &Kit) -> El {
+    section(crate::t!("settings.downloads"), k)
+        .key("settings-downloads")
+        .child(body(crate::t!("settings.downloads_web_desc"), k))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn render_downloads_section(s: &State, k: &Kit) -> El {
     let (downloads, cache) = s.downloads.store.usage();
-    section(crate::t!("settings.downloads"), k)
+    let entries = s.download_entries();
+    let mut card = section(crate::t!("settings.downloads"), k)
         .key("settings-downloads")
         .child(body(crate::t!("settings.downloads_desc"), k))
         .child(
@@ -812,4 +916,180 @@ fn render_downloads_section(s: &State, k: &Kit) -> El {
             k,
             |s, tx| s.clear_listening_cache(tx),
         )))
+        .child(hairline(k));
+
+    if entries.is_empty() {
+        card = card.child(body(crate::t!("settings.downloads_empty"), k));
+    } else {
+        let rows = entries
+            .into_iter()
+            .map(|entry| download_entry_row(entry, k));
+        card = card.child(
+            col()
+                .key("settings-downloads-list")
+                .w_full()
+                .gap(8.0)
+                .children(rows),
+        );
+        if s.downloads.confirm_remove_all {
+            let title = crate::t!("settings.confirm_remove_downloads_title");
+            card = card.child(
+                col()
+                    .key("settings-remove-all-confirm")
+                    .w_full()
+                    .pt(4.0)
+                    .gap(8.0)
+                    .role("group")
+                    .label(title)
+                    .child(heading(title, 15.0, k))
+                    .child(body(crate::t!("settings.confirm_remove_downloads_body"), k))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .flex_wrap()
+                            .child(small_action_btn(
+                                "settings-remove-all-cancel",
+                                crate::t!("app.cancel"),
+                                &hobel_icons::X,
+                                false,
+                                k,
+                                |s, _| s.cancel_remove_all_downloads(),
+                            ))
+                            .child(small_action_btn(
+                                "settings-remove-all-ok",
+                                crate::t!("settings.confirm_remove_downloads_action"),
+                                &hobel_icons::TRASH_2,
+                                true,
+                                k,
+                                |s, tx| s.confirm_remove_all_downloads(tx),
+                            )),
+                    ),
+            );
+        } else {
+            card = card.child(row().pt(4.0).child(small_action_btn(
+                "settings-remove-all-downloads",
+                crate::t!("settings.remove_all_downloads"),
+                &hobel_icons::TRASH_2,
+                true,
+                k,
+                |s, _| s.request_remove_all_downloads(),
+            )));
+        }
+    }
+    card
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn download_entry_row(entry: crate::state::download_manager::DownloadEntry, k: &Kit) -> El {
+    use crate::state::download_manager::DownloadStatus;
+
+    let status_text = match entry.status {
+        DownloadStatus::Preparing => crate::t!("download.preparing").to_owned(),
+        DownloadStatus::Queued => crate::t!("download.queued").to_owned(),
+        DownloadStatus::WaitingForWifi => crate::t!("download.waiting_wifi").to_owned(),
+        DownloadStatus::Downloading(Some(share)) => {
+            crate::tf!("download.downloading", "percent" => (share * 100.0).clamp(0.0, 100.0).round() as u32)
+        }
+        DownloadStatus::Downloading(None) => crate::t!("download.downloading_unknown").to_owned(),
+        DownloadStatus::Failed => entry.error.as_deref().map_or_else(
+            || crate::t!("download.failed").to_owned(),
+            |e| crate::tf!("settings.download_item_failed", "error" => e),
+        ),
+        DownloadStatus::Downloaded => crate::t!("download.downloaded").to_owned(),
+        DownloadStatus::Unavailable | DownloadStatus::NotDownloaded => String::new(),
+    };
+    let detail = if entry.status == DownloadStatus::Failed {
+        status_text
+    } else if let Some(total) = entry.total_bytes
+        && entry.status != DownloadStatus::Downloaded
+    {
+        crate::tf!(
+            "settings.download_item_progress",
+            "status" => status_text,
+            "done" => fmt_bytes(entry.bytes_on_disk),
+            "total" => fmt_bytes(total),
+        )
+    } else if entry.bytes_on_disk > 0 {
+        crate::tf!(
+            "settings.download_item_bytes",
+            "status" => status_text,
+            "bytes" => fmt_bytes(entry.bytes_on_disk),
+        )
+    } else {
+        status_text
+    };
+
+    let book_id = entry.book_id;
+    let mut actions = row().gap(6.0).flex_wrap();
+    match entry.status {
+        DownloadStatus::Failed => {
+            let retry_id = book_id.clone();
+            let rem_id = book_id.clone();
+            actions = actions
+                .child(small_action_btn(
+                    &format!("dl-retry-{book_id}"),
+                    crate::t!("download.retry"),
+                    &hobel_icons::REFRESH_CW,
+                    false,
+                    k,
+                    move |s, tx| s.retry_download(&retry_id, tx),
+                ))
+                .child(small_action_btn(
+                    &format!("dl-remove-{book_id}"),
+                    crate::t!("download.remove"),
+                    &hobel_icons::TRASH_2,
+                    true,
+                    k,
+                    move |s, tx| s.remove_download(&rem_id, tx),
+                ));
+        }
+        DownloadStatus::Downloaded => {
+            let rem_id = book_id.clone();
+            actions = actions.child(small_action_btn(
+                &format!("dl-remove-{book_id}"),
+                crate::t!("download.remove"),
+                &hobel_icons::TRASH_2,
+                true,
+                k,
+                move |s, tx| s.remove_download(&rem_id, tx),
+            ));
+        }
+        DownloadStatus::Preparing
+        | DownloadStatus::Queued
+        | DownloadStatus::WaitingForWifi
+        | DownloadStatus::Downloading(_) => {
+            let cancel_id = book_id.clone();
+            actions = actions.child(small_action_btn(
+                &format!("dl-cancel-{book_id}"),
+                crate::t!("download.cancel"),
+                &hobel_icons::X,
+                false,
+                k,
+                move |s, tx| s.remove_download(&cancel_id, tx),
+            ));
+        }
+        DownloadStatus::Unavailable | DownloadStatus::NotDownloaded => {}
+    }
+
+    col()
+        .key(format!("dl-row-{book_id}"))
+        .w_full()
+        .py(4.0)
+        .gap(6.0)
+        .child(
+            text(entry.title)
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .wrap()
+                .max_lines(2),
+        )
+        .child(
+            text(detail)
+                .font(k.ty.small)
+                .font_features([(*b"tnum", 1)])
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+        .child(actions)
 }

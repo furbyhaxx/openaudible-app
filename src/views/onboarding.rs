@@ -248,7 +248,6 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
                         .wrap(),
                 ),
         )
-        .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
         .child(
             col()
                 .w_full()
@@ -265,6 +264,7 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
                     k,
                     State::submit_local_source,
                 ))
+                .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
                 .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k))),
         )
 }
@@ -355,7 +355,6 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     Some(State::submit_server_source),
                 )),
         )
-        .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
         .child(
             col()
                 .w_full()
@@ -372,6 +371,7 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     k,
                     State::submit_server_source,
                 ))
+                .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
                 .children((!busy).then(|| {
                     secondary_btn(
                         "login-method",
@@ -475,28 +475,27 @@ fn render_libraries(s: &State, k: &Kit, compact: bool) -> El {
     };
     let any_selected = choice.selected.iter().any(|on| *on);
 
-    view.child(list)
-        .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
-        .child(
-            col()
-                .w_full()
-                .pt(4.0)
-                .gap(8.0)
-                .child(primary_cta(
-                    "library-confirm",
-                    if busy {
-                        crate::t!("onboarding.connecting")
-                    } else if multiple {
-                        crate::t!("onboarding.library_add_selected")
-                    } else {
-                        crate::t!("onboarding.library_use")
-                    },
-                    busy || !any_selected,
-                    k,
-                    State::confirm_libraries,
-                ))
-                .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k))),
-        )
+    view.child(list).child(
+        col()
+            .w_full()
+            .pt(4.0)
+            .gap(8.0)
+            .child(primary_cta(
+                "library-confirm",
+                if busy {
+                    crate::t!("onboarding.connecting")
+                } else if multiple {
+                    crate::t!("onboarding.library_add_selected")
+                } else {
+                    crate::t!("onboarding.library_use")
+                },
+                busy || !any_selected,
+                k,
+                State::confirm_libraries,
+            ))
+            .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
+            .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k))),
+    )
 }
 
 fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
@@ -577,6 +576,7 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
         .child(
             row()
                 .w_full()
+                .flex_wrap()
                 .gap(8.0)
                 .children((!cfg!(target_arch = "wasm32")).then(|| {
                     secondary_btn(

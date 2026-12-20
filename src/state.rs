@@ -18,12 +18,18 @@ use crate::model::{
 use crate::player::PlaybackController;
 use crate::sources::{LocalProgress, ServerSourceConfig, SourceStatus};
 
+#[path = "state_admin.rs"]
+pub mod admin;
+#[path = "state_bookmarks.rs"]
+mod bookmarks;
 #[path = "state_browse.rs"]
 mod browse;
 #[path = "state_covers.rs"]
 mod covers;
 #[path = "state_downloads.rs"]
 pub mod download_manager;
+#[path = "state_events.rs"]
+mod events;
 #[path = "state_library.rs"]
 mod library;
 #[path = "state_network.rs"]
@@ -32,6 +38,11 @@ mod network;
 mod onboarding;
 #[path = "state_progress.rs"]
 mod progress;
+#[path = "state_sessions.rs"]
+mod sessions;
+pub use events::EventStatus;
+#[path = "state_shares.rs"]
+mod shares;
 #[path = "state_shortcuts.rs"]
 pub mod shortcuts;
 #[path = "state_sources.rs"]
@@ -44,8 +55,10 @@ mod updater;
 #[path = "state_web_downloads.rs"]
 mod web_downloads;
 
+pub use bookmarks::ClipSyncBadge;
 pub use browse::{BrowseState, SearchLimit};
 pub use onboarding::{OnboardingState, OnboardingStep};
+pub use shares::{ShareConfirm, ShareExpiryOption, SharesState};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -84,9 +97,12 @@ pub enum ActiveDialog {
     Sort,
     Filter,
     BookMenu(String),
+    ResetProgress(String),
     AddToList(Vec<String>),
     NewList(Vec<String>),
     RenameList(String),
+    ShareBook(String),
+    OpenShareLink,
 }
 
 pub(crate) enum RowAction {
@@ -114,6 +130,7 @@ pub struct State {
     pub grid_mode: bool,
     pub series_cards: bool,
     pub author_cards: bool,
+    pub narrator_cards: bool,
     pub genre_cards: bool,
     pub collection_cards: bool,
     pub search_cards: bool,
@@ -149,6 +166,7 @@ pub struct State {
     pub audio_routes_loading: bool,
     pub network_status: NetworkStatus,
     pub updater: crate::updater::UpdaterState,
+    pub admin: admin::AdminState,
     pub theme_mode: ThemeMode,
     /// Use the Android 12+ wallpaper palette instead of the OpenAudible colours.
     pub wallpaper_colors: bool,
@@ -194,12 +212,16 @@ pub struct State {
     play_seq: u64,
     toast_seq: u64,
     toast_due: f64,
-    listen_accum_secs: f64,
-    /// Wall clock and playback position at the last listening-time sample.
-    last_listen_clock: Option<(f64, f64)>,
+    stats_clock: crate::stats::StatsClock,
+    listen_tracker: crate::stats::ListenTracker,
+    last_mono_clock: f64,
+    next_stats_day_check: f64,
     demo_scene: bool,
     storage: storage::Storage,
     progress: progress::ProgressSync,
+    sessions: sessions::SessionSync,
+    events: events::EventSync,
+    bookmark_sync: bookmarks::BookmarkSync,
     _net_sub: Option<NetSub>,
     pending_link: Option<shortcuts::PendingLink>,
     shortcuts_dirty: bool,
@@ -208,6 +230,7 @@ pub struct State {
     /// Minutes the sleep timer showed last, so its chip repaints as they pass.
     shown_timer_minutes: Option<u64>,
     share_fallback: std::rc::Rc<std::cell::Cell<bool>>,
+    pub shares: SharesState,
 }
 
 impl Default for State {
@@ -235,6 +258,7 @@ impl Default for State {
             grid_mode: false,
             series_cards: false,
             author_cards: false,
+            narrator_cards: false,
             genre_cards: false,
             collection_cards: false,
             search_cards: false,
@@ -270,6 +294,7 @@ impl Default for State {
             audio_routes_loading: false,
             network_status: NetworkStatus::unknown(),
             updater: crate::updater::UpdaterState::new(true),
+            admin: admin::AdminState::default(),
             theme_mode: ThemeMode::System,
             wallpaper_colors: false,
             language_mode: LanguageMode::System,
@@ -312,11 +337,16 @@ impl Default for State {
             play_seq: 0,
             toast_seq: 0,
             toast_due: 0.0,
-            listen_accum_secs: 0.0,
-            last_listen_clock: None,
+            stats_clock: crate::stats::StatsClock::system(),
+            listen_tracker: crate::stats::ListenTracker::default(),
+            last_mono_clock: 0.0,
+            next_stats_day_check: 0.0,
             demo_scene: false,
             storage: storage::Storage::default(),
             progress: progress::ProgressSync::default(),
+            sessions: sessions::SessionSync::default(),
+            events: events::EventSync::default(),
+            bookmark_sync: bookmarks::BookmarkSync::default(),
             _net_sub: None,
             pending_link: None,
             shortcuts_dirty: true,
@@ -324,6 +354,7 @@ impl Default for State {
             shown_position: (0, 0),
             shown_timer_minutes: None,
             share_fallback: Default::default(),
+            shares: SharesState::default(),
         }
     }
 }
@@ -342,15 +373,20 @@ impl State {
         // A hidden app may have played on without a poll: take the audible position first.
         self.player.sync_clock();
         if visible {
+            self.next_stats_day_check = 0.0;
+            self.refresh_stats_day(self.last_mono_clock);
             self.update_book_position();
             self.check_current_position();
+            self.pump_sessions();
         } else {
             self.flush_storage();
         }
     }
 
     pub fn on_close(&mut self) {
-        self.flush_storage();
+        self.stop_all_events();
+        self.player.sync_clock();
+        self.finish_sessions_on_close();
         self.apply_update_on_close();
     }
 
@@ -425,6 +461,7 @@ impl State {
         self.favorites.clear();
         self.custom_lists.clear();
         self.stats = ListeningStats::default();
+        self.listen_tracker.reset();
         self.reset_library();
         self.demo_mode = true;
         self.onboarding.open = false;
@@ -471,13 +508,9 @@ impl State {
                 },
             ];
         }
-        if self.stats.total_minutes == 0 {
-            self.stats = ListeningStats {
-                total_minutes: 842,
-                streak_days: 14,
-                sessions: 29,
-            };
-        }
+        let wall = self.stats_clock.wall_ms(self.last_mono_clock);
+        let today = wall.map(|ms| self.stats_clock.date_at(ms));
+        self.stats = ListeningStats::demo(today, wall);
         self.player.load_demo(self.books[0].clone(), 0.0, false);
     }
 
@@ -641,6 +674,8 @@ impl State {
             tx.set_keep_awake(true);
         } else if panel == PlayerPanel::AudioOutput {
             self.refresh_audio_routes();
+        } else if panel == PlayerPanel::Bookmarks {
+            self.sync_bookmarks_for_active_book();
         }
         match panel {
             PlayerPanel::Rate => {
@@ -653,7 +688,7 @@ impl State {
             }
             PlayerPanel::Overflow | PlayerPanel::AudioOutput => {
                 self.panel_sheet
-                    .open_with(SheetDetent::Fraction(0.58), &[0.58]);
+                    .open_with(SheetDetent::Fraction(0.9), &[0.9]);
             }
             _ => {
                 self.panel_sheet.close();
@@ -673,8 +708,9 @@ impl State {
             self.resume_playback(tx);
             return;
         }
+        self.player.sync_clock();
+        self.account_listening_at(tx.clock(), true);
         self.player.pause();
-        self.last_listen_clock = None;
         self.playback_changed(tx);
     }
 
@@ -690,15 +726,7 @@ impl State {
 
     fn resume_checked(&mut self, tx: &mut Tx) {
         self.player.play(tx.clock());
-        if self.player.is_playing() {
-            self.last_listen_clock = Some((tx.clock(), self.player.position()));
-            self.stats.sessions = self.stats.sessions.saturating_add(1);
-            if self.stats.streak_days == 0 {
-                self.stats.streak_days = 1;
-            }
-        } else {
-            self.last_listen_clock = None;
-        }
+        // Accounting and session tracking happen inside `playback_changed`.
         self.playback_changed(tx);
     }
 
@@ -718,10 +746,12 @@ impl State {
         match &event.key {
             Key::Text(text) if text == " " => self.toggle_play(tx),
             Key::Left => {
+                self.sync_and_account_listening(tx.clock());
                 self.player.skip_back();
                 self.playback_changed(tx);
             }
             Key::Right => {
+                self.sync_and_account_listening(tx.clock());
                 self.player.skip_forward();
                 self.playback_changed(tx);
             }
@@ -743,8 +773,15 @@ impl State {
     }
 
     pub fn playback_changed(&mut self, tx: &mut Tx) {
+        self.last_mono_clock = tx.clock();
+        self.account_listening_at(tx.clock(), true);
+        if self.player.is_playing() {
+            self.ensure_session_for_loaded(tx.clock());
+        }
+        self.sample_listening(tx.clock());
         self.update_book_position();
         self.sync_progress(tx.clock(), true);
+        self.sync_active_session(tx.clock(), true);
         self.attach_active_artwork();
         self.commit_queue_start(tx);
         self.shortcuts_dirty = true;
@@ -792,8 +829,18 @@ impl State {
             Some(RowAction::Bookmark(id)) => self.add_bookmark(&id, tx),
             None => {}
         }
+        self.last_mono_clock = now;
         let mut changed = self.poll_playback(now, tx);
+        if now >= self.next_stats_day_check {
+            self.next_stats_day_check = now + 30.0;
+            if self.refresh_stats_day(now) {
+                changed = true;
+            }
+        }
+        changed |= self.poll_events(now, tx);
         self.poll_progress(now);
+        self.poll_sessions(now);
+        self.poll_bookmarks(now);
         if self.toast_msg.is_some() && now >= self.toast_due {
             self.toast_msg = None;
             self.list_undo = None;
@@ -848,6 +895,7 @@ impl State {
             && self.check_before_play(&id, None)
         {
             self.player.pause();
+            self.listen_tracker.clear_sample();
             return true;
         }
         let mut changed = tick.status;
@@ -858,33 +906,21 @@ impl State {
         if let Some(track) = self.player.take_failed_track() {
             self.verify_failed_track(track);
         }
-        if self.player.is_playing() {
-            if let Some((last_clock, last_position)) = self.last_listen_clock {
-                self.listen_accum_secs += crate::player::listened_secs(
-                    now - last_clock,
-                    self.player.position() - last_position,
-                    self.player.rate,
-                );
-                if self.listen_accum_secs >= 60.0 {
-                    let mins = (self.listen_accum_secs / 60.0).floor() as u64;
-                    self.listen_accum_secs -= mins as f64 * 60.0;
-                    self.stats.total_minutes = self.stats.total_minutes.saturating_add(mins);
-                    if self.stats.streak_days == 0 {
-                        self.stats.streak_days = 1;
-                    }
-                    self.save_preferences();
-                    changed = true;
-                }
-            }
-            self.last_listen_clock = Some((now, self.player.position()));
-        } else {
-            self.last_listen_clock = None;
+        self.sample_listening(now);
+        if self.account_listening_at(now, true) {
+            changed = true;
         }
         if tick.status || tick.second || changed {
             if was_playing != self.player.is_playing() {
                 self.update_book_position();
             }
-            self.sync_progress(now, was_playing && !self.player.is_playing());
+            let paused_now = was_playing && !self.player.is_playing();
+            self.sync_progress(now, paused_now);
+            if paused_now && self.player.just_finished() {
+                self.close_active_session(now);
+            } else {
+                self.sync_active_session(now, paused_now);
+            }
             if was_playing && !tick.slept && self.player.just_finished() {
                 if let Some(next_id) = self.queue.first().cloned()
                     && self.book(&next_id).is_some()
@@ -893,16 +929,23 @@ impl State {
                     changed = true;
                 }
             }
+        } else {
+            self.sync_active_session(now, false);
+        }
+        if tick.status || tick.second || changed {
             let shown = self.position_view();
             if shown != self.shown_position {
                 self.shown_position = shown;
                 changed = true;
             }
         }
-        let timer_minutes = self
-            .player
-            .sleep_timer_remaining()
-            .map(|left| (left / 60.0).ceil() as u64);
+        let timer_minutes = self.player.sleep_timer_remaining().map(|left| {
+            if left <= crate::player::SLEEP_NEAR_EXPIRY_SECS {
+                (left.max(0.0).ceil() as u64).min(60)
+            } else {
+                60 + (left / 60.0).ceil() as u64
+            }
+        });
         if timer_minutes != self.shown_timer_minutes {
             self.shown_timer_minutes = timer_minutes;
             changed = true;
@@ -913,6 +956,11 @@ impl State {
             tx.wake_at(due);
         }
         changed
+    }
+
+    pub(super) fn sample_listening(&mut self, now: f64) {
+        let delta = self.player.take_listened(now);
+        self.record_session_listening(delta, now);
     }
 
     /// Copies the player's position into the library. Reaching the end marks the book
@@ -968,15 +1016,16 @@ impl State {
         }
         self.reset_library();
         self.demo_mode = false;
-        self.last_listen_clock = None;
-        self.listen_accum_secs = 0.0;
+        self.listen_tracker.reset();
         if let Some(saved) = self.before_demo.take() {
             self.queue = saved.queue;
             self.favorites = saved.favorites;
             self.custom_lists = saved.custom_lists;
             self.stats = saved.stats;
             self.bookmarks = saved.local_bookmarks;
+            self.apply_saved_bookmarks(saved.bookmark_sync);
         }
+        self.refresh_stats_day(self.last_mono_clock);
         self.rebuild_merged_catalog();
         if !self.has_configured_sources() {
             self.open_onboarding_welcome();
@@ -984,6 +1033,7 @@ impl State {
     }
 
     fn reset_library(&mut self) {
+        self.stop_all_events();
         self.queue_start = None;
         self.server_copies.clear();
         self.connection_seq += 1;
@@ -1013,6 +1063,7 @@ impl State {
         self.select_mode = false;
         self.selected_books.clear();
         self.active_dialog = None;
+        self.close_active_session(self.player.last_clock());
         self.player.stop();
         self.panel_sheet.close();
         self.sheet.close();
@@ -1023,6 +1074,93 @@ impl State {
         self.car_notice_open = false;
         self.detail_desc_expanded = false;
         self.refresh.complete();
+        self.reset_admin_transient();
         self.bookmarks.clear();
+        self.reset_bookmark_sync_runtime();
+    }
+
+    pub(crate) fn sync_and_account_listening(&mut self, now: f64) {
+        self.player.sync_clock();
+        self.account_listening_at(now, true);
+    }
+
+    fn account_listening_at(&mut self, now: f64, allow_save: bool) -> bool {
+        self.last_mono_clock = now;
+        let active_book = self
+            .player
+            .book()
+            .map(|book| (book.id.clone(), book.title.clone()));
+        let book_ref = active_book
+            .as_ref()
+            .map(|(id, title)| (id.as_str(), title.as_str()));
+        let outcome = self.listen_tracker.update(
+            &mut self.stats,
+            &self.stats_clock,
+            now,
+            book_ref,
+            self.player.is_playing(),
+            self.player.audio_started(),
+            self.player.position(),
+            self.player.rate,
+        );
+        if allow_save && outcome.should_save {
+            self.save_preferences();
+        }
+        outcome.summary_changed
+    }
+
+    pub(crate) fn refresh_stats_day(&mut self, now: f64) -> bool {
+        self.last_mono_clock = now;
+        let Some(today) = self.stats_clock.today(now) else {
+            return false;
+        };
+        self.stats.refresh_streaks(today)
+    }
+
+    pub(crate) fn flush_listening_on_close(&mut self) {
+        if !self.player.is_playing() {
+            return;
+        }
+        let Some((id, title)) = self
+            .player
+            .book()
+            .map(|book| (book.id.clone(), book.title.clone()))
+        else {
+            return;
+        };
+        let position = self.player.position();
+        self.listen_tracker.flush_without_mono(
+            &mut self.stats,
+            &self.stats_clock,
+            &id,
+            &title,
+            position,
+        );
+    }
+
+    /// Current local calendar date used for listening statistics.
+    pub fn stats_today(&self) -> Option<crate::stats::CalendarDate> {
+        self.stats_clock.today(self.last_mono_clock)
+    }
+
+    /// Current listening streak in consecutive local calendar days as of today.
+    pub fn current_streak_days(&self) -> u32 {
+        match self.stats_today() {
+            Some(today) => self.stats.streak_on(today),
+            None => self.stats.streak_days,
+        }
+    }
+
+    /// Whole seconds listened on this device today.
+    pub fn today_listened_seconds(&self) -> u64 {
+        self.stats_today()
+            .map_or(0, |today| self.stats.day_seconds(today))
+    }
+
+    /// Replaces the wall-clock source used for listening stats (for controlled-clock tests).
+    pub fn set_stats_clock_for_test(&mut self, clock: crate::stats::StatsClock) {
+        self.stats_clock = clock;
+        self.next_stats_day_check = 0.0;
+        self.refresh_stats_day(self.last_mono_clock);
     }
 }

@@ -8,7 +8,7 @@ use hobel_kit::{BottomSheet, Kit, SheetDetent};
 use super::glyphs;
 use super::player_controls::{
     PLAYER_STROKE, chapter_name, chapter_step_button, format_rate, scrubber, skip_ring_button,
-    time_reading, timer_remaining_text,
+    sleep_extend_strip, time_reading, timer_remaining_text, track_jump_strip,
 };
 use super::{car_mode, player_panels};
 use crate::State;
@@ -102,7 +102,7 @@ pub fn mount(s: &State, k: &Kit, cx: &mut Cx<State>, compact: bool) {
     );
 
     if s.player_panel == PlayerPanel::Main && s.clip_toast_until > 0.0 {
-        page_inner = page_inner.child(clip_saved_snackbar(k, bottom_inset, max_width));
+        page_inner = page_inner.child(clip_saved_snackbar(k, top_inset, max_width));
     }
 
     if s.player_panel == PlayerPanel::CarMode && s.car_notice_open {
@@ -113,12 +113,20 @@ pub fn mount(s: &State, k: &Kit, cx: &mut Cx<State>, compact: bool) {
 
     // Sub-panels (Speed, Sleep Timer, Overflow, Audio Output) open as compact bottom sheets
     // over the full-screen player, keeping the cover and title dimmed behind them.
+    let sheet_usable = usable.min(520.0);
     if let Some((detent, panel_body)) = match s.player_panel {
-        PlayerPanel::Rate => Some((0.36_f32, player_panels::render_sheet(s, book, k, usable))),
-        PlayerPanel::Sleep => Some((0.9_f32, player_panels::render_sheet(s, book, k, usable))),
-        PlayerPanel::Overflow | PlayerPanel::AudioOutput => {
-            Some((0.58_f32, player_panels::render_sheet(s, book, k, usable)))
-        }
+        PlayerPanel::Rate => Some((
+            0.36_f32,
+            player_panels::render_sheet(s, book, k, sheet_usable),
+        )),
+        PlayerPanel::Sleep => Some((
+            0.9_f32,
+            player_panels::render_sheet(s, book, k, sheet_usable),
+        )),
+        PlayerPanel::Overflow | PlayerPanel::AudioOutput => Some((
+            0.9_f32,
+            player_panels::render_sheet(s, book, k, sheet_usable),
+        )),
         _ => None,
     } && s.panel_sheet.detent() != SheetDetent::Closed
     {
@@ -127,7 +135,7 @@ pub fn mount(s: &State, k: &Kit, cx: &mut Cx<State>, compact: bool) {
             .chromeless()
             .detents(&[detent])
             .surface_fill(k.c.layer_01)
-            .max_width(max_width)
+            .max_width(max_width.min(520.0))
             .bind(|s: &mut State| &mut s.panel_sheet)
             .on_close(|s| s.player_panel = PlayerPanel::Main)
             .child(panel_body)
@@ -137,7 +145,7 @@ pub fn mount(s: &State, k: &Kit, cx: &mut Cx<State>, compact: bool) {
 
 /// Height the stacked details of the narrow layout need: title block, chips, scrubber,
 /// transport and tools with their gaps.
-const NARROW_DETAILS_H: f32 = 372.0;
+const NARROW_DETAILS_H: f32 = 446.0;
 /// Height of the top bar of the main player.
 const TOP_BAR_H: f32 = 44.0;
 
@@ -155,13 +163,25 @@ fn player_main(
 ) -> El {
     let pixels = s.cover(&book.id);
     let top_pad = top_inset + if wide { 16.0 } else { 10.0 };
-    let bottom_pad = bottom_inset + if wide { 28.0 } else { 18.0 };
+    let bottom_pad = bottom_inset
+        + if height < 450.0 {
+            0.0
+        } else if wide {
+            28.0
+        } else {
+            18.0
+        };
     let body_gap = if wide { 20.0 } else { 0.0 };
     let body_h = (height - top_pad - bottom_pad - TOP_BAR_H - body_gap).max(0.0);
     let cover_size = if wide {
         body_h.clamp(140.0, 320.0)
     } else {
-        width.min((body_h - NARROW_DETAILS_H - 24.0).clamp(120.0, 290.0))
+        let extra = if s.player.near_sleep_expiry() {
+            80.0
+        } else {
+            0.0
+        };
+        width.min((body_h - NARROW_DETAILS_H - extra - 24.0).clamp(120.0, 290.0))
     };
     let cover = cover_art(book, pixels, cover_size, k);
 
@@ -237,49 +257,50 @@ fn player_main(
         }));
 
     let book_id = book.id.clone();
-    let pill_strip = row()
-        .key("now-pill-strip")
-        .w_full()
-        .gap(10.0)
-        .scroll_x()
-        .child(outline_pill(
-            "now-chapters",
-            crate::t!("player.chapters"),
-            Some(&hobel_icons::LIST),
-            false,
-            k,
-            |s, tx| s.set_player_panel(PlayerPanel::Chapters, tx),
-        ))
-        .child(outline_pill(
-            "now-bookmarks",
-            crate::t!("player.clips_notes"),
-            None,
-            true,
-            k,
-            |s, tx| {
-                s.clips_composer_open = false;
-                s.set_player_panel(PlayerPanel::Bookmarks, tx);
-            },
-        ))
-        .child(outline_pill(
-            "now-book-details",
-            crate::t!("player.book_details"),
-            None,
-            true,
-            k,
-            move |s, tx| {
-                s.close_player(tx);
-                s.open_book(book_id.clone(), tx);
-            },
-        ))
-        .child(outline_pill(
-            "now-up-next",
-            crate::t!("player.up_next"),
-            None,
-            true,
-            k,
-            |s, tx| s.set_player_panel(PlayerPanel::UpNext, tx),
-        ));
+    let pill_strip = row().key("now-pill-strip").w_full().gap(8.0).flex_wrap();
+    let pill_strip = if wide {
+        pill_strip.justify_start()
+    } else {
+        pill_strip.justify_center()
+    }
+    .child(outline_pill(
+        "now-chapters",
+        crate::t!("player.chapters"),
+        Some(&hobel_icons::LIST),
+        true,
+        k,
+        |s, tx| s.set_player_panel(PlayerPanel::Chapters, tx),
+    ))
+    .child(outline_pill(
+        "now-bookmarks",
+        crate::t!("player.clips_notes"),
+        None,
+        true,
+        k,
+        |s, tx| {
+            s.clips_composer_open = false;
+            s.set_player_panel(PlayerPanel::Bookmarks, tx);
+        },
+    ))
+    .child(outline_pill(
+        "now-book-details",
+        crate::t!("player.book_details"),
+        None,
+        true,
+        k,
+        move |s, tx| {
+            s.close_player(tx);
+            s.open_book(book_id.clone(), tx);
+        },
+    ))
+    .child(outline_pill(
+        "now-up-next",
+        crate::t!("player.up_next"),
+        None,
+        true,
+        k,
+        |s, tx| s.set_player_panel(PlayerPanel::UpNext, tx),
+    ));
 
     let pos = s.player.position();
     let book_left = (book.duration - pos).max(0.0);
@@ -441,20 +462,14 @@ fn player_main(
         },
     );
 
-    let chapter_count = book.chapters.len();
-    let current_chapter = s.player.chapter_index();
-    let has_prev = chapter_count > 0;
-    let has_next = chapter_count > 0 && current_chapter.is_none_or(|i| i + 1 < chapter_count);
-
     let prev_ch = chapter_step_button(
         "now-prev-chapter",
         crate::t!("player.prev_chapter"),
         &hobel_icons::SKIP_BACK,
-        has_prev,
+        s.player.can_prev_chapter(),
         k,
         |s, tx| {
-            let idx = s.player.chapter_index().unwrap_or(0).saturating_sub(1);
-            s.player.jump_to_chapter(idx);
+            s.player.prev_chapter();
             s.playback_changed(tx);
         },
     );
@@ -463,11 +478,10 @@ fn player_main(
         "now-next-chapter",
         crate::t!("player.next_chapter"),
         &hobel_icons::SKIP_FORWARD,
-        has_next,
+        s.player.can_next_chapter(),
         k,
         |s, tx| {
-            let next = s.player.chapter_index().map_or(0, |i| i + 1);
-            s.player.jump_to_chapter(next);
+            s.player.next_chapter();
             s.playback_changed(tx);
         },
     );
@@ -568,7 +582,9 @@ fn player_main(
         .child(pill_strip)
         .child(slider)
         .child(transport)
+        .children(track_jump_strip(s, k))
         .child(tools)
+        .children(sleep_extend_strip(s, k))
         .children(
             s.player
                 .error
@@ -635,13 +651,13 @@ fn player_main(
     }
 }
 
-fn clip_saved_snackbar(k: &Kit, bottom_inset: f32, max_width: f32) -> El {
+fn clip_saved_snackbar(k: &Kit, top_inset: f32, max_width: f32) -> El {
     let (bg, fg) = (k.c.text_base, k.c.bg_base);
 
-    row()
+    let card = row()
         .key("clip-saved-snackbar")
-        .pin(Some(16.0), None, Some(16.0), Some(bottom_inset + 14.0))
-        .max_w(max_width - 32.0)
+        .w_full()
+        .max_w((max_width - 32.0).min(460.0))
         .min_h(52.0)
         .px(16.0)
         .py(10.0)
@@ -705,7 +721,17 @@ fn clip_saved_snackbar(k: &Kit, bottom_inset: f32, max_width: f32) -> El {
                 2.0,
                 -2.0,
             ),
+        );
+
+    row()
+        .pin(
+            Some(16.0),
+            Some(top_inset + TOP_BAR_H + 18.0),
+            Some(16.0),
+            None,
         )
+        .justify_center()
+        .child(card)
 }
 
 fn glass_circle_btn(

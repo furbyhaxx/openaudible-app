@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use hobel::{ShareRequest, ShareResult, TextEdit, Tx};
@@ -8,7 +8,7 @@ use super::storage::background;
 use super::{ActiveDialog, PlayerPanel, State};
 use crate::model::{
     Book, BookFilter, Bookmark, CollectionKind, CustomList, FacetKind, ListSurface, SortBy,
-    fmt_hms, fold_text,
+    compare_series_books, fmt_hms, fold_text,
 };
 use crate::sources::SourceKind;
 
@@ -18,6 +18,7 @@ impl State {
             ListSurface::Books => self.grid_mode,
             ListSurface::Series => self.series_cards,
             ListSurface::Authors => self.author_cards,
+            ListSurface::Narrators => self.narrator_cards,
             ListSurface::Genres => self.genre_cards,
             ListSurface::Collection => self.collection_cards,
             ListSurface::Search => self.search_cards,
@@ -29,6 +30,7 @@ impl State {
             ListSurface::Books => self.grid_mode = !self.grid_mode,
             ListSurface::Series => self.series_cards = !self.series_cards,
             ListSurface::Authors => self.author_cards = !self.author_cards,
+            ListSurface::Narrators => self.narrator_cards = !self.narrator_cards,
             ListSurface::Genres => self.genre_cards = !self.genre_cards,
             ListSurface::Collection => self.collection_cards = !self.collection_cards,
             ListSurface::Search => self.search_cards = !self.search_cards,
@@ -171,7 +173,11 @@ impl State {
     pub fn mark_finished(&mut self, ids: Vec<String>, finished: bool, tx: &mut Tx) {
         let mut count = 0usize;
         for id in &ids {
-            if let Some(book) = self.book(id) {
+            if let Some(book) = self.book(id).cloned() {
+                if self.is_loaded(id) {
+                    let final_pos = finished.then_some(book.duration);
+                    self.close_active_session_at(tx.clock(), final_pos);
+                }
                 let position = if finished { book.duration } else { 0.0 };
                 self.sync_explicit_progress(id.clone(), position, finished);
             }
@@ -523,43 +529,206 @@ impl State {
     }
 
     pub fn series_groups(&self) -> Vec<(String, Vec<usize>)> {
-        let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut slots: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (idx, book) in self.books.iter().enumerate() {
-            if let Some(series) = book.series_base() {
-                map.entry(series.to_owned()).or_default().push(idx);
-            }
-        }
-        map.into_iter().collect()
-    }
-
-    pub fn author_groups(&self) -> Vec<(String, Vec<usize>)> {
-        let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (idx, book) in self.books.iter().enumerate() {
-            let author = book.author.trim();
-            if !author.is_empty() {
-                map.entry(author.to_owned()).or_default().push(idx);
-            }
-        }
-        map.into_iter().collect()
-    }
-
-    pub fn genre_groups(&self) -> Vec<(String, Vec<usize>)> {
-        let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (idx, book) in self.books.iter().enumerate() {
-            if book.genres.is_empty() {
-                map.entry(crate::t!("browse.default_genre").to_owned())
-                    .or_default()
-                    .push(idx);
-            } else {
-                for genre in &book.genres {
-                    let g = genre.trim();
-                    if !g.is_empty() {
-                        map.entry(g.to_owned()).or_default().push(idx);
-                    }
+            for entry in book.series_entries_resolved() {
+                let key = fold_text(&entry.name);
+                let slot = *slots.entry(key).or_insert_with(|| {
+                    groups.push((entry.name.clone(), Vec::new()));
+                    groups.len() - 1
+                });
+                if !groups[slot].1.contains(&idx) {
+                    groups[slot].1.push(idx);
                 }
             }
         }
-        map.into_iter().collect()
+        for (name, idxs) in &mut groups {
+            idxs.sort_by(|&a, &b| {
+                compare_series_books(&self.books[a], &self.books[b], name).then_with(|| a.cmp(&b))
+            });
+        }
+        groups.sort_by(|(a, _), (b, _)| fold_text(a).cmp(&fold_text(b)).then_with(|| a.cmp(b)));
+        groups
+    }
+
+    /// Books belonging to `series_name` ordered in reading order.
+    pub fn series_books(&self, series_name: &str) -> Vec<usize> {
+        let want = fold_text(series_name);
+        if want.is_empty() {
+            return Vec::new();
+        }
+        let mut idxs: Vec<usize> = self
+            .books
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, book)| {
+                book.series_entries_resolved()
+                    .iter()
+                    .any(|entry| fold_text(&entry.name) == want)
+                    .then_some(idx)
+            })
+            .collect();
+        idxs.sort_by(|&a, &b| {
+            compare_series_books(&self.books[a], &self.books[b], series_name)
+                .then_with(|| a.cmp(&b))
+        });
+        idxs
+    }
+
+    /// Series groups ordered for Home continuation: active in-progress series first, then
+    /// partially finished series with remaining volumes, ordered by most recent listen.
+    pub fn continue_series_groups(&self) -> Vec<(String, Vec<usize>)> {
+        let mut groups = self.series_groups();
+        groups.sort_by(|(name_a, idxs_a), (name_b, idxs_b)| {
+            let rank = |idxs: &[usize]| -> (u8, u64) {
+                let in_prog = idxs.iter().any(|&i| self.books[i].in_progress());
+                let any_finished = idxs.iter().any(|&i| self.books[i].finished);
+                let any_unfinished = idxs.iter().any(|&i| !self.books[i].finished);
+                let tier = if in_prog {
+                    2
+                } else if any_finished && any_unfinished {
+                    1
+                } else {
+                    0
+                };
+                let last = idxs
+                    .iter()
+                    .map(|&i| self.books[i].last_listened_at)
+                    .max()
+                    .unwrap_or(0);
+                (tier, last)
+            };
+            let ra = rank(idxs_a);
+            let rb = rank(idxs_b);
+            rb.0.cmp(&ra.0)
+                .then_with(|| rb.1.cmp(&ra.1))
+                .then_with(|| idxs_b.len().cmp(&idxs_a.len()))
+                .then_with(|| fold_text(name_a).cmp(&fold_text(name_b)))
+        });
+        groups
+    }
+
+    /// The representative book for a series card: first in-progress book in reading order,
+    /// otherwise first unfinished book in reading order, otherwise the first book.
+    pub fn series_lead_book(&self, book_idxs: &[usize]) -> usize {
+        book_idxs
+            .iter()
+            .copied()
+            .find(|&idx| self.books[idx].in_progress())
+            .or_else(|| {
+                book_idxs
+                    .iter()
+                    .copied()
+                    .find(|&idx| !self.books[idx].finished)
+            })
+            .unwrap_or_else(|| book_idxs.first().copied().unwrap_or(0))
+    }
+
+    fn grouped_facets(&self, extract: impl Fn(&Book) -> Vec<String>) -> Vec<(String, Vec<usize>)> {
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut slots: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (idx, book) in self.books.iter().enumerate() {
+            for value in extract(book) {
+                let key = fold_text(&value);
+                if key.is_empty() {
+                    continue;
+                }
+                let slot = *slots.entry(key).or_insert_with(|| {
+                    groups.push((value, Vec::new()));
+                    groups.len() - 1
+                });
+                if !groups[slot].1.contains(&idx) {
+                    groups[slot].1.push(idx);
+                }
+            }
+        }
+        groups.sort_by(|(a, _), (b, _)| fold_text(a).cmp(&fold_text(b)).then_with(|| a.cmp(b)));
+        groups
+    }
+
+    pub fn author_groups(&self) -> Vec<(String, Vec<usize>)> {
+        self.grouped_facets(|book| book.author_entries().into_iter().map(|c| c.name).collect())
+    }
+
+    pub fn narrator_groups(&self) -> Vec<(String, Vec<usize>)> {
+        self.grouped_facets(|book| {
+            book.narrator_entries()
+                .into_iter()
+                .map(|c| c.name)
+                .collect()
+        })
+    }
+
+    pub fn author_books(&self, name: &str) -> Vec<usize> {
+        let want = fold_text(name);
+        if want.is_empty() {
+            return Vec::new();
+        }
+        self.books
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, book)| {
+                book.author_entries()
+                    .iter()
+                    .any(|c| fold_text(&c.name) == want)
+                    .then_some(idx)
+            })
+            .collect()
+    }
+
+    pub fn narrator_books(&self, name: &str) -> Vec<usize> {
+        let want = fold_text(name);
+        if want.is_empty() {
+            return Vec::new();
+        }
+        self.books
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, book)| {
+                book.narrator_entries()
+                    .iter()
+                    .any(|c| fold_text(&c.name) == want)
+                    .then_some(idx)
+            })
+            .collect()
+    }
+
+    pub fn genre_groups(&self) -> Vec<(String, Vec<usize>)> {
+        let mut groups = self.grouped_facets(Book::genre_entries);
+        let unknown: Vec<usize> = self
+            .books
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, book)| book.genre_entries().is_empty().then_some(idx))
+            .collect();
+        if !unknown.is_empty() {
+            groups.push((crate::t!("browse.unknown_genre").to_owned(), unknown));
+        }
+        groups
+    }
+
+    pub fn genre_books(&self, name: &str) -> Vec<usize> {
+        let want = fold_text(name);
+        if want.is_empty() {
+            return Vec::new();
+        }
+        let is_unknown = want == fold_text(crate::t!("browse.unknown_genre"))
+            || want == "unknown genre"
+            || want == "unbekanntes genre";
+        self.books
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, book)| {
+                let genres = book.genre_entries();
+                let matched = if is_unknown {
+                    genres.is_empty()
+                } else {
+                    genres.iter().any(|g| fold_text(g) == want)
+                };
+                matched.then_some(idx)
+            })
+            .collect()
     }
 
     pub fn filtered_sorted_books(&self) -> Vec<usize> {
@@ -648,7 +817,9 @@ impl State {
     /// Started, unfinished books, the one listened to last first.
     pub fn continue_listening(&self) -> Vec<usize> {
         let mut indexes: Vec<usize> = (0..self.books.len())
-            .filter(|&idx| self.books[idx].in_progress())
+            .filter(|&idx| {
+                self.books[idx].in_progress() && !self.hidden_from_continue(&self.books[idx].id)
+            })
             .collect();
         SortBy::RecentActivity.sort_indices(&self.books, &mut indexes);
         indexes
@@ -716,17 +887,66 @@ impl State {
     }
 
     pub fn recommended_next(&self) -> Vec<&Book> {
-        let current_id = self.player.book().map(|b| b.id.as_str());
-        let mut order = self.continue_listening();
-        order.extend((0..self.books.len()).filter(|&idx| !self.books[idx].in_progress()));
-        order
-            .into_iter()
-            .map(|idx| &self.books[idx])
-            .filter(|b| {
-                Some(b.id.as_str()) != current_id && !self.queue.contains(&b.id) && !b.finished
-            })
-            .take(6)
-            .collect()
+        let current_book = self.player.book();
+        let current_id = current_book.map(|b| self.library_id(&b.id));
+        let mut seen = HashSet::new();
+        let mut out = Vec::with_capacity(6);
+        let mut push = |idx: usize| {
+            if out.len() >= 6 || !seen.insert(idx) {
+                return;
+            }
+            let b = &self.books[idx];
+            if Some(b.id.as_str()) != current_id && !self.queue.contains(&b.id) && !b.finished {
+                out.push(b);
+            }
+        };
+
+        // 1. Next unfinished volumes in the currently loaded book's series (reading order).
+        if let Some(current) = current_book {
+            for entry in current.series_entries_resolved() {
+                let idxs = self.series_books(&entry.name);
+                let pos = idxs.iter().position(|&idx| {
+                    let b = &self.books[idx];
+                    Some(b.id.as_str()) == current_id
+                        || (current.remote_id.is_some() && b.remote_id == current.remote_id)
+                });
+                match pos {
+                    Some(p) => {
+                        for &idx in idxs[p + 1..].iter().chain(idxs[..p].iter()) {
+                            push(idx);
+                        }
+                    }
+                    None => {
+                        for idx in idxs {
+                            push(idx);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Next unfinished volumes in other started/finished series, most recent first.
+        for (_, idxs) in self.continue_series_groups() {
+            if let Some(latest) = idxs
+                .iter()
+                .rposition(|&idx| self.books[idx].in_progress() || self.books[idx].finished)
+            {
+                for &idx in idxs[latest + 1..].iter().chain(idxs[..latest].iter()) {
+                    push(idx);
+                }
+            }
+        }
+
+        // 3. Other in-progress titles.
+        for idx in self.continue_listening() {
+            push(idx);
+        }
+
+        // 4. Remaining unfinished titles.
+        for idx in 0..self.books.len() {
+            push(idx);
+        }
+        out
     }
 
     pub fn add_bookmark(&mut self, id: &str, tx: &mut Tx) {
@@ -755,11 +975,13 @@ impl State {
             time,
             note: note.trim().to_owned(),
         });
-        self.last_clip_id = Some(clip_id);
+        self.last_clip_id = Some(clip_id.clone());
         self.clip_editing = None;
         self.clip_title_input = TextEdit::new("");
         self.clip_note_input = TextEdit::new("");
+        self.on_clip_added(&clip_id);
         self.save_preferences();
+        self.pump_bookmarks();
         if self.sheet.detent() != SheetDetent::Closed
             && matches!(self.player_panel, PlayerPanel::Main | PlayerPanel::CarMode)
         {
@@ -783,7 +1005,9 @@ impl State {
         self.clip_editing = None;
         self.clip_title_input = TextEdit::new("");
         self.clip_note_input = TextEdit::new("");
+        self.on_clip_updated(clip_id);
         self.save_preferences();
+        self.pump_bookmarks();
         self.toast(crate::t!("toast.clip_updated"), tx);
     }
 
@@ -820,11 +1044,10 @@ impl State {
     }
 
     pub fn delete_clip(&mut self, clip_id: &str, tx: &mut Tx) {
-        let before = self.bookmarks.len();
-        self.bookmarks.retain(|mark| mark.id != clip_id);
-        if self.bookmarks.len() == before {
+        let Some(pos) = self.bookmarks.iter().position(|mark| mark.id == clip_id) else {
             return;
-        }
+        };
+        let removed = self.bookmarks.remove(pos);
         if self.clip_editing.as_deref() == Some(clip_id) {
             self.clip_editing = None;
             self.clips_composer_open = false;
@@ -834,18 +1057,17 @@ impl State {
         if self.last_clip_id.as_deref() == Some(clip_id) {
             self.last_clip_id = None;
         }
+        self.on_clip_deleted(&removed);
         self.save_preferences();
+        self.pump_bookmarks();
         self.toast(crate::t!("toast.clip_removed"), tx);
     }
 
     pub fn share(&mut self, id: &str, tx: &mut Tx) {
-        let Some(book) = self.book(id) else { return };
-        let mut text = format!("{} — {}", book.title, book.author);
-        if let Some(remote_id) = &book.remote_id
-            && let Some(client) = self.client_for(&book.source_id)
-        {
-            text.push_str(&format!("\n{}", client.share_url(remote_id)));
-        }
+        self.open_share_dialog(id, tx);
+    }
+
+    pub(crate) fn share_or_copy_text(&mut self, text: String, toast_msg: &str, tx: &mut Tx) {
         let changed = self.share_fallback.clone();
         let handle = self.handle.clone();
         tx.share_then(
@@ -863,7 +1085,7 @@ impl State {
         );
         if self.share_fallback.take() {
             tx.copy(text);
-            self.toast(crate::t!("toast.book_copied"), tx);
+            self.toast(toast_msg, tx);
         }
     }
 }

@@ -6,7 +6,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::model::{AuthSession, Book, Bookmark, Chapter, Library};
+use crate::model::{
+    AuthSession, Book, Chapter, Contributor, Library, SeriesEntry, fold_text, people,
+};
 use crate::sources::SourceKind;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -16,11 +18,63 @@ mod transport;
 #[path = "api_web.rs"]
 mod transport;
 
+pub mod admin;
+pub mod events;
+mod shares;
+
+pub use shares::{
+    ItemRssFeed, ItemShareInfo, PublicShare, PublicSharePlayback, RssFeedPlayback, ShareExpiry,
+    parse_public_share_target, parse_rss_feed_xml, parse_rss_target, sanitize_slug,
+    url_has_no_secret,
+};
+pub(crate) use shares::{fetch_public_bytes, fetch_public_share, fetch_rss_feed};
+struct RawResponse {
+    status: u16,
+    share_cookie: Option<String>,
+    bytes: Vec<u8>,
+}
+
+impl RawResponse {
+    fn checked(self) -> Result<Vec<u8>> {
+        if (200..300).contains(&self.status) {
+            Ok(self.bytes)
+        } else {
+            Err(status_error(self.status))
+        }
+    }
+}
+
+async fn json_request(
+    method: &str,
+    url: Url,
+    token: Option<&str>,
+    cookie: Option<&str>,
+    body: Option<String>,
+    limit: usize,
+) -> Result<RawResponse> {
+    let content_type = body.as_ref().map(|_| "application/json");
+    transport::request_raw(
+        method,
+        url,
+        token,
+        cookie,
+        content_type,
+        body.unwrap_or_default().into_bytes(),
+        limit,
+        12,
+        None,
+    )
+    .await
+}
+
+pub(crate) mod sessions;
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn ensure_browser_media() -> Result<()> {
     transport::enable_media().await
 }
+mod bookmarks;
 mod search;
+pub use bookmarks::ServerBookmark;
 
 const JSON_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const COVER_LIMIT: usize = 2 * 1024 * 1024;
@@ -69,7 +123,8 @@ pub struct Client {
 
 pub struct Account {
     pub session: AuthSession,
-    pub bookmarks: Vec<Bookmark>,
+    pub permissions: admin::AdminPermissions,
+    pub bookmarks: Vec<ServerBookmark>,
     progress: HashMap<String, Progress>,
 }
 
@@ -81,6 +136,16 @@ impl Account {
             book.finished =
                 progress.is_finished || crate::model::reached_end(book.position, book.duration);
             book.last_listened_at = progress.last_update;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(session: AuthSession, bookmarks: Vec<ServerBookmark>) -> Self {
+        Self {
+            permissions: admin::AdminPermissions::default(),
+            session,
+            bookmarks,
+            progress: HashMap::new(),
         }
     }
 }
@@ -125,26 +190,8 @@ impl Client {
         position: f64,
         updated: u64,
     ) -> Option<String> {
-        #[derive(Deserialize)]
-        struct Sessions {
-            sessions: Vec<Session>,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Session {
-            updated_at: u64,
-            current_time: f64,
-            device_info: Option<Device>,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Device {
-            device_name: Option<String>,
-        }
-        let url = self.url(&["api", "me", "item", "listening-sessions", id]);
-        let result: Sessions = self.json("GET", url, None).await.ok()?;
-        result
-            .sessions
+        let sessions = self.fetch_item_listening_sessions(id).await.ok()?;
+        sessions
             .into_iter()
             .filter(|s| {
                 s.updated_at.abs_diff(updated) <= 5_000 && (s.current_time - position).abs() < 1.0
@@ -244,11 +291,157 @@ impl Client {
             let count = response.results.len();
             books.extend(response.results.into_iter().map(Item::into_book));
             if count < 200 || response.total.is_some_and(|total| books.len() >= total) {
+                self.enrich_library_facets(id, &mut books).await;
                 books.sort_by_key(|book| std::cmp::Reverse(book.added_at));
                 return Ok(books);
             }
         }
         Err(Error("This library exceeds the 10,000-item limit.".into()))
+    }
+
+    async fn enrich_library_facets(&self, library_id: &str, books: &mut [Book]) {
+        if books.is_empty() {
+            return;
+        }
+        let known_authors = self.fetch_library_authors(library_id).await;
+        let known_narrators = self.fetch_library_narrators(library_id).await;
+        let series_by_book = self.fetch_library_series(library_id).await;
+        for book in books.iter_mut() {
+            if book.authors.is_empty() && !book.author.is_empty() && !known_authors.is_empty() {
+                book.authors = match_known_contributors(&book.author, &known_authors);
+            }
+            if book.narrators.is_empty() && !book.narrator.is_empty() && !known_narrators.is_empty()
+            {
+                book.narrators = match_known_contributors(&book.narrator, &known_narrators);
+            }
+            if book.series_entries.is_empty()
+                && let Some(entries) = series_by_book.get(&book.id)
+            {
+                book.series_entries = entries.clone();
+                if book.series.is_empty() {
+                    book.series = entries
+                        .iter()
+                        .map(SeriesEntry::display_label)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                }
+            }
+        }
+    }
+
+    async fn fetch_library_authors(&self, library_id: &str) -> Vec<Contributor> {
+        #[derive(Deserialize)]
+        struct Response {
+            #[serde(default)]
+            authors: Vec<ApiNamed>,
+        }
+        let url = self.url(&["api", "libraries", library_id, "authors"]);
+        self.json::<Response>("GET", url, None)
+            .await
+            .map(|r| {
+                r.authors
+                    .into_iter()
+                    .filter_map(ApiNamed::into_contributor)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    async fn fetch_library_narrators(&self, library_id: &str) -> Vec<Contributor> {
+        #[derive(Deserialize)]
+        struct Response {
+            #[serde(default)]
+            narrators: Vec<ApiNamed>,
+        }
+        let url = self.url(&["api", "libraries", library_id, "narrators"]);
+        self.json::<Response>("GET", url, None)
+            .await
+            .map(|r| {
+                r.narrators
+                    .into_iter()
+                    .filter_map(ApiNamed::into_contributor)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    async fn fetch_library_series(&self, library_id: &str) -> HashMap<String, Vec<SeriesEntry>> {
+        #[derive(Deserialize)]
+        struct Response {
+            #[serde(default)]
+            results: Vec<ApiLibrarySeries>,
+            total: Option<usize>,
+        }
+        #[derive(Deserialize)]
+        struct ApiLibrarySeries {
+            id: Option<String>,
+            name: String,
+            #[serde(default)]
+            books: Vec<ApiSeriesBook>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ApiSeriesBook {
+            id: String,
+            #[serde(default, deserialize_with = "opt_string_or_num")]
+            series_sequence: Option<String>,
+            media: Option<ApiSeriesMedia>,
+        }
+        #[derive(Deserialize)]
+        struct ApiSeriesMedia {
+            metadata: Option<Metadata>,
+        }
+        let mut by_book: HashMap<String, Vec<SeriesEntry>> = HashMap::new();
+        let mut seen = 0usize;
+        for page in 0..50 {
+            let mut url = self.url(&["api", "libraries", library_id, "series"]);
+            url.query_pairs_mut()
+                .append_pair("limit", "200")
+                .append_pair("page", &page.to_string());
+            let Ok(response) = self.json::<Response>("GET", url, None).await else {
+                break;
+            };
+            let count = response.results.len();
+            seen += count;
+            for series in response.results {
+                let series_name = series.name.trim();
+                if series_name.is_empty() {
+                    continue;
+                }
+                let series_id = clean_opt_id(series.id);
+                let target_fold = fold_text(series_name);
+                for book in series.books {
+                    let meta = book.media.and_then(|m| m.metadata);
+                    let sequence = clean_opt_seq(book.series_sequence)
+                        .or_else(|| {
+                            meta.as_ref().and_then(|m| {
+                                m.series
+                                    .iter()
+                                    .find(|s| {
+                                        (series_id.is_some()
+                                            && clean_opt_id(s.id.clone()) == series_id)
+                                            || fold_text(s.name.trim()) == target_fold
+                                    })
+                                    .and_then(|s| clean_opt_seq(s.sequence.clone()))
+                            })
+                        })
+                        .or_else(|| {
+                            meta.as_ref()
+                                .and_then(|m| m.series_name.as_deref())
+                                .and_then(|raw| extract_series_sequence(raw, series_name))
+                        });
+                    by_book.entry(book.id).or_default().push(SeriesEntry {
+                        id: series_id.clone(),
+                        name: series_name.to_owned(),
+                        sequence,
+                    });
+                }
+            }
+            if count < 200 || response.total.is_some_and(|total| seen >= total) {
+                break;
+            }
+        }
+        by_book
     }
 
     pub async fn fetch_item_detail(&self, id: &str) -> Result<Book> {
@@ -314,23 +507,8 @@ impl Client {
     }
 
     pub async fn start_play_session(&self, id: &str) -> Result<PlaySession> {
-        #[cfg(target_arch = "wasm32")]
-        transport::enable_media().await?;
-        let url = self.url(&["api", "items", id, "play"]);
-        let mut play: PlaySession = self.json("POST", url, Some(json!({
-            "deviceInfo": {"deviceId": "openaudible", "clientName": "OpenAudible"},
-            "forceDirectPlay": true,
-            "supportedMimeTypes": ["audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/wav", "audio/flac"],
-        }))).await?;
-        if play.audio_tracks.is_empty() {
-            return Err(Error("This audiobook has no playable audio tracks.".into()));
-        }
-        for track in &play.audio_tracks {
-            self.stream(&track.content_url)?;
-        }
-        play.audio_tracks
-            .sort_by(|a, b| a.start_offset.total_cmp(&b.start_offset));
-        Ok(play)
+        self.start_play_session_for(id, &sessions::DeviceInfo::ephemeral())
+            .await
     }
 
     /// Saves the listening position. With `finished` unset, the server decides: it marks the
@@ -366,7 +544,8 @@ impl Client {
         self.bytes("GET", url, None, COVER_LIMIT).await
     }
 
-    pub fn share_url(&self, id: &str) -> String {
+    /// Authenticated item URL on the server (requires sign-in, contains no account token).
+    pub fn private_item_url(&self, id: &str) -> String {
         self.url(&["item", id]).into()
     }
 
@@ -482,15 +661,56 @@ impl Client {
         )
         .await
     }
+    pub(in crate::api) async fn raw_request(
+        &self,
+        method: &str,
+        url: Url,
+        body: Option<Value>,
+        limit: usize,
+    ) -> Result<RawResponse> {
+        json_request(
+            method,
+            url,
+            self.token.as_deref(),
+            None,
+            body.map(|value| value.to_string()),
+            limit,
+        )
+        .await
+    }
+
+    pub(in crate::api) async fn public_request(
+        method: &str,
+        url: Url,
+        cookie: Option<&str>,
+        body: Option<Value>,
+        limit: usize,
+    ) -> Result<RawResponse> {
+        json_request(
+            method,
+            url,
+            None,
+            cookie,
+            body.map(|value| value.to_string()),
+            limit,
+        )
+        .await
+    }
 
     fn account(&self, user: User, token: String) -> Account {
+        let is_admin = matches!(user.user_type.as_str(), "root" | "admin");
         Account {
             session: AuthSession {
                 server: self.base.as_str().trim_end_matches('/').into(),
                 username: user.username,
                 token,
+                is_admin,
             },
             bookmarks: user.bookmarks,
+            permissions: admin::AdminPermissions {
+                user_type: user.user_type,
+                ..user.permissions
+            },
             progress: user
                 .media_progress
                 .into_iter()
@@ -526,12 +746,16 @@ struct UserResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct User {
+    #[serde(default, rename = "type")]
+    user_type: String,
+    #[serde(default)]
+    permissions: admin::AdminPermissions,
     username: String,
     token: Option<String>,
     #[serde(default)]
     media_progress: Vec<Progress>,
     #[serde(default)]
-    bookmarks: Vec<Bookmark>,
+    bookmarks: Vec<ServerBookmark>,
 }
 
 #[derive(Deserialize)]
@@ -551,6 +775,14 @@ struct Progress {
 #[serde(rename_all = "camelCase")]
 struct Item {
     id: String,
+    #[serde(default)]
+    library_id: Option<String>,
+    #[serde(default)]
+    media_type: Option<String>,
+    #[serde(default)]
+    is_missing: bool,
+    #[serde(default)]
+    is_invalid: bool,
     media: Media,
     user_media_progress: Option<Progress>,
     #[serde(default)]
@@ -586,6 +818,21 @@ impl Item {
             .map_or(0, |p| p.last_update);
         let finished = self.user_media_progress.is_some_and(|p| p.is_finished)
             || crate::model::reached_end(position, duration);
+        let authors: Vec<Contributor> = metadata
+            .authors
+            .into_iter()
+            .filter_map(ApiNamed::into_contributor)
+            .collect();
+        let narrators: Vec<Contributor> = metadata
+            .narrators
+            .into_iter()
+            .filter_map(ApiNarrator::into_contributor)
+            .collect();
+        let series_entries: Vec<SeriesEntry> = metadata
+            .series
+            .into_iter()
+            .filter_map(ApiSeries::into_entry)
+            .collect();
         Book {
             id: self.id.clone(),
             source_id: String::new(),
@@ -593,10 +840,26 @@ impl Item {
             source_kind: SourceKind::Server,
             remote_id: Some(self.id),
             title: metadata.title.unwrap_or_else(|| "Untitled".into()),
-            author: metadata.author_name.unwrap_or_default(),
-            narrator: metadata.narrator_name.unwrap_or_default(),
+            author: join_or_fallback(
+                metadata.author_name,
+                authors.iter().map(|c| c.name.as_str()),
+            ),
+            narrator: join_or_fallback(
+                metadata.narrator_name,
+                narrators.iter().map(|c| c.name.as_str()),
+            ),
+            authors,
+            narrators,
             description: plain_description(metadata.description.unwrap_or_default()),
-            series: metadata.series_name.unwrap_or_default(),
+            series: match metadata.series_name {
+                Some(text) if !text.trim().is_empty() => text,
+                _ => series_entries
+                    .iter()
+                    .map(SeriesEntry::display_label)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            },
+            series_entries,
             genres: metadata.genres,
             year: metadata.published_year.unwrap_or_default(),
             language: metadata.language.unwrap_or_default(),
@@ -646,13 +909,183 @@ fn ebook_only_and_companion_text_are_distinct_even_without_duration() {
 struct Metadata {
     title: Option<String>,
     author_name: Option<String>,
+    #[serde(default)]
+    authors: Vec<ApiNamed>,
     narrator_name: Option<String>,
+    #[serde(default)]
+    narrators: Vec<ApiNarrator>,
     description: Option<String>,
     series_name: Option<String>,
+    #[serde(default)]
+    series: Vec<ApiSeries>,
     #[serde(default)]
     genres: Vec<String>,
     published_year: Option<String>,
     language: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiNamed {
+    id: Option<String>,
+    name: String,
+}
+
+impl ApiNamed {
+    fn into_contributor(self) -> Option<Contributor> {
+        let name = self.name.trim();
+        (!name.is_empty()).then(|| Contributor {
+            id: clean_opt_id(self.id),
+            name: name.to_owned(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ApiNarrator {
+    Name(String),
+    Named(ApiNamed),
+}
+
+impl ApiNarrator {
+    fn into_contributor(self) -> Option<Contributor> {
+        match self {
+            Self::Name(name) => {
+                let name = name.trim();
+                (!name.is_empty()).then(|| Contributor {
+                    id: None,
+                    name: name.to_owned(),
+                })
+            }
+            Self::Named(named) => named.into_contributor(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ApiSeries {
+    id: Option<String>,
+    name: String,
+    #[serde(default, deserialize_with = "opt_string_or_num")]
+    sequence: Option<String>,
+}
+
+impl ApiSeries {
+    fn into_entry(self) -> Option<SeriesEntry> {
+        let name = self.name.trim();
+        (!name.is_empty()).then(|| SeriesEntry {
+            id: clean_opt_id(self.id),
+            name: name.to_owned(),
+            sequence: clean_opt_seq(self.sequence),
+        })
+    }
+}
+
+fn clean_opt_id(id: Option<String>) -> Option<String> {
+    id.and_then(|s| {
+        let t = s.trim();
+        (!t.is_empty()).then(|| t.to_owned())
+    })
+}
+
+fn clean_opt_seq(seq: Option<String>) -> Option<String> {
+    seq.and_then(|s| {
+        let t = s.trim().trim_start_matches('#').trim();
+        (!t.is_empty()).then(|| t.to_owned())
+    })
+}
+
+fn join_or_fallback<'a>(primary: Option<String>, items: impl Iterator<Item = &'a str>) -> String {
+    if let Some(text) = primary.filter(|s| !s.trim().is_empty()) {
+        return text;
+    }
+    items.collect::<Vec<_>>().join(", ")
+}
+
+fn opt_string_or_num<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(Value::String(s)) => Some(s),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+/// Matches a display credit string (such as `"Smith, John, Author B"`) against known library
+/// contributors sorted longest-first so names containing commas stay intact.
+fn match_known_contributors(raw: &str, known: &[Contributor]) -> Vec<Contributor> {
+    let mut sorted: Vec<&Contributor> =
+        known.iter().filter(|c| !c.name.trim().is_empty()).collect();
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.name.trim().len()));
+    let mut out = Vec::new();
+    let mut rest = raw.trim();
+    while !rest.is_empty() {
+        rest = rest
+            .trim_start_matches([',', ';', '&', '/', ' '])
+            .trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let matched = sorted.iter().find_map(|c| {
+            let name = c.name.trim();
+            let after = rest.strip_prefix(name)?;
+            if after.is_empty() || after.starts_with([',', ';', '&', '/']) {
+                Some((*c, after))
+            } else {
+                None
+            }
+        });
+        if let Some((contributor, after)) = matched {
+            out.push(contributor.clone());
+            rest = after;
+        } else if let Some(pos) = rest.find([',', ';', '&', '/']) {
+            let part = rest[..pos].trim();
+            if !part.is_empty() {
+                out.push(Contributor {
+                    id: None,
+                    name: part.to_owned(),
+                });
+            }
+            rest = &rest[pos + 1..];
+        } else {
+            out.extend(people(rest).map(|name| Contributor {
+                id: None,
+                name: name.to_owned(),
+            }));
+            break;
+        }
+    }
+    out
+}
+
+/// Extracts the sequence for `series_name` from an ABS `seriesName` string such as
+/// `"Second Series #10, First, Series #1.5"`.
+fn extract_series_sequence(series_name_str: &str, series_name: &str) -> Option<String> {
+    let target = series_name.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let mut search_from = 0usize;
+    while let Some(rel) = series_name_str[search_from..].find(target) {
+        let start = search_from + rel;
+        let at_boundary = start == 0 || series_name_str[..start].ends_with(", ");
+        let after_idx = start + target.len();
+        if at_boundary {
+            let after = &series_name_str[after_idx..];
+            if let Some(seq_part) = after.strip_prefix(" #") {
+                let seq = seq_part.split(", ").next().unwrap_or(seq_part).trim();
+                return (!seq.is_empty()).then(|| seq.to_owned());
+            }
+            if after.is_empty() || after.starts_with(", ") {
+                return None;
+            }
+        }
+        search_from = after_idx;
+    }
+    None
 }
 
 fn plain_description(value: String) -> String {
@@ -677,3 +1110,7 @@ fn plain_description(value: String) -> String {
         .replace("&nbsp;", " ")
         .replace("&amp;", "&")
 }
+
+#[cfg(test)]
+#[path = "api_tests.rs"]
+mod tests;

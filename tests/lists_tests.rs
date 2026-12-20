@@ -242,3 +242,269 @@ fn collection_counts_separate_unavailable_members() {
             .contains("1 unavailable")
     );
 }
+
+#[test]
+fn series_detail_links_and_continue_series_keep_reading_order_across_restart() {
+    use std::sync::Arc;
+
+    use open_audible::local::{GroupingMode, LocalSourceConfig};
+    use open_audible::model::{Book, SeriesEntry, demo_books};
+    use open_audible::sources::{LocalProgress, SourceKind};
+
+    let make =
+        |id: &str, title: &str, series: &str, entries: Vec<SeriesEntry>, added: u64| -> Book {
+            let mut b = demo_books().remove(0);
+            b.id = id.into();
+            b.source_id = "local-1".into();
+            b.source_kind = SourceKind::Local;
+            b.title = title.into();
+            b.author = "Saga Author".into();
+            b.narrator = "Saga Narrator".into();
+            b.series = series.into();
+            b.series_entries = entries;
+            b.genres = vec!["Fantasy".into()];
+            b.position = 0.0;
+            b.finished = false;
+            b.added_at = added;
+            b.last_listened_at = 0;
+            b
+        };
+
+    // Load volumes 10, 2, 1.5, and unnumbered in reverse order, with a book in two series.
+    let b_none = make("vol-none", "Side Tale", "Chronicles", Vec::new(), 400);
+    let b_10 = make("vol-10", "Book Ten", "Chronicles #10", Vec::new(), 300);
+    let b_2 = make("vol-2", "Book Two", "Chronicles #2", Vec::new(), 200);
+    let mut b_15 = make(
+        "vol-15",
+        "Book One Point Five",
+        "Chronicles #1.5, Spin-Off #2",
+        vec![
+            SeriesEntry {
+                id: None,
+                name: "Chronicles".into(),
+                sequence: Some("1.5".into()),
+            },
+            SeriesEntry {
+                id: None,
+                name: "Spin-Off".into(),
+                sequence: Some("2".into()),
+            },
+        ],
+        100,
+    );
+    b_15.finished = true;
+    b_15.last_listened_at = 8_000;
+    let spin_1 = make("spin-1", "Spin Origin", "Spin-Off #1", Vec::new(), 50);
+
+    let dir = std::env::temp_dir().join(format!("oa-series-restart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prefs_path = dir.join("prefs.json");
+
+    let books_vec = vec![b_none, b_10, b_2, b_15, spin_1];
+    let mut state = State::default();
+    state.scene("home");
+    state.attach_prefs_for_test(hobel::prefs::Prefs::at(&prefs_path));
+    state.local_sources.push(LocalSourceConfig {
+        id: "local-1".into(),
+        name: "Local".into(),
+        path: dir.to_string_lossy().into_owned(),
+        grouping: GroupingMode::Auto,
+        enabled: true,
+    });
+    state.record_local_progress("vol-15", 20520.0, true);
+    state.books = Arc::new(books_vec.clone());
+    state.open_route(Route::BookDetail("vol-15".into()));
+
+    let mut app = TestApp::phone(state, spec().view);
+    app.settle();
+    app.assert_a11y_guidelines();
+
+    // Both series links exist on detail and open their respective series in reading order.
+    app.tap_key("detail-series-0");
+    app.settle();
+    assert_eq!(
+        app.state().nav.active_stack().current(),
+        &Route::Collection(CollectionKind::Series("Chronicles".into()))
+    );
+    let y15 = app.key("book-vol-15").rect[1];
+    let y2 = app.key("book-vol-2").rect[1];
+    let y10 = app.key("book-vol-10").rect[1];
+    let y_none = app.key("book-vol-none").rect[1];
+    assert!(
+        y15 < y2 && y2 < y10 && y10 < y_none,
+        "expected 1.5 < 2 < 10 < unnumbered visually: {y15}, {y2}, {y10}, {y_none}"
+    );
+    app.assert_a11y_guidelines();
+
+    app.press_back();
+    app.settle();
+    app.tap_key("detail-series-1");
+    app.settle();
+    assert_eq!(
+        app.state().nav.active_stack().current(),
+        &Route::Collection(CollectionKind::Series("Spin-Off".into()))
+    );
+    let ys1 = app.key("book-spin-1").rect[1];
+    let ys2 = app.key("book-vol-15").rect[1];
+    assert!(ys1 < ys2, "Spin-Off #1 before Spin-Off #2");
+
+    // Flush preferences and verify recommendations and Continue series after a cold restart.
+    app.runtime_mut().update(|s, _| s.on_close());
+    let saved: serde_json::Value = hobel::prefs::Prefs::at(&prefs_path)
+        .get("settings")
+        .unwrap();
+    let mut restarted = State::default();
+    restarted.attach_prefs_for_test(hobel::prefs::Prefs::at(&prefs_path));
+    let restored_progress: std::collections::HashMap<String, LocalProgress> =
+        serde_json::from_value(saved["local_progress"].clone()).unwrap();
+    assert!(restored_progress.get("vol-15").is_some_and(|p| p.finished));
+    restarted.books = Arc::new(books_vec);
+    let cont = restarted.continue_series_groups();
+    assert_eq!(cont[0].0, "Chronicles");
+    let lead = restarted.series_lead_book(&cont[0].1);
+    assert_eq!(restarted.books[lead].id, "vol-2");
+    let recs: Vec<&str> = restarted
+        .recommended_next()
+        .into_iter()
+        .map(|b| b.id.as_str())
+        .collect();
+    assert_eq!(recs, ["vol-2", "vol-10", "vol-none", "spin-1"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_contributor_links_narrator_index_and_unknown_genre_work_across_views() {
+    use std::sync::Arc;
+
+    use open_audible::model::{Book, demo_books};
+
+    let make = |id: &str, author: &str, narrator: &str, genres: Vec<&str>| -> Book {
+        let mut b = demo_books().remove(0);
+        b.id = id.into();
+        b.title = format!("Title {id}");
+        b.author = author.into();
+        b.narrator = narrator.into();
+        b.authors.clear();
+        b.narrators.clear();
+        b.series.clear();
+        b.series_entries.clear();
+        b.genres = genres.into_iter().map(str::to_owned).collect();
+        b
+    };
+
+    let mut state = State::default();
+    state.scene("library");
+    state.books = Arc::new(vec![
+        make("b-ab", "A, B", "N1, N2", vec!["Mystery"]),
+        make("b-a", "A", "N1", vec![]),
+        make("b-rep", "A, A", "N2, N2", vec!["Mystery", "Mystery"]),
+        make("b-prefix", "A Jr", "N10", vec![]),
+    ]);
+    state.open_route(Route::BookDetail("b-ab".into()));
+
+    let mut app = TestApp::phone(state, spec().view);
+    app.settle();
+    app.assert_a11y_guidelines();
+
+    // Individual author link A finds b-ab, b-a, b-rep, and NOT b-prefix ("A Jr").
+    app.tap_key("detail-author-link");
+    app.settle();
+    assert_eq!(
+        app.state().nav.active_stack().current(),
+        &Route::Collection(CollectionKind::Author("A".into()))
+    );
+    assert!(app.find_key("book-b-ab").is_some());
+    assert!(app.find_key("book-b-a").is_some());
+    assert!(app.find_key("book-b-rep").is_some());
+    assert!(app.find_key("book-b-prefix").is_none());
+
+    // Second individual author link B finds only b-ab.
+    app.press_back();
+    app.settle();
+    app.tap_key("detail-author-link-1");
+    app.settle();
+    assert_eq!(
+        app.state().nav.active_stack().current(),
+        &Route::Collection(CollectionKind::Author("B".into()))
+    );
+    assert!(app.find_key("book-b-ab").is_some());
+    assert!(app.find_key("book-b-a").is_none());
+
+    // Multi-narrator links N1 and N2 each return their exact books.
+    app.press_back();
+    app.settle();
+    app.tap_key("detail-narrator-link");
+    app.settle();
+    assert_eq!(
+        app.state().nav.active_stack().current(),
+        &Route::Collection(CollectionKind::Narrator("N1".into()))
+    );
+    assert!(app.find_key("book-b-ab").is_some());
+    assert!(app.find_key("book-b-a").is_some());
+    assert!(app.find_key("book-b-prefix").is_none());
+
+    app.press_back();
+    app.settle();
+    app.tap_key("detail-narrator-link-1");
+    app.settle();
+    assert_eq!(
+        app.state().nav.active_stack().current(),
+        &Route::Collection(CollectionKind::Narrator("N2".into()))
+    );
+    assert!(app.find_key("book-b-ab").is_some());
+    assert!(app.find_key("book-b-rep").is_some());
+
+    // Navigate via Library -> Lists -> Narrators index and toggle cards/rows.
+    app.tap_key("Library");
+    app.settle();
+    app.tap_key("subtab-Lists");
+    app.settle();
+    app.tap_key("list-narrators");
+    app.settle();
+    assert_eq!(app.state().nav.active_stack().current(), &Route::Narrators);
+    app.assert_a11y_guidelines();
+    app.tap_key("toggle-narrators-cards");
+    app.settle();
+    assert!(app.state().narrator_cards);
+    app.key("browse-group-cards");
+    app.press_back();
+    app.settle();
+
+    // Genres index shows Unknown genre (never Audiobooks) and opens exact empty-genre books.
+    app.tap_key("subtab-Listen");
+    app.settle();
+    for _ in 0..12 {
+        if app
+            .find_key("deep-narrators")
+            .is_some_and(|e| e.visible[3] >= e.rect[3])
+        {
+            break;
+        }
+        app.drag((195.0, 600.0), (195.0, 300.0), 40);
+        app.settle();
+    }
+    app.tap_key("deep-narrators");
+    app.settle();
+    assert_eq!(app.state().nav.active_stack().current(), &Route::Narrators);
+    app.press_back();
+    app.settle();
+    app.tap_key("subtab-Lists");
+    app.settle();
+    app.tap_key("list-genres");
+    app.settle();
+    assert_eq!(app.state().nav.active_stack().current(), &Route::Genres);
+    assert!(app.find_key("group-row-Unknown genre").is_some());
+    assert!(app.find_key("group-row-Audiobooks").is_none());
+    app.tap_key("group-row-Unknown genre");
+    app.settle();
+    assert!(app.find_key("book-b-a").is_some());
+    assert!(app.find_key("book-b-prefix").is_some());
+    assert!(app.find_key("book-b-ab").is_none());
+
+    let de: serde_json::Value =
+        serde_json::from_str(include_str!("../i18n/app/de.json")).expect("parse de.json");
+    assert_eq!(de["browse.unknown_genre"], "Unbekanntes Genre");
+    assert_eq!(de["library.narrators"], "Sprecher");
+    assert_eq!(de["count.narrators.other"], "{{count}} Sprecher");
+}

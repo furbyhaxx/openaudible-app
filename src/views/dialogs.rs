@@ -1,6 +1,6 @@
 use crate::theme::{Leading, Reflow, ts};
-use hobel::{Color, Cursor, Cx, El, Icon, Tx, col, el, icon, row, text, text_input};
-use hobel_kit::{Dialog, Kit};
+use hobel::{Color, Cursor, Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, text, text_input};
+use hobel_kit::{ControlSize, Dialog, IconButton, IconButtonVariant, Kit};
 
 use super::action;
 use crate::State;
@@ -14,15 +14,63 @@ pub fn mount(s: &State, k: &Kit, cx: &mut Cx<State>) {
         return;
     };
     let mut layer = Vec::new();
+    let compact = cx.window_size().0 < 560.0;
+    let [top_inset, _, bottom_inset, _] = cx.safe_area();
+    let max_h = (cx.window_size().1 - top_inset - 24.0).max(240.0);
     match dialog {
-        ActiveDialog::Sort => build_sort_dialog(s, k, &mut layer),
+        ActiveDialog::Sort => build_sort_dialog(s, k, compact, bottom_inset, max_h, &mut layer),
         ActiveDialog::Filter => super::filter_sheet::build(s, k, &mut layer),
-        ActiveDialog::BookMenu(id) => build_book_menu_dialog(s, id, k, &mut layer),
-        ActiveDialog::AddToList(ids) => build_add_to_list_dialog(s, ids, k, &mut layer),
+        ActiveDialog::ResetProgress(id) => {
+            let synced = s.progress_sync_enabled()
+                && (s.server_copies.contains_key(id)
+                    || s.book(id).is_some_and(|b| b.remote_id.is_some()));
+            let message = if synced {
+                crate::t!("dialog.reset_sync")
+            } else {
+                crate::t!("dialog.reset_local")
+            };
+            let id = id.clone();
+            Dialog::new("reset-progress", crate::t!("dialog.reset"))
+                .open(true)
+                .fit()
+                .width(420.0)
+                .on_close(|s: &mut State| s.active_dialog = None)
+                .child(
+                    col()
+                        .padding(16.0)
+                        .gap(12.0)
+                        .child(body(message, k))
+                        .child(action(
+                            "confirm-reset",
+                            crate::t!("dialog.reset"),
+                            None,
+                            true,
+                            k,
+                            move |s, tx| s.reset_progress(&id, tx),
+                        ))
+                        .child(action(
+                            "cancel-reset",
+                            crate::t!("app.cancel"),
+                            None,
+                            false,
+                            k,
+                            |s, _| s.active_dialog = None,
+                        )),
+                )
+                .build(k, &mut layer);
+        }
+        ActiveDialog::BookMenu(id) => {
+            build_book_menu_dialog(s, id, k, compact, bottom_inset, max_h, &mut layer)
+        }
+        ActiveDialog::AddToList(ids) => {
+            build_add_to_list_dialog(s, ids, k, compact, bottom_inset, max_h, &mut layer)
+        }
         ActiveDialog::NewList(_) => build_list_name_dialog(s, None, k, &mut layer),
         ActiveDialog::RenameList(list_id) => {
             build_list_name_dialog(s, Some(list_id), k, &mut layer)
         }
+        ActiveDialog::ShareBook(id) => super::shares::build(s, id, k, &mut layer),
+        ActiveDialog::OpenShareLink => super::shares::build_open_link(s, k, &mut layer),
     }
     for overlay in layer {
         cx.push_overlay(overlay);
@@ -112,7 +160,14 @@ pub fn mount_position_prompt(s: &State, k: &Kit, cx: &mut Cx<State>) {
     }
 }
 
-fn build_sort_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
+fn build_sort_dialog(
+    s: &State,
+    k: &Kit,
+    compact: bool,
+    bottom_inset: f32,
+    max_h: f32,
+    layer: &mut Vec<El>,
+) {
     let list = col()
         .w_full()
         .children(SortBy::ALL.into_iter().enumerate().map(|(i, sort)| {
@@ -122,7 +177,7 @@ fn build_sort_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     row()
                         .key(format!("sort-opt-{i}"))
                         .w_full()
-                        .min_h(50.0)
+                        .min_h(44.0)
                         .px(12.0)
                         .center_y()
                         .gap(12.0)
@@ -160,24 +215,35 @@ fn build_sort_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
             }
         }));
 
-    Dialog::new("sort-dialog", crate::t!("sort.dialog_title"))
-        .open(true)
-        .bottom_aligned()
-        .fit()
-        .width(460.0)
-        .on_close(|s: &mut State| s.active_dialog = None)
-        .child(list)
-        .build(k, layer);
+    mount_sheet_or_dialog(
+        "sort-dialog",
+        &crate::t!("sort.dialog_title"),
+        list,
+        460.0,
+        compact,
+        bottom_inset,
+        max_h,
+        k,
+        layer,
+    );
 }
 
-fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
+fn build_book_menu_dialog(
+    s: &State,
+    id: &str,
+    k: &Kit,
+    compact: bool,
+    bottom_inset: f32,
+    max_h: f32,
+    layer: &mut Vec<El>,
+) {
     let Some(book) = s.book(id) else {
         return;
     };
     let fav = s.is_favorite(id);
     let finished = book.finished;
     let in_queue = s.queue.iter().any(|q| q == id);
-    let author = book.author.clone();
+    let authors = book.author_entries();
 
     let header = row()
         .w_full()
@@ -211,12 +277,6 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
     let id_list = id.to_owned();
     let id_fin = id.to_owned();
     let id_share = id.to_owned();
-    let author_label = if author.is_empty() {
-        crate::t!("dialog.more_by_author").into()
-    } else {
-        crate::tf!("book.by_author", "author" => author)
-    };
-
     let mut items = col().w_full().child(header).child(hairline(k));
     if !s.already_showing(id) {
         items = items.child(menu_row(
@@ -227,11 +287,17 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
             move |s, tx| s.open_book(id_detail.clone(), tx),
         ));
     }
-    if !author.is_empty() {
-        let author_nav = author.clone();
+    for (i, person) in authors.into_iter().enumerate() {
+        let key = if i == 0 {
+            "bm-author".to_owned()
+        } else {
+            format!("bm-author-{i}")
+        };
+        let label = crate::tf!("book.by_author", "author" => person.name);
+        let author_nav = person.name;
         items = items.child(menu_row(
-            "bm-author",
-            &author_label,
+            &key,
+            &label,
             &hobel_icons::USER,
             k,
             move |s, _| s.open_author(author_nav.clone()),
@@ -284,6 +350,7 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
             k,
             move |s, _| s.active_dialog = Some(ActiveDialog::AddToList(vec![id_list.clone()])),
         ))
+        .child(progress_actions(s, id, k))
         .child(menu_row(
             "bm-finish",
             if finished {
@@ -301,34 +368,64 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
             &hobel_icons::SHARE_2,
             k,
             move |s, tx| {
-                s.active_dialog = None;
-                s.share(&id_share, tx);
+                s.open_share_dialog(&id_share, tx);
             },
         ));
     let id_download = id.to_owned();
-    let download_row = match s.download_status(id) {
-        DownloadStatus::Unavailable => None,
-        DownloadStatus::NotDownloaded => Some(menu_row(
-            "bm-download",
-            crate::t!("download.download"),
-            &hobel_icons::DOWNLOAD,
-            k,
-            move |s, tx| s.download_book(id_download.clone(), tx),
-        )),
-        DownloadStatus::Waiting | DownloadStatus::Downloading(_) => Some(menu_row(
-            "bm-download",
-            crate::t!("download.cancel"),
-            &hobel_icons::CLOUD_OFF,
-            k,
-            move |s, tx| s.remove_download(&id_download, tx),
-        )),
-        DownloadStatus::Downloaded => Some(menu_row(
-            "bm-download",
-            crate::t!("download.remove"),
-            &hobel_icons::TRASH_2,
-            k,
-            move |s, tx| s.remove_download(&id_download, tx),
-        )),
+    let (download_retry_row, download_row) = match s.download_status(id) {
+        DownloadStatus::Unavailable => (None, None),
+        DownloadStatus::NotDownloaded => (
+            None,
+            Some(menu_row(
+                "bm-download",
+                crate::t!("download.download"),
+                &hobel_icons::DOWNLOAD,
+                k,
+                move |s, tx| s.download_book(id_download.clone(), tx),
+            )),
+        ),
+        DownloadStatus::Preparing
+        | DownloadStatus::Queued
+        | DownloadStatus::WaitingForWifi
+        | DownloadStatus::Downloading(_) => (
+            None,
+            Some(menu_row(
+                "bm-download",
+                crate::t!("download.cancel"),
+                &hobel_icons::CLOUD_OFF,
+                k,
+                move |s, tx| s.remove_download(&id_download, tx),
+            )),
+        ),
+        DownloadStatus::Failed => {
+            let id_retry = id_download.clone();
+            (
+                Some(menu_row(
+                    "bm-download-retry",
+                    crate::t!("download.retry"),
+                    &hobel_icons::REFRESH_CW,
+                    k,
+                    move |s, tx| s.retry_download(&id_retry, tx),
+                )),
+                Some(menu_row(
+                    "bm-download",
+                    crate::t!("download.remove"),
+                    &hobel_icons::TRASH_2,
+                    k,
+                    move |s, tx| s.remove_download(&id_download, tx),
+                )),
+            )
+        }
+        DownloadStatus::Downloaded => (
+            None,
+            Some(menu_row(
+                "bm-download",
+                crate::t!("download.remove"),
+                &hobel_icons::TRASH_2,
+                k,
+                move |s, tx| s.remove_download(&id_download, tx),
+            )),
+        ),
     };
     let list_remove = match s.nav.active_stack().current() {
         Route::Collection(CollectionKind::CustomList(list_id)) => s
@@ -352,19 +449,30 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
         _ => None,
     };
     let items = items.children(list_remove);
-    let items = items.children(download_row);
+    let items = items.children(download_retry_row).children(download_row);
 
-    Dialog::new("book-menu-dialog", crate::t!("dialog.book_options"))
-        .open(true)
-        .bottom_aligned()
-        .fit()
-        .width(460.0)
-        .on_close(|s: &mut State| s.active_dialog = None)
-        .child(items)
-        .build(k, layer);
+    mount_sheet_or_dialog(
+        "book-menu-dialog",
+        &crate::t!("dialog.book_options"),
+        items,
+        460.0,
+        compact,
+        bottom_inset,
+        max_h,
+        k,
+        layer,
+    );
 }
 
-fn build_add_to_list_dialog(s: &State, ids: &[String], k: &Kit, layer: &mut Vec<El>) {
+fn build_add_to_list_dialog(
+    s: &State,
+    ids: &[String],
+    k: &Kit,
+    compact: bool,
+    bottom_inset: f32,
+    max_h: f32,
+    layer: &mut Vec<El>,
+) {
     let ids_fav = ids.to_vec();
     let mut list = col().w_full().gap(4.0).child(menu_row(
         "add-to-fav",
@@ -398,14 +506,120 @@ fn build_add_to_list_dialog(s: &State, ids: &[String], k: &Kit, layer: &mut Vec<
         },
     ));
 
-    Dialog::new("add-to-list-dialog", crate::t!("library.add_to_list"))
-        .open(true)
-        .bottom_aligned()
-        .fit()
-        .width(460.0)
-        .on_close(|s: &mut State| s.active_dialog = None)
-        .child(list)
-        .build(k, layer);
+    mount_sheet_or_dialog(
+        "add-to-list-dialog",
+        &crate::t!("library.add_to_list"),
+        list,
+        460.0,
+        compact,
+        bottom_inset,
+        max_h,
+        k,
+        layer,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mount_sheet_or_dialog(
+    key: &str,
+    title: &str,
+    body_el: El,
+    width: f32,
+    compact: bool,
+    bottom_inset: f32,
+    max_h: f32,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) {
+    if !compact {
+        Dialog::new(key, title)
+            .open(true)
+            .fit()
+            .width(width)
+            .on_close(|s: &mut State| s.active_dialog = None)
+            .child(body_el)
+            .build(k, layer);
+        return;
+    }
+    let title_font = ts(17.0, 650.0).leading(22.0);
+    let close_label = hobel::labels::label(hobel::Label::Close);
+    let close_btn = IconButton::new(k.glyph.close)
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .label(close_label)
+        .on_press(|s: &mut State| s.active_dialog = None)
+        .build(k)
+        .key("close")
+        .min_w(44.0)
+        .min_h(44.0);
+    let header = row()
+        .key("header")
+        .w_full()
+        .pt(14.0)
+        .pb(8.0)
+        .px(16.0)
+        .center_y()
+        .gap(8.0)
+        .child(
+            text(title.to_owned())
+                .font(title_font)
+                .color(k.c.text_base)
+                .wrap()
+                .grow(1.0)
+                .shrink(),
+        )
+        .child(close_btn);
+    let body = col()
+        .key("body")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .px(16.0)
+        .pb(16.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(12.0)
+        .child(body_el);
+    let panel = k.elevate(
+        col()
+            .key(format!("{key}-dialog"))
+            .role("dialog")
+            .label(title.to_owned())
+            .w_full()
+            .max_h(max_h)
+            .shrink()
+            .min_h(0.0)
+            .pb(bottom_inset)
+            .corners([22.0, 22.0, 0.0, 0.0])
+            .continuous_corners()
+            .fill(k.c.layer_01)
+            .child(header)
+            .child(body)
+            .token_motion(k.motion.overlay)
+            .modal(true, |s: &mut State| s.active_dialog = None)
+            .modal_click_outside(true),
+        &k.elevation.overlay,
+    );
+    layer.push(
+        el().key(format!("{key}-scrim"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(k.c.scrim)
+            .token_motion(k.motion.overlay)
+            .a11y_hidden(),
+    );
+    layer.push(
+        col()
+            .key(format!("{key}-layer"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .justify_end()
+            .items_center()
+            .child(panel),
+    );
 }
 
 fn build_list_name_dialog(s: &State, rename_id: Option<&str>, k: &Kit, layer: &mut Vec<El>) {
@@ -490,6 +704,40 @@ fn build_list_name_dialog(s: &State, rename_id: Option<&str>, k: &Kit, layer: &m
         .build(k, layer);
 }
 
+pub(super) fn progress_actions(s: &State, id: &str, k: &Kit) -> El {
+    let hide_id = id.to_owned();
+    let reset_id = id.to_owned();
+    let label = if s.hidden_from_continue(id) {
+        crate::t!("dialog.show_continue")
+    } else {
+        crate::t!("dialog.hide_continue")
+    };
+    col()
+        .w_full()
+        .child(menu_row(
+            "toggle-continue",
+            label,
+            &hobel_icons::LIST,
+            k,
+            move |s, tx| {
+                s.toggle_continue_visibility(&hide_id);
+                if s.player_panel == crate::state::PlayerPanel::Overflow {
+                    s.set_player_panel(crate::state::PlayerPanel::Main, tx);
+                }
+            },
+        ))
+        .child(menu_row(
+            "reset-position",
+            crate::t!("dialog.reset"),
+            &hobel_icons::ROTATE_CCW,
+            k,
+            move |s, tx| {
+                s.close_player(tx);
+                s.active_dialog = Some(ActiveDialog::ResetProgress(reset_id.clone()));
+            },
+        ))
+}
+
 pub fn menu_row(
     key: &str,
     label: &str,
@@ -549,8 +797,10 @@ pub fn route_title(s: &State, route: &Route) -> String {
         Route::Root | Route::BookDetail(_) => String::new(),
         Route::Series => crate::t!("library.series").into(),
         Route::Authors => crate::t!("library.authors").into(),
+        Route::Narrators => crate::t!("library.narrators").into(),
         Route::Genres => crate::t!("library.genres").into(),
         Route::Collection(kind) => collection_title(s, kind),
+        Route::ServerAdmin(source_id) => s.admin_screen_title(source_id),
     }
 }
 

@@ -31,6 +31,12 @@ pub fn render_groups(s: &State, route: &Route, k: &Kit, width: f32, bottom_pad: 
             crate::t!("browse.no_authors_desc"),
             CollectionKind::Author,
         ),
+        Route::Narrators => (
+            s.narrator_groups(),
+            crate::t!("browse.no_narrators_title"),
+            crate::t!("browse.no_narrators_desc"),
+            CollectionKind::Narrator,
+        ),
         Route::Genres => (
             s.genre_groups(),
             crate::t!("browse.no_genres_title"),
@@ -52,12 +58,14 @@ pub fn render_groups(s: &State, route: &Route, k: &Kit, width: f32, bottom_pad: 
     let surface = match route {
         Route::Series => ListSurface::Series,
         Route::Authors => ListSurface::Authors,
+        Route::Narrators => ListSurface::Narrators,
         Route::Genres => ListSurface::Genres,
         _ => ListSurface::Series,
     };
     let cards = s.cards(surface);
     let count_label = match surface {
         ListSurface::Authors => crate::tp!("count.authors", groups.len()),
+        ListSurface::Narrators => crate::tp!("count.narrators", groups.len()),
         ListSurface::Genres => crate::tp!("count.genres", groups.len()),
         _ => crate::tp!("count.series", groups.len()),
     };
@@ -68,6 +76,7 @@ pub fn render_groups(s: &State, route: &Route, k: &Kit, width: f32, bottom_pad: 
             surface,
             match surface {
                 ListSurface::Authors => "toggle-authors-cards",
+                ListSurface::Narrators => "toggle-narrators-cards",
                 ListSurface::Genres => "toggle-genres-cards",
                 _ => "toggle-series-cards",
             },
@@ -197,37 +206,10 @@ pub fn render_collection(
         CollectionKind::Queue => s.books_by_ids(&s.queue),
         CollectionKind::RecentlyAdded => s.recently_added(s.books.len()),
         CollectionKind::InProgress => s.continue_listening(),
-        CollectionKind::Series(name) => s
-            .books
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| (b.series_base() == Some(name.as_str())).then_some(i))
-            .collect(),
-        CollectionKind::Author(name) => s
-            .books
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| (b.author.trim() == name).then_some(i))
-            .collect(),
-        CollectionKind::Narrator(name) => s
-            .books
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| (b.narrator.trim() == name).then_some(i))
-            .collect(),
-        CollectionKind::Genre(name) => s
-            .books
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| {
-                let matched = if b.genres.is_empty() {
-                    name == crate::t!("browse.default_genre") || name == "Audiobooks"
-                } else {
-                    b.genres.iter().any(|g| g.trim() == name)
-                };
-                matched.then_some(i)
-            })
-            .collect(),
+        CollectionKind::Series(name) => s.series_books(name),
+        CollectionKind::Author(name) => s.author_books(name),
+        CollectionKind::Narrator(name) => s.narrator_books(name),
+        CollectionKind::Genre(name) => s.genre_books(name),
         CollectionKind::CustomList(id) => s
             .custom_lists
             .iter()

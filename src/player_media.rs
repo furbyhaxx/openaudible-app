@@ -1,7 +1,7 @@
 use hobel::{MediaAction, MediaMetadata, MediaPlaybackStatus, Player, PlayerState};
 
 use super::{Active, PlaybackController, Source, Transport};
-use crate::api::PlaySession;
+use crate::api::{AudioTrack, PlaySession};
 use crate::model::Book;
 
 pub(super) enum PollOutcome {
@@ -107,18 +107,22 @@ impl PlaybackController {
             | MediaAction::BecomingNoisy => self.pause(),
             MediaAction::SeekTo(position) => self.seek(position),
             MediaAction::SeekBy(delta) => self.seek(self.position() + delta),
-            MediaAction::Next => self.jump_to_chapter(self.chapter_index().map_or(0, |i| i + 1)),
-            MediaAction::Previous => {
-                self.jump_to_chapter(self.chapter_index().unwrap_or(0).saturating_sub(1))
+            MediaAction::Next => {
+                if self.chapter_count() > 0 {
+                    self.next_chapter();
+                } else if self.track_count() > 1 {
+                    self.next_track();
+                }
             }
-            MediaAction::FocusDuck(duck) => self.set_volume(if duck { 0.2 } else { 1.0 }),
-            MediaAction::FocusGained => self.set_volume(1.0),
-        }
-    }
-
-    fn set_volume(&self, volume: f32) {
-        if let Some(player) = self.active.as_ref().and_then(|a| a.source.player()) {
-            player.set_volume(volume);
+            MediaAction::Previous => {
+                if self.chapter_count() > 0 {
+                    self.prev_chapter();
+                } else if self.track_count() > 1 {
+                    self.prev_track();
+                }
+            }
+            MediaAction::FocusDuck(duck) => self.set_ducked(duck),
+            MediaAction::FocusGained => self.set_ducked(false),
         }
     }
 
@@ -171,12 +175,15 @@ impl PlaybackController {
     }
 }
 
-pub(super) fn track_at(session: &PlaySession, position: f64) -> usize {
-    session
-        .audio_tracks
+pub(super) fn track_at_list(tracks: &[AudioTrack], position: f64) -> usize {
+    tracks
         .iter()
         .rposition(|track| position >= track.start_offset)
         .unwrap_or(0)
+}
+
+pub(super) fn track_at(session: &PlaySession, position: f64) -> usize {
+    track_at_list(&session.audio_tracks, position)
 }
 
 pub(super) fn track_position(source: &Source) -> Option<f64> {
@@ -187,6 +194,12 @@ pub(super) fn track_position(source: &Source) -> Option<f64> {
             session,
             ..
         } => Some(player.time() + session.audio_tracks[*track].start_offset),
+        Source::PublicStream {
+            track,
+            player,
+            tracks,
+            ..
+        } => Some(player.time() + tracks[*track].start_offset),
         Source::Local {
             track,
             player,

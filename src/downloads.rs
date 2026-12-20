@@ -31,10 +31,34 @@ pub struct TrackFile {
     /// File size in bytes once known.
     #[serde(default)]
     pub size: u64,
+    /// Bytes currently held in the `.part` file when `!complete`.
+    #[serde(default)]
+    pub part_size: u64,
+    /// Unix milliseconds when this track was last cached or played, for per-track LRU.
+    #[serde(default)]
+    pub last_used_ms: u64,
     /// File name inside the book's folder.
     pub file: String,
     #[serde(default)]
     pub complete: bool,
+}
+
+impl TrackFile {
+    pub fn bytes_on_disk(&self) -> u64 {
+        if self.complete {
+            self.size
+        } else {
+            self.part_size
+        }
+    }
+
+    fn effective_last_used(&self, fallback_ms: u64) -> u64 {
+        if self.last_used_ms > 0 {
+            self.last_used_ms
+        } else {
+            fallback_ms
+        }
+    }
 }
 
 /// A stored book: its catalog entry, so it shows and plays without the server, and its files.
@@ -47,6 +71,9 @@ pub struct Manifest {
     /// Unix milliseconds of the last playback, for cache eviction.
     #[serde(default)]
     pub last_used_ms: u64,
+    /// Incremented whenever `tracks` is replaced, so stale workers and queued jobs retire.
+    #[serde(default)]
+    pub generation: u64,
 }
 
 impl Manifest {
@@ -56,12 +83,42 @@ impl Manifest {
     }
 
     pub fn bytes_on_disk(&self) -> u64 {
+        self.tracks.iter().map(TrackFile::bytes_on_disk).sum()
+    }
+
+    pub fn completed_bytes(&self) -> u64 {
         self.tracks
             .iter()
             .filter(|t| t.complete)
             .map(|t| t.size)
             .sum()
     }
+
+    pub fn bytes_excluding_track(&self, track: usize) -> u64 {
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != track)
+            .map(|(_, t)| t.bytes_on_disk())
+            .sum()
+    }
+}
+
+/// Outcome of registering or refreshing a book in [`Store`].
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TrackUpdate {
+    pub generation: u64,
+    pub changed: bool,
+    pub stale_files: Vec<PathBuf>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EvictionPlan {
+    pub files: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+    pub save_books: Vec<String>,
 }
 
 /// A track as the server lists it, before anything is stored.
@@ -167,6 +224,9 @@ impl Store {
                     a.content_url == b.content_url
                         && a.start_offset == b.start_offset
                         && a.duration == b.duration
+                        && (a.mime_type.is_empty()
+                            || b.mime_type.is_empty()
+                            || a.mime_type == b.mime_type)
                 })
         })
     }
@@ -180,8 +240,19 @@ impl Store {
         pinned: bool,
         now_ms: u64,
     ) -> bool {
-        if self.root.is_none() || tracks.is_empty() {
-            return false;
+        self.upsert_book(book, tracks, pinned, now_ms).is_some()
+    }
+
+    pub(crate) fn upsert_book(
+        &self,
+        book: &Book,
+        tracks: &[RemoteTrack],
+        pinned: bool,
+        now_ms: u64,
+    ) -> Option<TrackUpdate> {
+        let folder = self.folder(&book.id)?;
+        if tracks.is_empty() {
+            return None;
         }
         let mut books = self.lock();
         let entry = books.entry(book.id.clone()).or_insert_with(|| Manifest {
@@ -189,6 +260,7 @@ impl Store {
             tracks: Vec::new(),
             pinned,
             last_used_ms: now_ms,
+            generation: 0,
         });
         let old_chapters = std::mem::take(&mut entry.book.chapters);
         entry.book.clone_from(book);
@@ -198,13 +270,36 @@ impl Store {
                 a.content_url == b.content_url
                     && a.start_offset == b.start_offset
                     && a.duration == b.duration
+                    && (a.mime_type.is_empty()
+                        || b.mime_type.is_empty()
+                        || a.mime_type == b.mime_type)
                     && (a.size == 0 || b.size == 0 || a.size == b.size)
             });
         if same && entry.book.chapters.is_empty() && !old_chapters.is_empty() {
             entry.book.chapters = old_chapters;
             entry.book.chapter_count = entry.book.chapters.len();
         }
-        if !same {
+        let mut stale_files = Vec::new();
+        if same {
+            for (existing, remote) in entry.tracks.iter_mut().zip(tracks) {
+                if existing.size == 0 && remote.size > 0 {
+                    existing.size = remote.size;
+                }
+                if existing.mime_type.is_empty() && !remote.mime_type.is_empty() {
+                    existing.mime_type = remote.mime_type.clone();
+                }
+            }
+        } else {
+            for old in &entry.tracks {
+                let final_path = folder.join(&old.file);
+                let part_path = folder.join(format!("{}.part", old.file));
+                let mut origin_name = part_path.as_os_str().to_os_string();
+                origin_name.push(".origin");
+                stale_files.push(final_path);
+                stale_files.push(part_path);
+                stale_files.push(PathBuf::from(origin_name));
+            }
+            entry.generation = entry.generation.saturating_add(1).max(1);
             entry.tracks = tracks
                 .iter()
                 .enumerate()
@@ -214,6 +309,8 @@ impl Store {
                     duration: t.duration,
                     mime_type: t.mime_type.clone(),
                     size: t.size,
+                    part_size: 0,
+                    last_used_ms: now_ms,
                     file: format!(
                         "{i:03}-{}.{}",
                         uuid::Uuid::new_v4(),
@@ -223,12 +320,40 @@ impl Store {
                 })
                 .collect();
         }
-        true
+        Some(TrackUpdate {
+            generation: entry.generation,
+            changed: !same,
+            stale_files,
+        })
     }
 
     pub fn touch(&self, book_id: &str, now_ms: u64) {
         if let Some(manifest) = self.lock().get_mut(book_id) {
             manifest.last_used_ms = now_ms;
+        }
+    }
+
+    pub fn touch_track(&self, book_id: &str, track: usize, now_ms: u64) -> bool {
+        let mut books = self.lock();
+        let Some(manifest) = books.get_mut(book_id) else {
+            return false;
+        };
+        manifest.last_used_ms = now_ms;
+        if let Some(file) = manifest.tracks.get_mut(track) {
+            file.last_used_ms = now_ms;
+        }
+        true
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn set_part_size(&self, book_id: &str, track: usize, part_size: u64) {
+        if let Some(file) = self
+            .lock()
+            .get_mut(book_id)
+            .and_then(|m| m.tracks.get_mut(track))
+            && !file.complete
+        {
+            file.part_size = part_size;
         }
     }
 
@@ -275,6 +400,46 @@ impl Store {
         }
         victims
     }
+
+    /// Cached tracks to evict, least recently used first, until unpinned bytes fit `limit`.
+    /// Only `keep` (the single currently playing track) is exempted, not the entire book.
+    pub fn over_limit_tracks(
+        &self,
+        keep: Option<(&str, usize)>,
+        limit: u64,
+    ) -> Vec<(String, usize)> {
+        let books = self.lock();
+        let mut candidates: Vec<(u64, String, usize, u64)> = Vec::new();
+        let mut total = 0_u64;
+        for manifest in books.values().filter(|m| !m.pinned) {
+            for (idx, track) in manifest.tracks.iter().enumerate() {
+                let bytes = track.bytes_on_disk();
+                if bytes == 0 {
+                    continue;
+                }
+                total += bytes;
+                candidates.push((
+                    track.effective_last_used(manifest.last_used_ms),
+                    manifest.book.id.clone(),
+                    idx,
+                    bytes,
+                ));
+            }
+        }
+        candidates.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
+        let mut victims = Vec::new();
+        for (_, book_id, idx, bytes) in candidates {
+            if total <= limit {
+                break;
+            }
+            if keep.is_some_and(|(k_id, k_idx)| k_id == book_id && k_idx == idx) {
+                continue;
+            }
+            total = total.saturating_sub(bytes);
+            victims.push((book_id, idx));
+        }
+        victims
+    }
 }
 
 fn extension(mime: &str) -> &'static str {
@@ -290,6 +455,8 @@ fn extension(mime: &str) -> &'static str {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod disk {
+    use std::collections::HashSet;
+    use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
@@ -298,41 +465,103 @@ mod disk {
 
     use serde::{Deserialize, Serialize};
 
-    use super::{MANIFEST, Manifest, Store};
+    use super::{EvictionPlan, MANIFEST, Manifest, Store};
 
     impl Store {
-        /// Reads every stored book's manifest. A file marked finished but missing or cut
-        /// short on disk counts as not downloaded again.
+        /// Reads every stored book's manifest, reconciles partial files, and cleans up orphaned
+        /// folders and unreferenced files left by interrupted transfers or replaced manifests.
         pub fn load(&self) {
             let Some(root) = &self.root else { return };
+            let _guard = self
+                .publication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Ok(entries) = fs::read_dir(root) else {
                 return;
             };
             let mut found = Vec::new();
             for entry in entries.flatten() {
                 let folder = entry.path();
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    let _ = fs::remove_file(&folder);
+                    continue;
+                }
                 let Ok(bytes) = fs::read(folder.join(MANIFEST)) else {
+                    let _ = fs::remove_dir_all(&folder);
                     continue;
                 };
                 let Ok(mut manifest) = serde_json::from_slice::<Manifest>(&bytes) else {
+                    let _ = fs::remove_dir_all(&folder);
                     continue;
                 };
                 if self.folder(&manifest.book.id).as_ref() != Some(&folder)
-                    || !entry.file_type().is_ok_and(|kind| kind.is_dir())
-                    || manifest.tracks.iter().any(|t| {
-                        std::path::Path::new(&t.file).file_name()
-                            != Some(std::ffi::OsStr::new(&t.file))
-                    })
+                    || manifest
+                        .tracks
+                        .iter()
+                        .any(|t| Path::new(&t.file).file_name() != Some(OsStr::new(&t.file)))
                 {
+                    let _ = fs::remove_dir_all(&folder);
                     continue;
                 }
+                let mut expected: HashSet<OsString> = HashSet::new();
+                expected.insert(OsString::from(MANIFEST));
                 for track in &mut manifest.tracks {
-                    track.complete = track.complete
-                        && fs::symlink_metadata(folder.join(&track.file)).is_ok_and(|meta| {
+                    let final_path = folder.join(&track.file);
+                    let part_name = format!("{}.part", track.file);
+                    let part_path = folder.join(&part_name);
+                    let origin = origin_path(&part_path);
+                    let valid_complete = track.complete
+                        && fs::symlink_metadata(&final_path).is_ok_and(|meta| {
                             meta.is_file()
                                 && meta.len() > 0
                                 && (track.size == 0 || meta.len() == track.size)
                         });
+                    if valid_complete {
+                        if track.size == 0
+                            && let Ok(meta) = fs::symlink_metadata(&final_path)
+                        {
+                            track.size = meta.len();
+                        }
+                        track.part_size = 0;
+                        expected.insert(OsString::from(&track.file));
+                    } else {
+                        track.complete = false;
+                        let _ = fs::remove_file(&final_path);
+                        let part_len = fs::symlink_metadata(&part_path)
+                            .ok()
+                            .filter(|meta| meta.is_file() && meta.len() > 0)
+                            .map_or(0, |meta| meta.len());
+                        track.part_size = part_len;
+                        if part_len > 0 {
+                            expected.insert(OsString::from(&part_name));
+                            if origin.exists()
+                                && let Some(origin_name) = origin.file_name()
+                            {
+                                expected.insert(origin_name.to_os_string());
+                            }
+                        }
+                    }
+                }
+                if let Ok(files) = fs::read_dir(&folder) {
+                    for file in files.flatten() {
+                        if !expected.contains(&file.file_name()) {
+                            let path = file.path();
+                            if file.file_type().is_ok_and(|k| k.is_dir()) {
+                                let _ = fs::remove_dir_all(path);
+                            } else {
+                                let _ = fs::remove_file(path);
+                            }
+                        }
+                    }
+                }
+                if !manifest.pinned
+                    && manifest
+                        .tracks
+                        .iter()
+                        .all(|t| !t.complete && t.part_size == 0)
+                {
+                    let _ = fs::remove_dir_all(&folder);
+                    continue;
                 }
                 found.push(manifest);
             }
@@ -342,12 +571,25 @@ mod disk {
             }
         }
 
+        pub fn sync_part_size(&self, book_id: &str, track: usize) {
+            let len = self
+                .part_and_final(book_id, track)
+                .and_then(|(part, _)| fs::symlink_metadata(part).ok())
+                .filter(|m| m.is_file())
+                .map_or(0, |m| m.len());
+            self.set_part_size(book_id, track, len);
+        }
+
         /// Writes one book's manifest.
         pub fn save(&self, book_id: &str) -> Result<(), String> {
             let _guard = self
                 .publication
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.save_locked(book_id)
+        }
+
+        fn save_locked(&self, book_id: &str) -> Result<(), String> {
             let (Some(manifest), Some(folder)) = (self.manifest(book_id), self.folder(book_id))
             else {
                 return Ok(());
@@ -364,29 +606,224 @@ mod disk {
         /// Marks a track finished with its final size, then saves the manifest. A file whose
         /// size differs from the size the catalog announced is removed and stays unfinished.
         pub fn finish_track(&self, book_id: &str, track: usize, size: u64) -> Result<(), String> {
-            let mismatch = match self
+            self.finish_track_checked(book_id, track, None, None, size, None)
+        }
+
+        pub(crate) fn finish_track_checked(
+            &self,
+            book_id: &str,
+            track: usize,
+            expected_generation: Option<u64>,
+            expected_dest: Option<&Path>,
+            size: u64,
+            now_ms: Option<u64>,
+        ) -> Result<(), String> {
+            let _guard = self
+                .publication
                 .lock()
-                .get_mut(book_id)
-                .and_then(|m| m.tracks.get_mut(track))
-            {
-                Some(file) if file.size != 0 && file.size != size => {
-                    file.complete = false;
-                    true
-                }
-                Some(file) => {
-                    file.complete = true;
-                    file.size = size;
-                    false
-                }
-                None => false,
-            };
-            if mismatch {
-                if let Some((_, dest)) = self.part_and_final(book_id, track) {
-                    let _ = fs::remove_file(dest);
-                }
-                return Err("The downloaded file does not have the announced size.".into());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let folder = self.folder(book_id);
+            enum Outcome {
+                Ok,
+                Cancelled,
+                SizeMismatch,
             }
-            self.save(book_id)
+            let outcome = {
+                let mut books = self.lock();
+                match books.get_mut(book_id) {
+                    Some(manifest)
+                        if expected_generation.is_some_and(|g| manifest.generation != g) =>
+                    {
+                        Outcome::Cancelled
+                    }
+                    Some(manifest) => match (manifest.tracks.get_mut(track), folder.as_ref()) {
+                        (Some(file), Some(folder))
+                            if expected_dest.is_some_and(|d| folder.join(&file.file) != d) =>
+                        {
+                            Outcome::Cancelled
+                        }
+                        (Some(file), _) if file.size != 0 && file.size != size => {
+                            file.complete = false;
+                            file.part_size = 0;
+                            Outcome::SizeMismatch
+                        }
+                        (Some(file), _) => {
+                            file.complete = true;
+                            file.size = size;
+                            file.part_size = 0;
+                            if let Some(ms) = now_ms {
+                                file.last_used_ms = ms;
+                                manifest.last_used_ms = ms;
+                            }
+                            Outcome::Ok
+                        }
+                        (None, _) => Outcome::Cancelled,
+                    },
+                    None => Outcome::Cancelled,
+                }
+            };
+            match outcome {
+                Outcome::Cancelled => {
+                    if let Some(dest) = expected_dest {
+                        let _ = fs::remove_file(dest);
+                    }
+                    Err("cancelled".into())
+                }
+                Outcome::SizeMismatch => {
+                    if let Some(dest) = expected_dest {
+                        let _ = fs::remove_file(dest);
+                    } else if let Some((_, dest)) = self.part_and_final(book_id, track) {
+                        let _ = fs::remove_file(dest);
+                    }
+                    Err("The downloaded file does not have the announced size.".into())
+                }
+                Outcome::Ok => self.save_locked(book_id),
+            }
+        }
+
+        pub(crate) fn evict_tracks(&self, victims: &[(String, usize)]) -> EvictionPlan {
+            let mut plan = EvictionPlan::default();
+            if victims.is_empty() {
+                return plan;
+            }
+            let mut books = self.lock();
+            let mut touched: HashSet<String> = HashSet::new();
+            for (book_id, track_idx) in victims {
+                let Some(folder) = self.folder(book_id) else {
+                    continue;
+                };
+                let Some(manifest) = books.get_mut(book_id) else {
+                    continue;
+                };
+                if manifest.pinned {
+                    continue;
+                }
+                if let Some(track) = manifest.tracks.get_mut(*track_idx) {
+                    track.complete = false;
+                    track.part_size = 0;
+                    let part = folder.join(format!("{}.part", track.file));
+                    plan.files.push(folder.join(&track.file));
+                    plan.files.push(origin_path(&part));
+                    plan.files.push(part);
+                    touched.insert(book_id.clone());
+                }
+            }
+            for book_id in touched {
+                let remove_whole = books.get(&book_id).is_some_and(|m| {
+                    !m.pinned && m.tracks.iter().all(|t| !t.complete && t.part_size == 0)
+                });
+                if remove_whole {
+                    books.remove(&book_id);
+                    if let Some(folder) = self.folder(&book_id) {
+                        plan.folders.push(folder);
+                    }
+                } else if books.contains_key(&book_id) {
+                    plan.save_books.push(book_id);
+                }
+            }
+            plan
+        }
+
+        pub(crate) fn clear_cache(&self, keep: Option<(&str, usize)>) -> EvictionPlan {
+            let mut plan = EvictionPlan::default();
+            let mut books = self.lock();
+            let mut drop_ids = Vec::new();
+            for (book_id, manifest) in books.iter_mut() {
+                if manifest.pinned {
+                    continue;
+                }
+                let Some(folder) = self.folder(book_id) else {
+                    continue;
+                };
+                if keep.is_some_and(|(k_id, _)| k_id == book_id) {
+                    let keep_idx = keep.unwrap().1;
+                    for (idx, track) in manifest.tracks.iter_mut().enumerate() {
+                        if idx != keep_idx {
+                            track.complete = false;
+                            track.part_size = 0;
+                            let part = folder.join(format!("{}.part", track.file));
+                            plan.files.push(folder.join(&track.file));
+                            plan.files.push(origin_path(&part));
+                            plan.files.push(part);
+                        }
+                    }
+                    if manifest
+                        .tracks
+                        .iter()
+                        .all(|t| !t.complete && t.part_size == 0)
+                    {
+                        drop_ids.push(book_id.clone());
+                        plan.folders.push(folder);
+                    } else {
+                        plan.save_books.push(book_id.clone());
+                    }
+                } else {
+                    drop_ids.push(book_id.clone());
+                    plan.folders.push(folder);
+                }
+            }
+            for id in drop_ids {
+                books.remove(&id);
+            }
+            plan
+        }
+
+        pub(crate) fn apply_eviction(&self, plan: EvictionPlan) {
+            let _guard = self
+                .publication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let live_paths = self.live_track_paths();
+            for file in plan.files {
+                if !live_paths.contains(&file) {
+                    let _ = fs::remove_file(file);
+                }
+            }
+            let live_folders: HashSet<PathBuf> = {
+                let books = self.lock();
+                books.keys().filter_map(|id| self.folder(id)).collect()
+            };
+            for folder in plan.folders {
+                if !live_folders.contains(&folder) {
+                    let _ = fs::remove_dir_all(folder);
+                }
+            }
+            for book_id in plan.save_books {
+                let _ = self.save_locked(&book_id);
+            }
+        }
+
+        pub(crate) fn delete_paths(&self, paths: Vec<PathBuf>) {
+            if paths.is_empty() {
+                return;
+            }
+            let _guard = self
+                .publication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let live = self.live_track_paths();
+            for path in paths {
+                if !live.contains(&path) {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+
+        fn live_track_paths(&self) -> HashSet<PathBuf> {
+            let books = self.lock();
+            let mut out = HashSet::new();
+            for (id, manifest) in books.iter() {
+                let Some(folder) = self.folder(id) else {
+                    continue;
+                };
+                for track in &manifest.tracks {
+                    let part = folder.join(format!("{}.part", track.file));
+                    out.insert(folder.join(&track.file));
+                    out.insert(origin_path(&part));
+                    out.insert(part);
+                }
+            }
+            out
         }
 
         /// Removes the folders of books no longer in the index.
@@ -407,7 +844,6 @@ mod disk {
             }
         }
     }
-
     /// What a part file is a prefix of: the validator and length the server announced when
     /// the download started, kept next to the part so a later run can prove it resumes the
     /// same object.
@@ -535,6 +971,18 @@ mod disk {
         part: &Path,
         dest: &Path,
         cancel: &AtomicBool,
+        progress: impl FnMut(u64, u64),
+    ) -> Result<u64, String> {
+        fetch_bounded(url, authorization, part, dest, cancel, None, progress)
+    }
+
+    pub(crate) fn fetch_bounded(
+        url: &str,
+        authorization: &str,
+        part: &Path,
+        dest: &Path,
+        cancel: &AtomicBool,
+        max_bytes: Option<u64>,
         mut progress: impl FnMut(u64, u64),
     ) -> Result<u64, String> {
         static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
@@ -558,7 +1006,9 @@ mod disk {
         } else {
             Origin::default()
         };
-        if origin.total.is_some_and(|total| have > total) {
+        if origin.total.is_some_and(|total| have > total)
+            || max_bytes.is_some_and(|limit| have > limit)
+        {
             discard(part);
             have = 0;
             origin = Origin::default();
@@ -594,6 +1044,12 @@ mod disk {
             total,
             validator,
         } = plan;
+        if let Some(total) = total
+            && max_bytes.is_some_and(|limit| total > limit)
+        {
+            discard(part);
+            return Err("Track exceeds cache budget.".into());
+        }
         if keep == 0 {
             discard(part);
         }
@@ -612,6 +1068,9 @@ mod disk {
         let mut buf = vec![0u8; 64 * 1024];
         let mut done = keep;
         let mut reported = 0;
+        if done > 0 || total.is_some() {
+            progress(done, total.unwrap_or(0));
+        }
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
@@ -625,6 +1084,10 @@ mod disk {
             file.write_all(&buf[..n])
                 .map_err(|e| format!("Could not write the download: {e}"))?;
             done += n as u64;
+            if max_bytes.is_some_and(|limit| done > limit) {
+                discard(part);
+                return Err("Track exceeds cache budget.".into());
+            }
             if total.is_some_and(|total| done > total) {
                 discard(part);
                 return Err("The server sent more data than announced.".into());
@@ -648,486 +1111,9 @@ mod disk {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use disk::fetch;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use disk::fetch_bounded;
 
 #[cfg(test)]
-mod tests {
-    use super::{RemoteTrack, Store};
-
-    fn book(id: &str) -> crate::model::Book {
-        let mut book = crate::model::demo_books().remove(0);
-        book.id = id.into();
-        book
-    }
-
-    fn tracks(n: usize) -> Vec<RemoteTrack> {
-        (0..n)
-            .map(|i| RemoteTrack {
-                content_url: format!("/api/items/x/file/{i}"),
-                start_offset: i as f64 * 100.0,
-                duration: 100.0,
-                mime_type: "audio/mp4".into(),
-                size: 0,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_cache_drops_the_least_recently_played_books_but_never_downloads_or_the_playing_one() {
-        let store = Store::at("/nonexistent");
-        for (id, used, pinned) in [
-            ("old", 1, false),
-            ("playing", 2, false),
-            ("new", 3, false),
-            ("kept", 0, true),
-        ] {
-            store.track_book(&book(id), &tracks(1), pinned, used);
-            store.lock().get_mut(id).unwrap().tracks[0].complete = true;
-            store.lock().get_mut(id).unwrap().tracks[0].size = 400;
-        }
-        assert_eq!(
-            store.over_limit(Some("playing"), 1200),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            store.over_limit(Some("playing"), 1000),
-            vec!["old".to_string()]
-        );
-        assert_eq!(
-            store.over_limit(Some("playing"), 0),
-            vec!["old".to_string(), "new".to_string()]
-        );
-        assert_eq!(store.usage(), (400, 1200));
-    }
-
-    #[test]
-    fn downloads_survive_a_restart_and_a_lost_file_counts_as_missing() {
-        let root = std::env::temp_dir().join(format!("oa-downloads-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let store = Store::at(&root);
-        store.track_book(&book("srv:a"), &tracks(2), true, 5);
-        for track in 0..2 {
-            let (_, dest) = store.part_and_final("srv:a", track).unwrap();
-            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            std::fs::write(&dest, b"audio").unwrap();
-            store.finish_track("srv:a", track, 5).unwrap();
-        }
-        assert!(store.is_complete("srv:a"));
-
-        let reopened = Store::at(&root);
-        reopened.load();
-        assert!(reopened.is_complete("srv:a") && reopened.is_pinned("srv:a"));
-        assert_eq!(reopened.manifest("srv:a").unwrap().book.id, "srv:a");
-
-        std::fs::remove_file(reopened.cached_track("srv:a", 1).unwrap()).unwrap();
-        let again = Store::at(&root);
-        again.load();
-        assert!(!again.is_complete("srv:a"));
-        assert!(
-            again.cached_track("srv:a", 0).is_some() && again.cached_track("srv:a", 1).is_none()
-        );
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod fetch_tests {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::path::PathBuf;
-    use std::sync::atomic::AtomicBool;
-    use std::thread::JoinHandle;
-    use std::time::{Duration, Instant};
-
-    use super::{RemoteTrack, Store, fetch};
-
-    const V1: &str = "\"v1\"";
-
-    #[derive(Debug)]
-    struct Req {
-        range: Option<String>,
-        if_range: Option<String>,
-    }
-
-    type Reply = Box<dyn FnOnce(&Req) -> Vec<u8> + Send>;
-
-    /// Serves one scripted reply per connection on a private loopback port and returns the
-    /// requests it saw. Stops early when the client makes fewer requests than scripted.
-    fn serve(replies: Vec<Reply>) -> (String, JoinHandle<Vec<Req>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}/file", listener.local_addr().unwrap());
-        let thread = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            for reply in replies {
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(_) if Instant::now() < deadline => {
-                            std::thread::sleep(Duration::from_millis(5))
-                        }
-                        Err(_) => return seen,
-                    }
-                };
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    if stream.read(&mut byte).unwrap_or(0) == 0 {
-                        break;
-                    }
-                    head.push(byte[0]);
-                }
-                let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
-                let header = |name: &str| {
-                    text.lines()
-                        .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
-                        .map(|v| v.trim().to_string())
-                };
-                let req = Req {
-                    range: header("range"),
-                    if_range: header("if-range"),
-                };
-                let _ = stream.write_all(&reply(&req));
-                seen.push(req);
-            }
-            seen
-        });
-        (url, thread)
-    }
-
-    /// A raw response that declares `declared` body bytes and sends `body`.
-    fn response(status: &str, headers: &[(&str, String)], declared: usize, body: &[u8]) -> Vec<u8> {
-        let mut out =
-            format!("HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: {declared}\r\n");
-        for (name, value) in headers {
-            out.push_str(&format!("{name}: {value}\r\n"));
-        }
-        out.push_str("\r\n");
-        let mut out = out.into_bytes();
-        out.extend_from_slice(body);
-        out
-    }
-
-    fn full(object: &[u8], etag: Option<&str>) -> Reply {
-        let object = object.to_vec();
-        let headers: Vec<_> = etag.map(|e| ("etag", e.to_string())).into_iter().collect();
-        Box::new(move |_| response("200 OK", &headers, object.len(), &object))
-    }
-
-    /// A 206 for the object from `start`, with `content_range` and `etag` as given.
-    fn partial(
-        object: &[u8],
-        start: usize,
-        content_range: Option<String>,
-        etag: Option<&str>,
-    ) -> Reply {
-        let body = object[start..].to_vec();
-        let mut headers: Vec<_> = etag.map(|e| ("etag", e.to_string())).into_iter().collect();
-        headers.extend(content_range.map(|v| ("content-range", v)));
-        Box::new(move |_| response("206 Partial Content", &headers, body.len(), &body))
-    }
-
-    fn range(start: usize, end: usize, total: &str) -> Option<String> {
-        Some(format!("bytes {start}-{end}/{total}"))
-    }
-
-    /// A deterministic pseudo-random object, so a wrong splice cannot go unnoticed.
-    fn object() -> Vec<u8> {
-        let mut state = 0x2545_f491_4f6c_dd1du64;
-        (0..200_000)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                (state >> 24) as u8
-            })
-            .collect()
-    }
-
-    struct Fixture {
-        dir: PathBuf,
-        part: PathBuf,
-        dest: PathBuf,
-        cancel: AtomicBool,
-    }
-
-    impl Fixture {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("oa-fetch-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self {
-                part: dir.join("0.part"),
-                dest: dir.join("0.m4a"),
-                dir,
-                cancel: AtomicBool::new(false),
-            }
-        }
-
-        fn fetch(&self, url: &str) -> Result<u64, String> {
-            fetch(
-                url,
-                "Bearer t",
-                &self.part,
-                &self.dest,
-                &self.cancel,
-                |_, _| {},
-            )
-        }
-
-        /// Cuts a download off after `cut` bytes of `object`; returns how many the part holds.
-        fn interrupt(&self, object: &[u8], cut: usize, etag: Option<&str>) -> usize {
-            let headers: Vec<_> = etag.map(|e| ("etag", e.to_string())).into_iter().collect();
-            let (url, server) = serve(vec![Box::new({
-                let body = object[..cut].to_vec();
-                let declared = object.len();
-                move |_| response("200 OK", &headers, declared, &body)
-            })]);
-            assert!(self.fetch(&url).is_err());
-            server.join().unwrap();
-            let held = std::fs::metadata(&self.part).unwrap().len() as usize;
-            assert_eq!(held, cut);
-            assert!(!self.dest.exists());
-            held
-        }
-
-        fn finish(self, object: &[u8]) {
-            assert_eq!(std::fs::read(&self.dest).unwrap(), object);
-            assert!(!self.part.exists());
-            assert!(!super::disk::origin_path(&self.part).exists());
-            std::fs::remove_dir_all(&self.dir).unwrap();
-        }
-    }
-
-    #[test]
-    fn a_valid_range_answer_continues_the_part() {
-        let object = object();
-        let fx = Fixture::new("valid");
-        let half = fx.interrupt(&object, 70_000, Some(V1));
-        let len = object.len();
-        let (url, server) = serve(vec![partial(
-            &object,
-            half,
-            range(half, len - 1, &len.to_string()),
-            Some(V1),
-        )]);
-        assert_eq!(fx.fetch(&url), Ok(len as u64));
-        let seen = server.join().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(
-            seen[0].range.as_deref(),
-            Some(format!("bytes={half}-").as_str())
-        );
-        assert_eq!(
-            seen[0].if_range.as_deref(),
-            Some(V1.to_ascii_lowercase().as_str())
-        );
-        fx.finish(&object);
-    }
-
-    #[test]
-    fn a_part_without_validators_on_either_side_continues_when_the_range_checks_out() {
-        let object = object();
-        let len = object.len();
-        let fx = Fixture::new("plain");
-        let half = fx.interrupt(&object, 1_000, None);
-        let (url, server) = serve(vec![partial(
-            &object,
-            half,
-            range(half, len - 1, &len.to_string()),
-            None,
-        )]);
-        assert_eq!(fx.fetch(&url), Ok(len as u64));
-        assert_eq!(server.join().unwrap().len(), 1);
-        fx.finish(&object);
-    }
-
-    #[test]
-    fn an_invalid_range_answer_restarts_from_the_first_byte() {
-        let object = object();
-        let len = object.len();
-        let half = 90_000;
-        let total = len.to_string();
-        let cases: Vec<(&str, Reply)> = vec![
-            (
-                "wrong offset",
-                partial(
-                    &object,
-                    half + 10,
-                    range(half + 10, len - 1, &total),
-                    Some(V1),
-                ),
-            ),
-            ("no content-range", partial(&object, half, None, Some(V1))),
-            (
-                "end before start",
-                partial(
-                    &object,
-                    half,
-                    Some(format!("bytes {half}-{}/{total}", half - 1)),
-                    Some(V1),
-                ),
-            ),
-            (
-                "unknown total",
-                partial(&object, half, range(half, len - 1, "*"), Some(V1)),
-            ),
-            (
-                "other unit",
-                partial(
-                    &object,
-                    half,
-                    Some(format!("items {half}-{}/{total}", len - 1)),
-                    Some(V1),
-                ),
-            ),
-            (
-                "changed total",
-                partial(
-                    &object,
-                    half,
-                    range(half, len, &(len + 1).to_string()),
-                    Some(V1),
-                ),
-            ),
-            (
-                "length disagrees with range",
-                partial(&object, half + 5, range(half, len - 1, &total), Some(V1)),
-            ),
-            (
-                "changed validator",
-                partial(&object, half, range(half, len - 1, &total), Some("\"v2\"")),
-            ),
-            (
-                "missing validator",
-                partial(&object, half, range(half, len - 1, &total), None),
-            ),
-        ];
-        for (name, bad) in cases {
-            let fx = Fixture::new("bad-range");
-            fx.interrupt(&object, half, Some(V1));
-            let (url, server) = serve(vec![bad, full(&object, Some("\"v2\""))]);
-            assert_eq!(fx.fetch(&url), Ok(len as u64), "{name}");
-            let seen = server.join().unwrap();
-            assert_eq!(seen.len(), 2, "{name}");
-            assert!(
-                seen[0].range.is_some() && seen[1].range.is_none() && seen[1].if_range.is_none(),
-                "{name}"
-            );
-            fx.finish(&object);
-        }
-    }
-
-    #[test]
-    fn a_full_answer_to_a_range_request_replaces_the_part() {
-        let object = object();
-        let fx = Fixture::new("full");
-        fx.interrupt(&object, 50_000, Some(V1));
-        let (url, server) = serve(vec![full(&object, Some("\"v2\""))]);
-        assert_eq!(fx.fetch(&url), Ok(object.len() as u64));
-        let seen = server.join().unwrap();
-        assert_eq!((seen.len(), seen[0].range.is_some()), (1, true));
-        fx.finish(&object);
-    }
-
-    #[test]
-    fn an_unsatisfiable_range_discards_the_part_and_downloads_again() {
-        let object = object();
-        let fx = Fixture::new("416");
-        fx.interrupt(&object, 50_000, Some(V1));
-        let unsatisfiable: Reply = Box::new({
-            let headers = vec![("content-range", format!("bytes */{}", object.len() - 1))];
-            move |_| response("416 Range Not Satisfiable", &headers, 0, b"")
-        });
-        let (url, server) = serve(vec![unsatisfiable, full(&object, Some(V1))]);
-        assert_eq!(fx.fetch(&url), Ok(object.len() as u64));
-        let seen = server.join().unwrap();
-        assert!(seen.len() == 2 && seen[0].range.is_some() && seen[1].range.is_none());
-        fx.finish(&object);
-    }
-
-    #[test]
-    fn truncated_data_is_never_published_and_the_next_try_continues() {
-        let object = object();
-        let len = object.len();
-        let fx = Fixture::new("truncated");
-        let first = fx.interrupt(&object, 40_000, Some(V1));
-        let short: Reply = Box::new({
-            let body = object[first..first + 30_000].to_vec();
-            let headers = vec![
-                ("etag", V1.to_string()),
-                ("content-range", format!("bytes {first}-{}/{len}", len - 1)),
-            ];
-            let declared = len - first;
-            move |_| response("206 Partial Content", &headers, declared, &body)
-        });
-        let (url, server) = serve(vec![short]);
-        assert!(fx.fetch(&url).is_err());
-        server.join().unwrap();
-        assert!(!fx.dest.exists());
-        let held = std::fs::metadata(&fx.part).unwrap().len() as usize;
-        assert_eq!(held, first + 30_000);
-        assert_eq!(std::fs::read(&fx.part).unwrap(), &object[..held]);
-
-        let (url, server) = serve(vec![partial(
-            &object,
-            held,
-            range(held, len - 1, &len.to_string()),
-            Some(V1),
-        )]);
-        assert_eq!(fx.fetch(&url), Ok(len as u64));
-        let seen = server.join().unwrap();
-        assert_eq!(
-            seen[0].range.as_deref(),
-            Some(format!("bytes={held}-").as_str())
-        );
-        fx.finish(&object);
-    }
-
-    #[test]
-    fn an_error_status_keeps_the_part_for_the_next_try() {
-        let object = object();
-        let fx = Fixture::new("503");
-        fx.interrupt(&object, 40_000, Some(V1));
-        let (url, server) = serve(vec![Box::new(|_| {
-            response("503 Service Unavailable", &[], 0, b"")
-        })]);
-        assert_eq!(
-            fx.fetch(&url),
-            Err("The server answered HTTP 503.".to_string())
-        );
-        server.join().unwrap();
-        assert_eq!(std::fs::metadata(&fx.part).unwrap().len(), 40_000);
-        std::fs::remove_dir_all(&fx.dir).unwrap();
-    }
-
-    #[test]
-    fn a_file_that_misses_the_announced_size_is_not_marked_finished() {
-        let root = std::env::temp_dir().join(format!("oa-fetch-size-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let store = Store::at(&root);
-        let track = |size| RemoteTrack {
-            content_url: "/t".into(),
-            start_offset: 0.0,
-            duration: 1.0,
-            mime_type: "audio/mp4".into(),
-            size,
-        };
-        let mut book = crate::model::demo_books().remove(0);
-        book.id = "srv:size".into();
-        assert!(store.track_book(&book, &[track(10)], true, 1));
-        let (_, dest) = store.part_and_final("srv:size", 0).unwrap();
-        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        std::fs::write(&dest, b"123456789").unwrap();
-        assert!(store.finish_track("srv:size", 0, 9).is_err());
-        assert!(!store.is_complete("srv:size") && !dest.exists());
-        std::fs::write(&dest, b"1234567890").unwrap();
-        store.finish_track("srv:size", 0, 10).unwrap();
-        assert!(store.is_complete("srv:size"));
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-}
+#[path = "downloads_tests.rs"]
+mod tests;

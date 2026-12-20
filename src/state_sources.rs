@@ -36,15 +36,19 @@ impl State {
         if let Some(&request) = self.source_requests.get(id) {
             self.finish_source_request(id, request);
         }
+        self.stop_source_events(id);
         self.detail_seq += 1;
         self.detail_loading = None;
         self.play_seq += 1;
         self.play_loading = None;
+        self.close_source_active_session(id);
         if self.player.book().is_some_and(|b| b.source_id == id) {
             self.player.stop();
             self.sheet.close();
         }
         self.cancel_source_downloads(id, false);
+        self.invalidate_shares_for_source(id);
+        self.cancel_admin_for_source(id);
     }
 
     pub fn configured_sources(&self) -> Vec<LibrarySource> {
@@ -142,6 +146,7 @@ impl State {
         self.source_books.insert(source_id.to_owned(), books);
         self.source_statuses.insert(source_id.to_owned(), status);
         self.rebuild_merged_catalog();
+        self.flush_sessions();
     }
 
     /// Merges a batch of deeply probed local books into an already-indexed source without
@@ -299,12 +304,14 @@ impl State {
         self.server_sessions
             .insert(source_id.to_owned(), account.session.clone());
         self.save_server_credential(source_id, Some(account.session.clone()));
+        self.set_server_permissions(source_id, account.permissions.clone());
 
         let mut books = Vec::with_capacity(raw_books.len());
         for raw in raw_books {
             let mut book = tag_server_book(raw, source_id, &source_name);
             if self.progress_sync_enabled() {
                 account.apply_progress(&mut book);
+                self.reconcile_catalog_progress(&book);
             }
             self.restore_position(&mut book);
             books.push(book);
@@ -336,22 +343,10 @@ impl State {
             }
             false
         });
-        for mut mark in account.bookmarks {
-            if !self.source_books[source_id]
-                .iter()
-                .any(|b| b.remote_id.as_ref() == Some(&mark.library_item_id))
-            {
-                continue;
-            }
-            mark.library_item_id = format!("{source_id}:{}", mark.library_item_id);
-            mark.id = format!("srv:{}:{}", mark.library_item_id, mark.time.to_bits());
-            if !self.bookmarks.iter().any(|existing| existing.id == mark.id) {
-                self.bookmarks.push(mark);
-            }
-        }
         self.demo_mode = false;
-        self.save_preferences();
         self.rebuild_merged_catalog();
+        self.reconcile_server_bookmarks(source_id, &account.bookmarks);
+        self.save_preferences();
     }
 
     /// Rebuilds the unified, deduplicated catalog across all enabled local and server sources.
@@ -680,6 +675,7 @@ impl State {
                     Ok((account, library, books)) => {
                         state.apply_server_catalog(&sid, account, library, books);
                         state.update_book_position();
+                        state.on_server_catalog_refreshed(&sid, tx);
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -777,6 +773,10 @@ impl State {
             }
             removed_name = Some(self.server_sources.remove(pos).name);
             self.forget_positions(source_id);
+            self.forget_sessions(source_id);
+            self.clear_source_events(source_id);
+            self.clear_admin_for_source(source_id, true);
+            self.forget_bookmarks(source_id);
         }
         let Some(name) = removed_name else { return };
         self.cancel_source_downloads(source_id, true);
@@ -789,6 +789,10 @@ impl State {
                     .is_some_and(|books| books.iter().any(|b| b.id == id))
         };
         self.bookmarks.retain(|m| !owned(&m.library_item_id));
+        self.bookmark_sync
+            .saved
+            .records
+            .retain(|clip_id, _| self.bookmarks.iter().any(|m| &m.id == clip_id));
         self.queue.retain(|id| !owned(id));
         self.favorites.retain(|id| !owned(id));
         self.local_progress.retain(|id, _| !owned(id));
@@ -799,6 +803,7 @@ impl State {
         self.shortcuts_dirty = true;
         self.source_books.remove(source_id);
         self.source_statuses.remove(source_id);
+        self.clear_source_shares(source_id);
         self.save_preferences();
         self.save_library_db();
         self.rebuild_merged_catalog();

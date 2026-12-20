@@ -1,5 +1,10 @@
 //! Text folding for search, the release year of a book and the facets of the library filter.
 
+use std::cmp::Ordering;
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
 use super::{Book, language};
 
 /// Milliseconds since the Unix epoch.
@@ -58,6 +63,191 @@ pub fn people(text: &str) -> impl Iterator<Item = &str> {
         .filter(|name| !name.is_empty())
 }
 
+/// A named contributor (author or narrator) with an optional server identity.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Contributor {
+    pub id: Option<String>,
+    pub name: String,
+}
+
+/// One series membership for a book, with an optional server identity and sequence number.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SeriesEntry {
+    pub id: Option<String>,
+    pub name: String,
+    pub sequence: Option<String>,
+}
+
+impl SeriesEntry {
+    /// Display label such as `"Series #1.5"`, or `"Series"` when unnumbered.
+    pub fn display_label(&self) -> String {
+        match self
+            .sequence
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(seq) => format!("{} #{seq}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+fn clean_id(id: Option<String>) -> Option<String> {
+    id.and_then(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
+fn dedup_contributors(entries: impl IntoIterator<Item = Contributor>) -> Vec<Contributor> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in entries {
+        let name = entry.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if seen.insert(fold_text(name)) {
+            out.push(Contributor {
+                id: clean_id(entry.id),
+                name: name.to_owned(),
+            });
+        }
+    }
+    out
+}
+
+/// Parses one `"Series #1.5"` or `"Series"` entry.
+fn parse_series_entry(raw: &str) -> Option<SeriesEntry> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (name, sequence) = match trimmed.rsplit_once(" #") {
+        Some((name, seq)) => {
+            let name = name.trim();
+            let seq = seq.trim();
+            if name.is_empty() {
+                (trimmed, None)
+            } else {
+                (name, (!seq.is_empty()).then(|| seq.to_owned()))
+            }
+        }
+        None => (trimmed, None),
+    };
+    Some(SeriesEntry {
+        id: None,
+        name: name.to_owned(),
+        sequence,
+    })
+}
+
+/// Parses a display series string (single or comma-separated `"A #1.5, B"`), deduplicating
+/// repeated series names while preserving the first non-empty sequence.
+pub fn parse_series_string(raw: &str) -> Vec<SeriesEntry> {
+    dedup_series(raw.split(',').filter_map(parse_series_entry))
+}
+
+fn dedup_series(entries: impl IntoIterator<Item = SeriesEntry>) -> Vec<SeriesEntry> {
+    let mut out: Vec<SeriesEntry> = Vec::new();
+    let mut index_by_key: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for entry in entries {
+        let name = entry.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let sequence = entry
+            .sequence
+            .as_deref()
+            .map(|s| s.trim().trim_start_matches('#').trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let id = clean_id(entry.id);
+        let key = fold_text(name);
+        if let Some(&slot) = index_by_key.get(&key) {
+            if out[slot].id.is_none() {
+                out[slot].id = id;
+            }
+            if out[slot].sequence.is_none() {
+                out[slot].sequence = sequence;
+            }
+        } else {
+            index_by_key.insert(key, out.len());
+            out.push(SeriesEntry {
+                id,
+                name: name.to_owned(),
+                sequence,
+            });
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SeriesSeq<'a> {
+    Numeric(f64, &'a str),
+    Text(&'a str),
+    Missing,
+}
+
+fn parse_series_seq(raw: Option<&str>) -> SeriesSeq<'_> {
+    let Some(raw) = raw.map(|s| s.trim().trim_start_matches('#').trim()) else {
+        return SeriesSeq::Missing;
+    };
+    if raw.is_empty() {
+        return SeriesSeq::Missing;
+    }
+    if let Ok(n) = raw.parse::<f64>()
+        && n.is_finite()
+    {
+        return SeriesSeq::Numeric(n, raw);
+    }
+    let num_len = raw
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(raw.len());
+    if num_len > 0
+        && let Ok(n) = raw[..num_len].parse::<f64>()
+        && n.is_finite()
+    {
+        return SeriesSeq::Numeric(n, raw);
+    }
+    SeriesSeq::Text(raw)
+}
+
+fn compare_seq(a: SeriesSeq<'_>, b: SeriesSeq<'_>) -> Ordering {
+    match (a, b) {
+        (SeriesSeq::Numeric(na, ra), SeriesSeq::Numeric(nb, rb)) => {
+            na.total_cmp(&nb).then_with(|| ra.cmp(rb))
+        }
+        (SeriesSeq::Numeric(..), _) => Ordering::Less,
+        (_, SeriesSeq::Numeric(..)) => Ordering::Greater,
+        (SeriesSeq::Text(ta), SeriesSeq::Text(tb)) => {
+            fold_text(ta).cmp(&fold_text(tb)).then_with(|| ta.cmp(tb))
+        }
+        (SeriesSeq::Text(_), SeriesSeq::Missing) => Ordering::Less,
+        (SeriesSeq::Missing, SeriesSeq::Text(_)) => Ordering::Greater,
+        (SeriesSeq::Missing, SeriesSeq::Missing) => Ordering::Equal,
+    }
+}
+
+/// Orders two books within `series_name` in reading order: numeric sequence ascending
+/// (including fractional volumes like `1.5`), non-numeric labels next, unnumbered volumes last,
+/// with folded title and id as deterministic tie-breakers.
+pub fn compare_series_books(a: &Book, b: &Book, series_name: &str) -> Ordering {
+    let sa = a.series_sequence_for(series_name);
+    let sb = b.series_sequence_for(series_name);
+    compare_seq(
+        parse_series_seq(sa.as_deref()),
+        parse_series_seq(sb.as_deref()),
+    )
+    .then_with(|| fold_text(&a.title).cmp(&fold_text(&b.title)))
+    .then_with(|| a.id.cmp(&b.id))
+}
+
 impl Book {
     /// The four-digit release year, when the year field holds one.
     pub fn release_year(&self) -> Option<u32> {
@@ -69,6 +259,73 @@ impl Book {
             .collect();
         let year: u32 = digits.parse().ok()?;
         (digits.len() == 4 && (1000..=2999).contains(&year)).then_some(year)
+    }
+
+    /// Individual authors for this book, preserving server identities when available and
+    /// falling back to splitting the display credit string.
+    pub fn author_entries(&self) -> Vec<Contributor> {
+        if !self.authors.is_empty() {
+            let entries = dedup_contributors(self.authors.iter().cloned());
+            if !entries.is_empty() {
+                return entries;
+            }
+        }
+        dedup_contributors(people(&self.author).map(|name| Contributor {
+            id: None,
+            name: name.to_owned(),
+        }))
+    }
+
+    /// Individual narrators for this book, preserving server identities when available and
+    /// falling back to splitting the display credit string.
+    pub fn narrator_entries(&self) -> Vec<Contributor> {
+        if !self.narrators.is_empty() {
+            let entries = dedup_contributors(self.narrators.iter().cloned());
+            if !entries.is_empty() {
+                return entries;
+            }
+        }
+        dedup_contributors(people(&self.narrator).map(|name| Contributor {
+            id: None,
+            name: name.to_owned(),
+        }))
+    }
+
+    /// Series memberships for this book, preserving server identities and sequences when
+    /// available and falling back to parsing the display series string.
+    pub fn series_entries_resolved(&self) -> Vec<SeriesEntry> {
+        if !self.series_entries.is_empty() {
+            let entries = dedup_series(self.series_entries.iter().cloned());
+            if !entries.is_empty() {
+                return entries;
+            }
+        }
+        parse_series_string(&self.series)
+    }
+
+    /// Sequence label of this book inside `series_name`, if it belongs to that series and has one.
+    pub fn series_sequence_for(&self, series_name: &str) -> Option<String> {
+        let want = fold_text(series_name);
+        self.series_entries_resolved()
+            .into_iter()
+            .find(|entry| fold_text(&entry.name) == want)
+            .and_then(|entry| entry.sequence)
+    }
+
+    /// Trimmed, deduplicated genres for this book.
+    pub fn genre_entries(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for genre in &self.genres {
+            let trimmed = genre.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen.insert(fold_text(trimmed)) {
+                out.push(trimmed.to_owned());
+            }
+        }
+        out
     }
 
     /// Every searchable text of the book, folded: credits, series, genres, the description
@@ -83,6 +340,9 @@ impl Book {
             self.description.as_str(),
         ]
         .into_iter()
+        .chain(self.authors.iter().map(|c| c.name.as_str()))
+        .chain(self.narrators.iter().map(|c| c.name.as_str()))
+        .chain(self.series_entries.iter().map(|s| s.name.as_str()))
         .chain(self.genres.iter().map(String::as_str))
         .chain(self.chapters.iter().map(|chapter| chapter.title.as_str()))
     }
@@ -143,18 +403,18 @@ impl FacetKind {
     /// The values this book has for the facet.
     pub fn values(self, book: &Book) -> Vec<String> {
         let mut values: Vec<String> = match self {
-            Self::Contributor => people(&book.author)
-                .chain(people(&book.narrator))
-                .map(str::to_owned)
+            Self::Contributor => book
+                .author_entries()
+                .into_iter()
+                .chain(book.narrator_entries())
+                .map(|c| c.name)
                 .collect(),
-            Self::Series => book.series_base().map(str::to_owned).into_iter().collect(),
-            Self::Genre => book
-                .genres
-                .iter()
-                .map(|genre| genre.trim())
-                .filter(|genre| !genre.is_empty())
-                .map(str::to_owned)
+            Self::Series => book
+                .series_entries_resolved()
+                .into_iter()
+                .map(|s| s.name)
                 .collect(),
+            Self::Genre => book.genre_entries(),
             Self::Language => Some(language(&book.language))
                 .filter(|code| !code.is_empty())
                 .into_iter()

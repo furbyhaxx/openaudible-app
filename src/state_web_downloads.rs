@@ -88,7 +88,7 @@ impl State {
             return DownloadStatus::Downloaded;
         }
         if self.browser_storage.pending.contains_key(id) {
-            return DownloadStatus::Waiting;
+            return DownloadStatus::Downloading(None);
         }
         if self.browser_storage.available
             && self.book(id).is_some_and(|book| {
@@ -101,6 +101,10 @@ impl State {
         } else {
             DownloadStatus::Unavailable
         }
+    }
+
+    pub fn retry_download(&mut self, id: &str, tx: &mut Tx) {
+        self.download_book(id.to_owned(), tx);
     }
 
     pub fn download_book(&mut self, id: String, tx: &mut Tx) {

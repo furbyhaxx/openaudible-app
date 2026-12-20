@@ -88,6 +88,15 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             |s| s.open_route(Route::Authors),
         ))
         .child(list_tile_card(
+            "list-narrators",
+            crate::t!("library.narrators"),
+            crate::tp!("count.narrators", s.narrator_groups().len()),
+            &hobel_icons::HEADPHONES,
+            None,
+            k,
+            |s| s.open_route(Route::Narrators),
+        ))
+        .child(list_tile_card(
             "list-genres",
             crate::t!("library.genres"),
             crate::tp!("count.genres", s.genre_groups().len()),

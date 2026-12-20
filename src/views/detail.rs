@@ -4,7 +4,9 @@ use hobel_kit::{EmptyState, Kit};
 use super::glyphs;
 use super::{margins, viewport};
 use crate::State;
-use crate::model::{Book, CollectionKind, Route, fmt_duration_short, fmt_hms};
+use crate::model::{
+    Book, CollectionKind, Contributor, Route, SeriesEntry, fmt_duration_short, fmt_hms,
+};
 use crate::sources::SourceKind;
 use crate::state::ActiveDialog;
 use crate::state::download_manager::DownloadStatus;
@@ -154,27 +156,27 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
             )
     });
 
-    let credits = (!book.author.is_empty() || !book.narrator.is_empty()).then(|| {
-        let author = (!book.author.is_empty()).then(|| {
-            let name = book.author.trim().to_owned();
-            credit(
+    let authors = book.author_entries();
+    let narrators = book.narrator_entries();
+    let credits = (!authors.is_empty() || !narrators.is_empty()).then(|| {
+        let author = (!authors.is_empty()).then(|| {
+            credit_links(
                 crate::t!("book.by_upper"),
                 "detail-author-link",
-                &book.author,
+                &authors,
                 link_blue,
                 k,
-                move |s| s.open_author(name.clone()),
+                State::open_author,
             )
         });
-        let narrator = (!book.narrator.is_empty()).then(|| {
-            let name = book.narrator.trim().to_owned();
-            credit(
+        let narrator = (!narrators.is_empty()).then(|| {
+            credit_links(
                 crate::t!("book.narrated_by_upper"),
                 "detail-narrator-link",
-                &book.narrator,
+                &narrators,
                 link_blue,
                 k,
-                move |s| s.open_narrator(name.clone()),
+                State::open_narrator,
             )
         });
         let mut r = row().w_full().max_w(460.0).items_start().gap(12.0).py(4.0);
@@ -195,12 +197,14 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         }
         r
     });
+    let series_entries = book.series_entries_resolved();
 
     let cover = cover_art(book, pixels, cover_size, k)
         .matched(format!("cover-{id}"))
         .matched_in_place();
 
-    let hero_top_pad = top_inset + if compact { 68.0 } else { 72.0 };
+    let _ = top_inset;
+    let hero_top_pad = if compact { 16.0 } else { 24.0 };
     let hero = if compact {
         let mut info = col().w_full().items_center().gap(6.0);
         info = info.child(
@@ -208,15 +212,8 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                 .w_full()
                 .align(Align::Center),
         );
-        if !book.series.is_empty() {
-            info = info.child(
-                text(book.series.clone())
-                    .font(ts(16.0, 500.0).leading(21.0))
-                    .color(k.c.text_base.alpha(0.88))
-                    .w_full()
-                    .align(Align::Center)
-                    .wrap(),
-            );
+        if let Some(links) = series_links(&series_entries, true, link_blue, k) {
+            info = info.child(links);
         }
         if !meta_line.is_empty() {
             info = info.child(
@@ -248,12 +245,8 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
     } else {
         let mut info = col().grow(1.0).min_w(0.0).gap(8.0);
         info = info.child(heading(book.title.clone(), 34.0, k));
-        if !book.series.is_empty() {
-            info = info.child(
-                text(book.series.clone())
-                    .font(ts(17.0, 500.0).leading(22.0))
-                    .color(k.c.text_base.alpha(0.88)),
-            );
+        if let Some(links) = series_links(&series_entries, false, link_blue, k) {
+            info = info.child(links);
         }
         if !meta_line.is_empty() {
             info = info.child(
@@ -354,10 +347,10 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         );
     }
 
-    if !book.genres.is_empty() {
+    let genres = book.genre_entries();
+    if !genres.is_empty() {
         about = about.child(row().w_full().pt(6.0).gap(8.0).flex_wrap().children(
-            book.genres.iter().enumerate().map(|(i, genre)| {
-                let g = genre.clone();
+            genres.into_iter().enumerate().map(|(i, g)| {
                 k.focus_ring(
                     k.interactive(
                         row()
@@ -482,6 +475,115 @@ fn credit(
                 -2.0,
             ),
         )
+}
+
+fn credit_links(
+    label: &str,
+    base_key: &str,
+    entries: &[Contributor],
+    color: Color,
+    k: &Kit,
+    open: fn(&mut State, String),
+) -> El {
+    if entries.len() == 1 {
+        let name = entries[0].name.clone();
+        return credit(label, base_key, &entries[0].name, color, k, move |s| {
+            open(s, name.clone())
+        });
+    }
+    let links = entries.iter().enumerate().map(|(i, entry)| {
+        let key = if i == 0 {
+            base_key.to_owned()
+        } else {
+            format!("{base_key}-{i}")
+        };
+        let name = entry.name.clone();
+        let label_name = name.clone();
+        k.focus_ring(
+            k.interactive(
+                row()
+                    .key(key)
+                    .min_w(44.0)
+                    .min_h(44.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .center()
+                    .radius(8.0)
+                    .role("link")
+                    .label(label_name.clone())
+                    .cursor(Cursor::Pointer)
+                    .child(
+                        text(label_name)
+                            .font(ts(15.5, 650.0).leading(20.0))
+                            .color(color)
+                            .align(Align::Center)
+                            .wrap()
+                            .max_lines(2)
+                            .a11y_hidden(),
+                    )
+                    .on_press(move |s: &mut State| open(s, name.clone())),
+            ),
+            2.0,
+            -2.0,
+        )
+    });
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .gap(4.0)
+        .child(
+            text(label.to_string())
+                .font(ts(11.5, 650.0).leading(15.0).tracking(0.6))
+                .color(k.c.text_muted)
+                .a11y_hidden(),
+        )
+        .child(row().w_full().center().flex_wrap().gap(6.0).children(links))
+}
+
+fn series_links(entries: &[SeriesEntry], centered: bool, color: Color, k: &Kit) -> Option<El> {
+    if entries.is_empty() {
+        return None;
+    }
+    let font_size = if centered { 16.0 } else { 17.0 };
+    let mut list = row().w_full().flex_wrap().gap(6.0);
+    if centered {
+        list = list.center();
+    } else {
+        list = list.items_center();
+    }
+    Some(list.children(entries.iter().enumerate().map(|(i, entry)| {
+        let label = entry.display_label();
+        let target = entry.name.clone();
+        k.focus_ring(
+            k.interactive(
+                row()
+                    .key(format!("detail-series-{i}"))
+                    .min_w(44.0)
+                    .min_h(44.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .center()
+                    .radius(8.0)
+                    .role("link")
+                    .label(label.clone())
+                    .cursor(Cursor::Pointer)
+                    .child(
+                        text(label)
+                            .font(ts(font_size, 600.0).leading(21.0))
+                            .color(color)
+                            .wrap()
+                            .max_lines(2)
+                            .a11y_hidden(),
+                    )
+                    .on_press(move |s: &mut State| {
+                        s.open_route(Route::Collection(CollectionKind::Series(target.clone())));
+                    }),
+            ),
+            2.0,
+            -2.0,
+        )
+    })))
 }
 
 fn outlined_action_pill(
@@ -644,40 +746,177 @@ fn fmt_hms_padded(seconds: f64) -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
-/// The book page's download button: start, progress (tap cancels), or done (tap opens the
-/// book menu, which removes it). `None` for books that are already on the device.
+/// The book page's download control: start, live progress with explicit Cancel, Retry on
+/// failure, or Downloaded with explicit Manage. `None` for books already on the device.
 fn download_pill(s: &State, id: &str, k: &Kit) -> Option<El> {
     let id = id.to_owned();
-    let pill = match s.download_status(&id) {
-        DownloadStatus::Unavailable => return None,
-        DownloadStatus::NotDownloaded => outlined_action_pill(
+    match s.download_status(&id) {
+        DownloadStatus::Unavailable => None,
+        DownloadStatus::NotDownloaded => Some(outlined_action_pill(
             "detail-download",
             crate::t!("download.download"),
             Some(&hobel_icons::DOWNLOAD),
             k,
             move |s, tx| s.download_book(id.clone(), tx),
-        ),
-        DownloadStatus::Waiting => outlined_action_pill(
-            "detail-download",
-            crate::t!("download.waiting"),
-            Some(&hobel_icons::CLOUD_DOWNLOAD),
+        )),
+        DownloadStatus::Preparing => Some(download_status_pill(
+            &id,
+            crate::t!("download.preparing").to_owned(),
+            &hobel_icons::CLOUD_DOWNLOAD,
+            false,
             k,
-            move |s, tx| s.remove_download(&id, tx),
-        ),
-        DownloadStatus::Downloading(share) => outlined_action_pill(
-            "detail-download",
-            &crate::tf!("download.downloading", "percent" => (share * 100.0).floor() as u32),
-            Some(&hobel_icons::CLOUD_DOWNLOAD),
+        )),
+        DownloadStatus::Queued => Some(download_status_pill(
+            &id,
+            crate::t!("download.queued").to_owned(),
+            &hobel_icons::CLOUD_DOWNLOAD,
+            false,
             k,
-            move |s, tx| s.remove_download(&id, tx),
-        ),
-        DownloadStatus::Downloaded => outlined_action_pill(
-            "detail-download",
-            crate::t!("download.downloaded"),
-            Some(&hobel_icons::CHECK_CIRCLE_2),
+        )),
+        DownloadStatus::WaitingForWifi => Some(download_status_pill(
+            &id,
+            crate::t!("download.waiting_wifi").to_owned(),
+            &hobel_icons::CLOUD_OFF,
+            false,
             k,
-            move |s, _| s.active_dialog = Some(ActiveDialog::BookMenu(id.clone())),
+        )),
+        DownloadStatus::Downloading(share) => {
+            let label = match share {
+                Some(share) => crate::tf!(
+                    "download.downloading",
+                    "percent" => (share * 100.0).clamp(0.0, 100.0).round() as u32
+                ),
+                None => crate::t!("download.downloading_unknown").to_owned(),
+            };
+            Some(download_status_pill(
+                &id,
+                label,
+                &hobel_icons::CLOUD_DOWNLOAD,
+                false,
+                k,
+            ))
+        }
+        DownloadStatus::Failed => Some(download_status_pill(
+            &id,
+            crate::t!("download.failed").to_owned(),
+            &hobel_icons::CLOUD_OFF,
+            true,
+            k,
+        )),
+        DownloadStatus::Downloaded => {
+            let manage_id = id.clone();
+            Some(
+                row()
+                    .w_full()
+                    .min_h(52.0)
+                    .px(16.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(999.0)
+                    .border(1.25, k.c.border_strong)
+                    .child(
+                        icon(&hobel_icons::CHECK_CIRCLE_2, 18.0)
+                            .color(k.c.text_accent)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        text(crate::t!("download.downloaded"))
+                            .font(ts(15.0, 650.0).leading(20.0))
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    )
+                    .child(pill_chip_action(
+                        "detail-download",
+                        crate::t!("download.manage"),
+                        crate::t!("download.manage"),
+                        k,
+                        move |s, _| {
+                            s.active_dialog = Some(ActiveDialog::BookMenu(manage_id.clone()))
+                        },
+                    )),
+            )
+        }
+    }
+}
+
+fn download_status_pill(
+    id: &str,
+    status_label: String,
+    symbol: &'static hobel::Icon,
+    failed: bool,
+    k: &Kit,
+) -> El {
+    let cancel_id = id.to_owned();
+    let retry_id = id.to_owned();
+    let mut bar = row()
+        .w_full()
+        .min_h(52.0)
+        .px(16.0)
+        .py(4.0)
+        .gap(8.0)
+        .center_y()
+        .radius(999.0)
+        .border(1.25, k.c.border_strong)
+        .child(icon(symbol, 18.0).color(k.c.text_base).a11y_hidden())
+        .child(
+            text(status_label)
+                .role("status")
+                .font(ts(14.5, 650.0).leading(19.0))
+                .font_features([(*b"tnum", 1)])
+                .color(k.c.text_base)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        );
+    if failed {
+        bar = bar.child(pill_chip_action(
+            "detail-download-retry",
+            crate::t!("download.retry"),
+            crate::t!("download.retry"),
+            k,
+            move |s, tx| s.retry_download(&retry_id, tx),
+        ));
+    }
+    bar.child(pill_chip_action(
+        "detail-download-cancel",
+        crate::t!("app.cancel"),
+        crate::t!("download.cancel"),
+        k,
+        move |s, tx| s.remove_download(&cancel_id, tx),
+    ))
+}
+
+fn pill_chip_action(
+    key: &str,
+    visible_label: &str,
+    a11y_label: &str,
+    k: &Kit,
+    f: impl Fn(&mut State, &mut hobel::Tx) + 'static,
+) -> El {
+    k.focus_ring(
+        k.interactive(
+            row()
+                .key(key)
+                .min_h(44.0)
+                .min_w(44.0)
+                .px(12.0)
+                .center()
+                .radius(999.0)
+                .fill(k.c.layer_02)
+                .role("button")
+                .label(a11y_label)
+                .cursor(Cursor::Pointer)
+                .child(
+                    text(visible_label.to_string())
+                        .font(ts(13.5, 650.0).leading(17.0))
+                        .color(k.c.text_base)
+                        .a11y_hidden(),
+                )
+                .on_press_tx(f),
         ),
-    };
-    Some(pill)
+        2.0,
+        -2.0,
+    )
 }

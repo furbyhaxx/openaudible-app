@@ -57,7 +57,7 @@ base64 = "0.22"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "RequestInit", "Headers", "Response", "RequestRedirect", "Storage", "AbortSignal"] }
+web-sys = { version = "0.3", features = ["Window", "RequestInit", "Headers", "Response", "RequestRedirect", "Storage", "AbortSignal", "AbortController"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]

@@ -12,8 +12,14 @@ pub struct Book {
     pub title: String,
     pub author: String,
     pub narrator: String,
+    #[serde(default)]
+    pub authors: Vec<Contributor>,
+    #[serde(default)]
+    pub narrators: Vec<Contributor>,
     pub description: String,
     pub series: String,
+    #[serde(default)]
+    pub series_entries: Vec<SeriesEntry>,
     pub genres: Vec<String>,
     pub year: String,
     /// Book language from explicit metadata, or empty when unknown.
@@ -70,11 +76,20 @@ impl Book {
     }
 
     pub fn series_base(&self) -> Option<&str> {
+        if let Some(first) = self
+            .series_entries
+            .iter()
+            .find(|s| !s.name.trim().is_empty())
+        {
+            return Some(first.name.trim());
+        }
         let trimmed = self.series.trim();
         if trimmed.is_empty() {
             return None;
         }
-        Some(trimmed.split(" #").next().unwrap_or(trimmed).trim())
+        let first = trimmed.split(',').next().unwrap_or(trimmed).trim();
+        let base = first.split(" #").next().unwrap_or(first).trim();
+        (!base.is_empty()).then_some(base)
     }
 
     pub fn matches(&self, query: &str) -> bool {
@@ -110,13 +125,7 @@ pub struct CustomList {
     pub book_ids: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default)]
-pub struct ListeningStats {
-    pub total_minutes: u64,
-    pub streak_days: u32,
-    pub sessions: u32,
-}
+pub use crate::stats::{CalendarDate, DayStats, ListeningSession, ListeningStats, SessionCursor};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +140,8 @@ pub struct AuthSession {
     pub server: String,
     pub username: String,
     pub(crate) token: String,
+    #[serde(default)]
+    pub is_admin: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -465,8 +476,10 @@ pub enum Route {
     BookDetail(String),
     Series,
     Authors,
+    Narrators,
     Genres,
     Collection(CollectionKind),
+    ServerAdmin(String),
 }
 
 /// A list that can be shown as rows or as cards. The choice is remembered per surface.
@@ -475,6 +488,7 @@ pub enum ListSurface {
     Books,
     Series,
     Authors,
+    Narrators,
     Genres,
     Collection,
     Search,
@@ -524,9 +538,9 @@ pub fn fmt_bytes(bytes: u64) -> String {
     const MB: f64 = 1_000_000.0;
     let mb = bytes as f64 / MB;
     if mb >= 1000.0 {
-        format!("{:.1} GB", mb / 1000.0)
+        format!("{:.1}\u{00A0}GB", mb / 1000.0)
     } else {
-        format!("{mb:.0} MB")
+        format!("{mb:.0}\u{00A0}MB")
     }
 }
 
@@ -545,7 +559,10 @@ pub use demo::demo_books;
 
 #[path = "model_facets.rs"]
 mod facets;
-pub use facets::{FacetKind, Facets, fold_text, now_ms, people};
+pub use facets::{
+    Contributor, FacetKind, Facets, SeriesEntry, compare_series_books, fold_text, now_ms,
+    parse_series_string, people,
+};
 
 /// A search text split into folded words; a book matches when every word occurs in one of
 /// its searchable fields.

@@ -134,6 +134,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
     // 4. Dive deeper into your library
     let series_count = s.series_groups().len();
     let authors_count = s.author_groups().len();
+    let narrators_count = s.narrator_groups().len();
     let genres_count = s.genre_groups().len();
     let lists_count = s.custom_lists.len();
 
@@ -164,6 +165,14 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             &hobel_icons::USER,
             k,
             |s| s.open_route(Route::Authors),
+        ))
+        .child(nav_card_row(
+            "deep-narrators",
+            crate::t!("library.narrators"),
+            Some(crate::tp!("count.narrators", narrators_count)),
+            &hobel_icons::HEADPHONES,
+            k,
+            |s| s.open_route(Route::Narrators),
         ))
         .child(nav_card_row(
             "deep-genres",

@@ -14,7 +14,7 @@ Use an audiobook library. Podcast playback and ebook reading are not supported y
 
 On Android, use the media notification to pause or resume. The app pauses when Android reports an audio route disconnect. Secure-lock playback and physical headset disconnects still need device verification.
 
-Tap **Download** on a book from an Audiobookshelf server to listen without internet. While a book streams, OpenAudible keeps the playing and the next track on the device (up to 1 GB); Profile › Downloads shows the space used and can clear it. A book that is both in a local folder and on a server shows once and plays from the local files.
+Tap **Download** on a server book to keep it offline. On Linux and Android, Profile separates downloads from the temporary listening cache. Clearing the cache leaves pinned books intact. Streaming caches the current and next file within a 1 GB budget. If the same book is in a local folder and on a server, it appears once and plays from the local files.
 
 For server books, OpenAudible checks your place when you return to the player and before playback. If another device changed it, choose **Continue** for its position or **Stay** for yours. The app saves your place when you leave or close it. Offline saves survive a restart and sync when you reconnect.
 
@@ -22,7 +22,15 @@ Turn off **Profile › Progress sync › Sync listening progress** to keep posit
 
 On Android, long-press the app icon for recent listening shortcuts. They use `openaudible://play?book=<id>` and only work for books available in the current library. On Android 12 and newer, **Wallpaper colors** under Profile › Appearance uses colors from your wallpaper.
 
-Use **Sign out** to forget a login while keeping the source and unsent positions. **Sign in again** reconnects that account. **Remove** also deletes the source’s saved progress and downloaded files. Bookmarks and lists are stored locally. Progress sync does not upload clip edits or report listening time.
+Use **Sign out** to forget a login while keeping the source and unsent positions. **Sign in again** reconnects that account. **Remove** also deletes the source’s saved progress and downloaded files.
+
+## Playback and sharing
+
+- In Book Options, hide a title from Continue on this device without changing its position. Use the same menu to show it again. **Reset progress** asks before returning to zero. Clips stay in place.
+- Progress sync reports listening sessions to Audiobookshelf. Profile shows listening time, sessions and day streaks measured on this device. In Clips, enable **Sync clips with Audiobookshelf** separately to share times and titles across devices. Notes stay local.
+- File skips follow physical files. Chapter skips follow the book’s chapter list. Extend a running sleep timer manually, or enable motion reset on a supported browser. Extending during fade restores volume.
+- **Share** offers a private link that requires sign-in. Anyone with a public share or RSS link can access its contents. Check expiry and download access before sharing. Revoke the link when you no longer want it to work.
+- In Profile, **Manage server** opens the actions allowed by your account. Review metadata changes before saving. If the server copy changed, reload it before editing again. Uploads and library changes affect the server, unlike removing a source from this device.
 
 ## Build and run
 

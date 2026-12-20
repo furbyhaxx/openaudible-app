@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hobel::{MediaControls, Player, PlayerState, Waker};
 
-use crate::api::{Client, PlaySession};
+use crate::api::{AudioTrack, Client, PlaySession};
 use crate::local::LocalTrack;
 use crate::model::{Book, Bookmark, SleepTimer};
 
@@ -17,10 +17,15 @@ use crate::model::{Book, Bookmark, SleepTimer};
 mod local;
 #[path = "player_media.rs"]
 mod media;
+#[path = "player_sleep.rs"]
+mod sleep;
 
 pub use local::{local_track_at, resolve_local_track_path};
 pub(crate) use media::listened_secs;
-use media::{PollOutcome, live_position, poll_player, track_at, track_position};
+use media::{PollOutcome, live_position, poll_player, track_at, track_at_list, track_position};
+pub use sleep::{
+    MotionCapability, SLEEP_EXTEND_OPTIONS, SLEEP_FADE_SECS, SLEEP_NEAR_EXPIRY_SECS, SleepSettings,
+};
 
 pub const RATES: [f32; 6] = [0.7, 1.0, 1.2, 1.5, 1.7, 2.0];
 pub const MIN_RATE: f32 = 0.5;
@@ -42,6 +47,12 @@ pub(super) enum Source {
         track: usize,
         player: Player,
     },
+    PublicStream {
+        tracks: Vec<AudioTrack>,
+        cookie: Option<String>,
+        track: usize,
+        player: Player,
+    },
     Local {
         tracks: Vec<LocalTrack>,
         track: usize,
@@ -55,21 +66,64 @@ enum Transport {
 }
 
 #[derive(Clone, Copy)]
-enum Timer {
+pub(super) enum Timer {
     Off,
     Minutes { minutes: u32, due: f64 },
     Chapters { count: u32, end: f64 },
     Book { end: f64 },
 }
 
+#[derive(Default)]
+struct ListenTracker {
+    anchor: Option<(f64, f64)>,
+    banked_wall: f64,
+    pending_secs: f64,
+}
+
+impl ListenTracker {
+    fn bank(&mut self, position: f64, rate: f32) {
+        if let Some((_, last_pos)) = &mut self.anchor {
+            let advance = (position - *last_pos).max(0.0);
+            self.banked_wall += advance / f64::from(rate.max(0.1));
+            *last_pos = position;
+        }
+    }
+
+    fn commit(&mut self, now: f64, position: f64, rate: f32, playing: bool) {
+        if let Some((last_clock, last_pos)) = self.anchor {
+            let elapsed = now - last_clock;
+            if elapsed.is_finite() && elapsed > 0.0 {
+                let tail = (position - last_pos).max(0.0) / f64::from(rate.max(0.1));
+                let played = self.banked_wall + tail;
+                let delta = if played.is_finite() && played > 0.0 && played <= elapsed * 1.25 + 1.0
+                {
+                    played.min(elapsed)
+                } else {
+                    0.0
+                };
+                self.pending_secs += delta;
+                self.banked_wall = 0.0;
+                self.anchor = playing.then_some((now, position));
+            } else if !playing {
+                self.banked_wall = 0.0;
+                self.anchor = None;
+            }
+        } else if playing && now.is_finite() {
+            self.banked_wall = 0.0;
+            self.anchor = Some((now, position));
+        }
+    }
+}
+
 pub(super) struct Active {
     pub(super) book: Book,
     pub(super) source: Source,
     transport: Transport,
-    timer: Timer,
+    pub(super) timer: Timer,
     pub(super) position: f64,
     pub(super) last_chapter: Option<usize>,
     pub(super) artwork: Option<Vec<u8>>,
+    listen: ListenTracker,
 }
 
 /// What one poll changed: the play state, sleep timer, chapter or error (`status`), whether
@@ -86,6 +140,8 @@ pub struct Tick {
 /// ends playback on time. Frames are not drawn on a locked screen.
 #[cfg(not(target_arch = "wasm32"))]
 const TIMER_INTERVAL_MS: u64 = 500;
+#[cfg(not(target_arch = "wasm32"))]
+const FADE_INTERVAL_MS: u64 = 200;
 
 /// How often it asks while only playing: position, chapter and the progress checkpoints
 /// keep moving with the screen off, bounded well below the five-second listening cap.
@@ -95,7 +151,7 @@ const CHECKPOINT_INTERVAL_MS: u64 = 2_000;
 pub struct PlaybackController {
     pub(super) active: Option<Active>,
     pub(super) controls: MediaControls,
-    wake: Option<Waker>,
+    pub(super) wake: Option<Waker>,
     /// Alive while the background clock thread should keep polling; dropping it stops the
     /// thread. Holds the interval in milliseconds to wait between polls.
     watchdog: Option<Arc<AtomicU64>>,
@@ -104,9 +160,13 @@ pub struct PlaybackController {
     pub error: Option<String>,
     failed_track: Option<LocalTrack>,
     /// The clock reading of the latest poll or timer change, so a view can show time left.
-    clock: f64,
+    pub(super) clock: f64,
     /// Downloaded and cached server tracks; a stored track plays from disk instead of the network.
     pub(crate) files: crate::downloads::Store,
+    pub(super) sleep_settings: SleepSettings,
+    motion: sleep::MotionController,
+    pub(super) ducked: bool,
+    pub(super) volume: f32,
 }
 
 impl Default for PlaybackController {
@@ -122,6 +182,10 @@ impl Default for PlaybackController {
             failed_track: None,
             clock: 0.0,
             files: crate::downloads::Store::default(),
+            sleep_settings: SleepSettings::default(),
+            motion: sleep::MotionController::default(),
+            ducked: false,
+            volume: 1.0,
         }
     }
 }
@@ -144,6 +208,23 @@ impl PlaybackController {
 
     pub fn position(&self) -> f64 {
         self.active.as_ref().map_or(0.0, |active| active.position)
+    }
+
+    pub(crate) fn last_clock(&self) -> f64 {
+        self.clock
+    }
+
+    pub(crate) fn take_listened(&mut self, now: f64) -> f64 {
+        self.sync_clock();
+        let playing = self.is_playing();
+        let rate = self.rate;
+        let Some(active) = &mut self.active else {
+            return 0.0;
+        };
+        if now.is_finite() {
+            active.listen.commit(now, active.position, rate, playing);
+        }
+        std::mem::take(&mut active.listen.pending_secs)
     }
 
     pub fn is_playing(&self) -> bool {
@@ -191,6 +272,117 @@ impl PlaybackController {
         }
     }
 
+    pub fn chapter_count(&self) -> usize {
+        self.active
+            .as_ref()
+            .map_or(0, |active| active.book.chapters.len())
+    }
+
+    pub fn can_prev_chapter(&self) -> bool {
+        self.chapter_count() > 0
+    }
+
+    pub fn can_next_chapter(&self) -> bool {
+        let count = self.chapter_count();
+        count > 0 && self.chapter_index().is_none_or(|i| i + 1 < count)
+    }
+
+    pub fn track_count(&self) -> usize {
+        match self.active.as_ref().map(|active| &active.source) {
+            Some(Source::Live { session, .. }) => session.audio_tracks.len(),
+            Some(Source::PublicStream { tracks, .. }) => tracks.len(),
+            Some(Source::Local { tracks, .. }) => tracks.len(),
+            _ => 0,
+        }
+    }
+
+    pub fn track_index(&self) -> Option<usize> {
+        let active = self.active.as_ref()?;
+        match &active.source {
+            Source::Live { session, .. } if !session.audio_tracks.is_empty() => {
+                Some(track_at(session, active.position))
+            }
+            Source::PublicStream { tracks, .. } if !tracks.is_empty() => {
+                Some(track_at_list(tracks, active.position))
+            }
+            Source::Local { tracks, .. } if !tracks.is_empty() => {
+                Some(local_track_at(tracks, active.position))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn track_bounds(&self) -> Option<(f64, f64)> {
+        let active = self.active.as_ref()?;
+        match &active.source {
+            Source::Live {
+                session:
+                    PlaySession {
+                        audio_tracks: tracks,
+                        ..
+                    },
+                ..
+            }
+            | Source::PublicStream { tracks, .. } => {
+                let idx = track_at_list(tracks, active.position);
+                let t = tracks.get(idx)?;
+                let end = if t.duration > 0.0 {
+                    t.start_offset + t.duration
+                } else {
+                    tracks
+                        .get(idx + 1)
+                        .map_or(active.book.duration, |next| next.start_offset)
+                };
+                Some((t.start_offset, end.max(t.start_offset)))
+            }
+            Source::Local { tracks, .. } => {
+                let idx = local_track_at(tracks, active.position);
+                let t = tracks.get(idx)?;
+                let end = if t.duration > 0.0 {
+                    t.start_offset + t.duration
+                } else {
+                    tracks
+                        .get(idx + 1)
+                        .map_or(active.book.duration, |next| next.start_offset)
+                };
+                Some((t.start_offset, end.max(t.start_offset)))
+            }
+            Source::Demo => None,
+        }
+    }
+
+    pub fn track_start(&self, index: usize) -> Option<f64> {
+        let active = self.active.as_ref()?;
+        match &active.source {
+            Source::PublicStream { tracks, .. } => {
+                tracks.get(index).map(|track| track.start_offset)
+            }
+            Source::Live { session, .. } => session
+                .audio_tracks
+                .get(index)
+                .map(|track| track.start_offset),
+            Source::Local { tracks, .. } => tracks.get(index).map(|track| track.start_offset),
+            Source::Demo => None,
+        }
+    }
+
+    pub fn can_prev_track(&self) -> bool {
+        if self.track_count() <= 1 {
+            return false;
+        }
+        self.track_index().is_some_and(|idx| {
+            idx > 0
+                || self
+                    .track_bounds()
+                    .is_some_and(|(start, _)| self.position() > start + 0.5)
+        })
+    }
+
+    pub fn can_next_track(&self) -> bool {
+        let count = self.track_count();
+        count > 1 && self.track_index().is_some_and(|idx| idx + 1 < count)
+    }
+
     pub fn chapter_index(&self) -> Option<usize> {
         self.active
             .as_ref()
@@ -215,6 +407,16 @@ impl PlaybackController {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn active_track(&self) -> Option<(&str, usize)> {
+        let active = self.active.as_ref()?;
+        let track = match &active.source {
+            Source::Demo | Source::PublicStream { .. } => return None,
+            Source::Live { track, .. } | Source::Local { track, .. } => *track,
+        };
+        Some((&active.book.id, track))
+    }
+
     /// Moves the playing stream onto its just-downloaded file at the same position, so the
     /// rest of the track no longer depends on the network. Returns whether it switched.
     pub fn adopt_cached(&mut self, book_id: &str, track_index: usize) -> bool {
@@ -228,10 +430,16 @@ impl PlaybackController {
         if active.book.id != book_id || *track != track_index {
             return false;
         }
+        if !self.files.matches_session(book_id, &session.audio_tracks) {
+            return false;
+        }
+        let Some(track_meta) = session.audio_tracks.get(track_index) else {
+            return false;
+        };
         let Some(path) = self.files.cached_track(book_id, track_index) else {
             return false;
         };
-        let offset = session.audio_tracks[track_index].start_offset;
+        let offset = track_meta.start_offset;
         let playing = self.is_playing();
         let position = self.position();
         let Ok(replacement) =
@@ -292,6 +500,40 @@ impl PlaybackController {
         Ok(())
     }
 
+    /// Plays an unauthenticated public share or RSS stream without any account Authorization header.
+    pub fn play_public_stream(
+        &mut self,
+        book: Book,
+        tracks: Vec<AudioTrack>,
+        cookie: Option<String>,
+        position: Option<f64>,
+        now: f64,
+    ) -> Result<(), crate::api::Error> {
+        if tracks.is_empty() {
+            return Err(crate::api::Error::from(
+                "This stream has no playable audio tracks.".to_owned(),
+            ));
+        }
+        let position = position
+            .unwrap_or_else(|| resume_position(&book))
+            .clamp(0.0, book.duration.max(0.0));
+        let track = track_at_list(&tracks, position);
+        let player = self.open_public_track(&tracks[track], cookie.as_deref(), position)?;
+        self.activate(
+            book,
+            Source::PublicStream {
+                tracks,
+                cookie,
+                track,
+                player,
+            },
+            position,
+            now,
+            true,
+        );
+        Ok(())
+    }
+
     pub fn play_local_book(
         &mut self,
         book: Book,
@@ -325,6 +567,7 @@ impl PlaybackController {
     }
 
     fn activate(&mut self, book: Book, source: Source, position: f64, now: f64, play: bool) {
+        self.clock = now;
         self.error = None;
         self.failed_track = None;
         // A clock timer belongs to the listener, not to one book, so it survives the queue
@@ -352,32 +595,40 @@ impl PlaybackController {
             timer,
             artwork,
             last_chapter: None,
+            listen: ListenTracker::default(),
         });
         if play {
             self.play(now);
         }
+        self.apply_volume();
         self.publish_metadata();
+        self.sync_motion_listener();
         self.sync_watchdog();
     }
 
     /// Keeps a background thread asking for polls while playback runs: a locked screen draws
     /// no frames, so without it timers, chapter changes and progress checkpoints would only
     /// happen once the screen is unlocked. The thread ends when playback pauses.
-    fn sync_watchdog(&mut self) {
+    pub(super) fn sync_watchdog(&mut self) {
         if !self.is_playing() {
             self.watchdog = None;
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let interval = if self
-                .active
-                .as_ref()
-                .is_some_and(|active| !matches!(active.timer, Timer::Off))
-            {
-                TIMER_INTERVAL_MS
-            } else {
-                CHECKPOINT_INTERVAL_MS
+            let interval = match self.active.as_ref().map(|a| a.timer) {
+                Some(Timer::Off) | None => CHECKPOINT_INTERVAL_MS,
+                Some(_) => {
+                    let fading_soon = self.sleep_settings.fade_out
+                        && self
+                            .sleep_timer_remaining()
+                            .is_some_and(|rem| rem <= SLEEP_FADE_SECS + 1.0);
+                    if fading_soon {
+                        FADE_INTERVAL_MS
+                    } else {
+                        TIMER_INTERVAL_MS
+                    }
+                }
             };
             if let Some(clock) = &self.watchdog {
                 clock.store(interval, Ordering::Relaxed);
@@ -426,6 +677,8 @@ impl PlaybackController {
         self.error = None;
         self.watchdog = None;
         self.controls.stop();
+        self.apply_volume();
+        self.sync_motion_listener();
     }
 
     pub fn toggle_play(&mut self, now: f64) {
@@ -440,23 +693,35 @@ impl PlaybackController {
         if self.is_playing() || self.active.is_none() {
             return;
         }
+        self.clock = now;
         if self
             .book()
             .is_some_and(|book| book.duration > 0.0 && self.position() >= book.duration)
         {
             self.seek(0.0);
         }
+        let rate = self.rate;
         if let Some(active) = &mut self.active {
+            if active.listen.anchor.is_some() {
+                active.listen.commit(now, active.position, rate, false);
+            }
             if let Some(player) = active.source.player() {
                 player.play();
             }
             active.transport = Transport::Playing { clock: now };
+            if now.is_finite() {
+                active.listen.banked_wall = 0.0;
+                active.listen.anchor = Some((now, active.position));
+            }
         }
         self.publish_status();
         self.sync_watchdog();
+        self.apply_volume();
+        self.sync_motion_listener();
     }
 
     pub fn pause(&mut self) {
+        let rate = self.rate;
         if let Some(active) = &mut self.active {
             if let Some(player) = active.source.player() {
                 if !player.is_seeking() && matches!(player.state(), PlayerState::Playing) {
@@ -466,9 +731,14 @@ impl PlaybackController {
                 }
                 player.pause();
             }
+            if matches!(active.transport, Transport::Playing { .. }) {
+                active.listen.bank(active.position, rate);
+            }
             active.transport = Transport::Paused;
             self.publish_status();
             self.sync_watchdog();
+            self.apply_volume();
+            self.sync_motion_listener();
         }
     }
 
@@ -521,6 +791,26 @@ impl PlaybackController {
                     }
                 }
             }
+            Source::PublicStream {
+                tracks,
+                cookie,
+                track,
+                player,
+            } => {
+                let next = track_at_list(tracks, position);
+                if next == *track {
+                    player.seek((position - tracks[next].start_offset).max(0.0));
+                    None
+                } else {
+                    match self.open_public_track(&tracks[next], cookie.as_deref(), position) {
+                        Ok(player) => Some((next, player)),
+                        Err(error) => {
+                            self.error = Some(error.to_string());
+                            return;
+                        }
+                    }
+                }
+            }
             Source::Demo => None,
         };
         let active = self.active.as_mut().expect("active playback");
@@ -529,11 +819,19 @@ impl PlaybackController {
                 replacement.play();
             }
             match &mut active.source {
-                Source::Live { track, player, .. } | Source::Local { track, player, .. } => {
+                Source::Live { track, player, .. }
+                | Source::PublicStream { track, player, .. }
+                | Source::Local { track, player, .. } => {
                     *track = next;
                     *player = replacement;
                 }
                 Source::Demo => {}
+            }
+        }
+        if playing {
+            active.listen.bank(active.position, self.rate);
+            if let Some((_, last_pos)) = &mut active.listen.anchor {
+                *last_pos = position;
             }
         }
         active.position = position;
@@ -561,6 +859,13 @@ impl PlaybackController {
 
     pub fn set_rate(&mut self, rate: f32) {
         let rate = normalize_rate(rate);
+        if self.is_playing() {
+            self.sync_clock();
+            let old_rate = self.rate;
+            if let Some(active) = &mut self.active {
+                active.listen.bank(active.position, old_rate);
+            }
+        }
         self.rate = rate;
         if let Some(player) = self.active.as_ref().and_then(|a| a.source.player()) {
             player.set_rate(rate);
@@ -571,6 +876,41 @@ impl PlaybackController {
     pub fn jump_to_chapter(&mut self, index: usize) {
         if let Some(chapter) = self.book().and_then(|book| book.chapters.get(index)) {
             self.seek(chapter.start);
+        }
+    }
+
+    pub fn prev_chapter(&mut self) {
+        self.sync_clock();
+        let idx = self.chapter_index().unwrap_or(0).saturating_sub(1);
+        self.jump_to_chapter(idx);
+    }
+
+    pub fn next_chapter(&mut self) {
+        self.sync_clock();
+        let next = self.chapter_index().map_or(0, |i| i + 1);
+        self.jump_to_chapter(next);
+    }
+
+    pub fn jump_to_track(&mut self, index: usize) {
+        self.sync_clock();
+        if let Some(start) = self.track_start(index) {
+            self.seek(start);
+        }
+    }
+
+    pub fn prev_track(&mut self) {
+        self.sync_clock();
+        if let Some(idx) = self.track_index() {
+            self.jump_to_track(idx.saturating_sub(1));
+        }
+    }
+
+    pub fn next_track(&mut self) {
+        self.sync_clock();
+        if let Some(idx) = self.track_index()
+            && idx + 1 < self.track_count()
+        {
+            self.jump_to_track(idx + 1);
         }
     }
 
@@ -606,6 +946,8 @@ impl PlaybackController {
             };
         }
         self.sync_watchdog();
+        self.apply_volume();
+        self.sync_motion_listener();
     }
 
     pub fn add_bookmark(
@@ -646,7 +988,29 @@ impl PlaybackController {
     pub fn next_wake(&self, now: f64, visible: bool) -> Option<f64> {
         let active = self.active.as_ref()?;
         let timer = match active.timer {
-            Timer::Minutes { due, .. } => Some(due),
+            Timer::Minutes { due, .. } => {
+                if self.sleep_settings.fade_out && self.is_playing() {
+                    let fade_start = due - SLEEP_FADE_SECS;
+                    if now >= fade_start {
+                        Some((now + 0.2).min(due))
+                    } else {
+                        Some(fade_start)
+                    }
+                } else {
+                    Some(due)
+                }
+            }
+            Timer::Chapters { .. } | Timer::Book { .. }
+                if self.sleep_settings.fade_out && self.is_playing() =>
+            {
+                self.sleep_timer_remaining().map(|rem| {
+                    if rem <= SLEEP_FADE_SECS {
+                        now + 0.2
+                    } else {
+                        now + (rem - SLEEP_FADE_SECS)
+                    }
+                })
+            }
             _ => None,
         };
         if !self.is_playing()
@@ -665,11 +1029,25 @@ impl PlaybackController {
 
     pub fn poll_tick(&mut self, now: f64) -> Tick {
         self.clock = now;
-        let before = (self.is_playing(), self.sleep_timer(), self.chapter_index());
+        let before = (
+            self.is_playing(),
+            self.sleep_timer(),
+            self.chapter_index(),
+            self.is_fading(),
+            self.motion_capability(),
+        );
         let second = self.position().floor();
         let previous_error = self.error.is_some();
         for action in self.controls.take_actions() {
             self.action(action, now);
+            let playing = self.is_playing();
+            let rate = self.rate;
+            if let Some(active) = &mut self.active {
+                active.listen.commit(now, active.position, rate, playing);
+            }
+        }
+        if self.motion.poll_platform(now) {
+            self.reset_sleep_timer_by_shake(now);
         }
         let Some(active) = &mut self.active else {
             return Tick::default();
@@ -693,6 +1071,27 @@ impl PlaybackController {
                     ..
                 } => {
                     let next_offset = session.audio_tracks.get(*track + 1).map(|t| t.start_offset);
+                    match poll_player(
+                        player,
+                        &active.source,
+                        active.position,
+                        active.book.duration,
+                        next_offset,
+                    ) {
+                        PollOutcome::Position(pos) => active.position = pos,
+                        PollOutcome::Ended(next) => track_end = Some(next),
+                        PollOutcome::PauseReady => pause_ready = true,
+                        PollOutcome::Failed(msg) => failed_reason = Some(msg),
+                        PollOutcome::None => {}
+                    }
+                }
+                Source::PublicStream {
+                    player,
+                    tracks,
+                    track,
+                    ..
+                } => {
+                    let next_offset = tracks.get(*track + 1).map(|t| t.start_offset);
                     match poll_player(
                         player,
                         &active.source,
@@ -739,8 +1138,10 @@ impl PlaybackController {
             if let Some(file) = failed_file {
                 self.failed_track = Some(file);
             }
+            active.listen.bank(active.position, self.rate);
             active.transport = Transport::Paused;
         } else if pause_ready {
+            active.listen.bank(active.position, self.rate);
             active.transport = Transport::Paused;
         }
         if let Some(next) = track_end {
@@ -775,9 +1176,24 @@ impl PlaybackController {
         {
             self.publish_metadata();
         }
-        let after = (self.is_playing(), self.sleep_timer(), self.chapter_index());
+        self.apply_volume();
+        self.sync_motion_listener();
+        let after = (
+            self.is_playing(),
+            self.sleep_timer(),
+            self.chapter_index(),
+            self.is_fading(),
+            self.motion_capability(),
+        );
         if before.0 != after.0 {
             self.publish_status();
+        }
+        let playing = self.is_playing();
+        let rate = self.rate;
+        if let Some(active) = &mut self.active
+            && now.is_finite()
+        {
+            active.listen.commit(now, active.position, rate, playing);
         }
         self.sync_watchdog();
         Tick {
@@ -795,7 +1211,11 @@ impl PlaybackController {
         track_index: usize,
         position: f64,
     ) -> Result<Player, crate::api::Error> {
-        let track = &session.audio_tracks[track_index];
+        let Some(track) = session.audio_tracks.get(track_index) else {
+            return Err(crate::api::Error::from(
+                "Track index out of range.".to_string(),
+            ));
+        };
         if self.files.matches_session(book_id, &session.audio_tracks)
             && let Some(path) = self.files.cached_track(book_id, track_index)
         {
@@ -813,6 +1233,36 @@ impl PlaybackController {
             .audio();
         #[cfg(target_arch = "wasm32")]
         let player = Player::audio(stream.url);
+        if let Some(wake) = &self.wake {
+            player.set_waker(wake.clone());
+        }
+        player.set_rate(self.rate);
+        player.set_volume(self.volume);
+        if position > track.start_offset {
+            player.seek(position - track.start_offset);
+        }
+        Ok(player)
+    }
+
+    fn open_public_track(
+        &self,
+        track: &AudioTrack,
+        cookie: Option<&str>,
+        position: f64,
+    ) -> Result<Player, crate::api::Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let player = {
+            let mut request = Player::request(track.content_url.clone());
+            if let Some(cookie) = cookie {
+                request = request.header("Cookie", cookie);
+            }
+            request.audio()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let player = {
+            let _ = cookie;
+            Player::audio(track.content_url.clone())
+        };
         if let Some(wake) = &self.wake {
             player.set_waker(wake.clone());
         }
@@ -841,6 +1291,7 @@ impl PlaybackController {
                 player.set_waker(wake.clone());
             }
             player.set_rate(self.rate);
+            player.set_volume(self.volume);
             if seek_secs > 0.0 {
                 player.seek(seek_secs);
             }
@@ -853,7 +1304,9 @@ impl Source {
     pub(super) fn player(&self) -> Option<&Player> {
         match self {
             Self::Demo => None,
-            Self::Live { player, .. } | Self::Local { player, .. } => Some(player),
+            Self::Live { player, .. }
+            | Self::PublicStream { player, .. }
+            | Self::Local { player, .. } => Some(player),
         }
     }
 }

@@ -81,6 +81,9 @@ fn publish_failure(error: &Error) -> Option<String> {
 
 impl State {
     pub fn open_link(&mut self, link: &str, tx: &mut Tx) {
+        if self.try_open_public_url(link, tx) {
+            return;
+        }
         let Some(book_id) = parse_play_link(link) else {
             return;
         };

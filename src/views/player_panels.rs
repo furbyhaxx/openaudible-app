@@ -1,15 +1,18 @@
 use hobel::{
     Align, AudioRouteKind, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text, text_input,
 };
-use hobel_kit::{ControlSize, Kit, Slider};
+use hobel_kit::{ControlSize, Kit, Slider, Switch};
 
 use super::action;
 use super::dialogs::menu_row;
-use super::player_controls::{editor_focus, timer_remaining_text};
+use super::player_controls::{
+    editor_focus, sleep_behavior_card, sleep_extend_card, timer_remaining_text,
+};
 use super::player_queue::render_chapters_queue;
 use crate::State;
 use crate::model::{Book, SleepTimer, fmt_hms, format_timer_minutes};
 use crate::player::{MAX_RATE, MIN_RATE, RATES, normalize_rate};
+use crate::state::ClipSyncBadge;
 use crate::state::{ActiveDialog, PlayerPanel};
 use crate::theme::{Leading, Reflow, body, cover_art, hairline, heading, numbers, ts};
 
@@ -232,6 +235,7 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
         .padding(8.0)
         .radius(16.0)
         .fill(k.c.layer_01)
+        .child(super::dialogs::progress_actions(s, &id, k))
         .child(menu_row(
             "ov-finish",
             if finished {
@@ -290,8 +294,8 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
             &hobel_icons::SHARE_2,
             k,
             move |s, tx| {
-                s.share(&id_share, tx);
-                s.set_player_panel(PlayerPanel::Main, tx);
+                s.close_player(tx);
+                s.open_share_dialog(&id_share, tx);
             },
         ))
         .child(hairline(k))
@@ -321,17 +325,27 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
     col()
         .key("player-options")
         .w_full()
+        .h_full()
+        .min_h(0.0)
         .px(20.0)
         .pt(8.0)
         .pb(24.0)
         .gap(14.0)
         .child(header)
-        .child(menu)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(menu),
+        )
 }
 
 fn render_audio_output(s: &State, k: &Kit) -> El {
     let book = s.player.book().expect("active book");
     let header = panel_header(book, s, crate::t!("player.audio_output"), k);
+    let selected = s.audio_routes.iter().position(|r| r.is_active);
 
     let list = if s.audio_routes_loading {
         body(crate::t!("player.scanning_routes"), k)
@@ -354,8 +368,23 @@ fn render_audio_output(s: &State, k: &Kit) -> El {
             .gap(8.0)
             .children(s.audio_routes.iter().enumerate().map(|(i, dev)| {
                 let id = dev.id.clone();
-                let name = dev.name.clone();
-                let active = dev.is_active || dev.is_default;
+                let mut name = dev.name.clone();
+                if s.audio_routes
+                    .iter()
+                    .any(|other| other.id != dev.id && other.name == dev.name)
+                {
+                    name.push_str(&format!(" ({})", i + 1));
+                }
+                let active = selected == Some(i);
+                let mut label = name.clone();
+                if dev.is_default {
+                    label.push_str(" · ");
+                    label.push_str(crate::t!("player.default_output"));
+                }
+                if active {
+                    label.push_str(" · ");
+                    label.push_str(crate::t!("player.active_output"));
+                }
                 let sym = match dev.kind {
                     AudioRouteKind::Bluetooth => &hobel_icons::BLUETOOTH,
                     AudioRouteKind::WiredHeadset | AudioRouteKind::Usb => &hobel_icons::HEADPHONES,
@@ -382,7 +411,7 @@ fn render_audio_output(s: &State, k: &Kit) -> El {
                                 },
                             )
                             .role("button")
-                            .label(crate::tf!("player.route_to", "name" => dev.name))
+                            .label(crate::tf!("player.route_to", "name" => label))
                             .cursor(Cursor::Pointer)
                             .child(
                                 icon(sym, 20.0)
@@ -394,7 +423,7 @@ fn render_audio_output(s: &State, k: &Kit) -> El {
                                     .a11y_hidden(),
                             )
                             .child(
-                                text(dev.name.clone())
+                                text(label)
                                     .font(ts(15.0, 600.0).leading(20.0))
                                     .color(k.c.text_base)
                                     .grow(1.0)
@@ -419,12 +448,21 @@ fn render_audio_output(s: &State, k: &Kit) -> El {
     col()
         .key("player-options")
         .w_full()
+        .h_full()
+        .min_h(0.0)
         .px(20.0)
         .pt(8.0)
         .pb(24.0)
         .gap(14.0)
         .child(header)
-        .child(list)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        )
 }
 
 fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
@@ -440,7 +478,13 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
     ];
 
     let status = s.player.sleep_timer_remaining().map(|left| {
-        text(crate::tf!("player.sleep_stops_in", "time" => timer_remaining_text(left)))
+        let time = timer_remaining_text(left);
+        let status_text = if s.player.is_fading() {
+            crate::tf!("player.sleep_fading_in", "time" => time)
+        } else {
+            crate::tf!("player.sleep_stops_in", "time" => time)
+        };
+        text(status_text)
             .key("sleep-remaining")
             .font(ts(14.0, 650.0).leading(18.0))
             .font_features([(*b"tnum", 1)])
@@ -732,8 +776,20 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
         .gap(12.0)
         .children(status)
         .child(preset_chips)
+        .children(
+            s.player
+                .near_sleep_expiry()
+                .then(|| sleep_extend_card(s, k))
+                .flatten(),
+        )
         .child(custom_card)
         .child(chapter_section)
+        .children(
+            (!s.player.near_sleep_expiry())
+                .then(|| sleep_extend_card(s, k))
+                .flatten(),
+        )
+        .child(sleep_behavior_card(s, k))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -962,6 +1018,104 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
     let note_input = editor_focus(note_input, s.clip_note_input.focused, k);
 
     let save_id = id.clone();
+    let has_server_target = !s.demo_mode && s.server_target_for_book(&book.id).is_some();
+    let sync_enabled = s.bookmark_sync_enabled();
+    let sync_card = has_server_target.then(|| {
+        let sync_id = id.clone();
+        let sync_desc = if sync_enabled {
+            crate::t!("player.clips_sync_on_desc")
+        } else {
+            crate::t!("player.clips_sync_off_desc")
+        };
+        let pending_count = s.pending_bookmark_count_for_book(&book.id);
+        let sync_busy = s.bookmark_sync_busy_for_book(&book.id);
+        col()
+            .key("clips-sync-card")
+            .w_full()
+            .padding(12.0)
+            .gap(8.0)
+            .radius(12.0)
+            .fill(k.c.layer_01)
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .a11y_hidden()
+                            .child(
+                                text(crate::t!("player.clips_sync_toggle"))
+                                    .font(k.ty.body_medium)
+                                    .color(k.c.text_base),
+                            )
+                            .child(
+                                text(sync_desc)
+                                    .font(k.ty.small)
+                                    .color(k.c.text_muted)
+                                    .wrap(),
+                            ),
+                    )
+                    .child(
+                        Switch::new(sync_enabled)
+                            .label(crate::t!("player.clips_sync_toggle"))
+                            .hide_label()
+                            .on_toggle_tx(|s: &mut State, tx| {
+                                s.set_bookmark_sync(!s.bookmark_sync_enabled(), tx);
+                            })
+                            .build(k)
+                            .description(sync_desc)
+                            .min_h(44.0)
+                            .key("clips-sync-toggle"),
+                    ),
+            )
+            .children(sync_enabled.then(|| {
+                let status_label = if sync_busy {
+                    crate::t!("app.working").to_owned()
+                } else if pending_count > 0 {
+                    crate::tp!("player.clips_sync_pending", pending_count)
+                } else {
+                    crate::t!("player.clips_sync_now").to_owned()
+                };
+                row().w_full().center_y().gap(8.0).child(
+                    k.focus_ring(
+                        k.interactive(
+                            row()
+                                .key("clips-sync-now")
+                                .min_h(44.0)
+                                .px(12.0)
+                                .gap(6.0)
+                                .center_y()
+                                .radius(10.0)
+                                .fill(k.c.layer_02)
+                                .role("button")
+                                .label(&status_label)
+                                .cursor(Cursor::Pointer)
+                                .child(
+                                    icon(&hobel_icons::REFRESH_CW, 14.0)
+                                        .color(k.c.text_accent)
+                                        .a11y_hidden(),
+                                )
+                                .child(
+                                    text(status_label)
+                                        .font(ts(13.0, 600.0).leading(17.0))
+                                        .color(k.c.text_base)
+                                        .a11y_hidden(),
+                                )
+                                .on_press_tx(move |s: &mut State, tx| {
+                                    s.sync_bookmarks_for_book(&sync_id);
+                                    s.toast(crate::t!("toast.clips_sync_started"), tx);
+                                }),
+                        ),
+                        2.0,
+                        -2.0,
+                    ),
+                )
+            }))
+    });
     let form = col()
         .w_full()
         .padding(14.0)
@@ -970,6 +1124,12 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
         .fill(k.c.layer_01)
         .child(title_input)
         .child(note_input)
+        .children((has_server_target && sync_enabled).then(|| {
+            text(crate::t!("player.clips_sync_note_private_hint"))
+                .font(ts(12.0, 450.0).leading(16.0))
+                .color(k.c.text_muted)
+                .wrap()
+        }))
         .child(
             action(
                 "save-bookmark",
@@ -1001,24 +1161,33 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
         col()
             .w_full()
             .grow(1.0)
-            .center()
-            .px(24.0)
-            .gap(8.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
             .child(
-                heading(crate::t!("player.no_clips_title"), 19.0, k)
-                    .w_full()
-                    .align(Align::Center),
-            )
-            .child(
-                text(crate::t!("player.no_clips_body"))
-                    .w_full()
-                    .align(Align::Center)
-                    .font(ts(14.5, 450.0).leading(20.0))
-                    .color(k.c.text_muted)
-                    .wrap(),
+                col().w_full().gap(12.0).children(sync_card).child(
+                    col()
+                        .w_full()
+                        .py(32.0)
+                        .px(24.0)
+                        .gap(8.0)
+                        .items_center()
+                        .child(
+                            heading(crate::t!("player.no_clips_title"), 19.0, k)
+                                .w_full()
+                                .align(Align::Center),
+                        )
+                        .child(
+                            text(crate::t!("player.no_clips_body"))
+                                .w_full()
+                                .align(Align::Center)
+                                .font(ts(14.5, 450.0).leading(20.0))
+                                .color(k.c.text_muted)
+                                .wrap(),
+                        ),
+                ),
             )
     } else {
-        let mut list = col().w_full().gap(10.0);
+        let mut list = col().w_full().gap(10.0).children(sync_card);
         if s.clips_composer_open {
             list = list.child(form);
         }
@@ -1027,6 +1196,18 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
             let del_id = mark.id.clone();
             let edit_id = mark.id.clone();
             let clip_key = mark.id.clone();
+            let badge = s.clip_sync_badge(&mark.id).map(|b| match b {
+                ClipSyncBadge::Pending => crate::t!("player.clips_sync_badge_pending"),
+                ClipSyncBadge::LocalOnly => crate::t!("player.clips_sync_badge_local"),
+            });
+            let mut a11y_desc = if mark.note.is_empty() {
+                fmt_hms(time)
+            } else {
+                format!("{}, {}", fmt_hms(time), mark.note)
+            };
+            if let Some(badge_text) = badge {
+                a11y_desc.push_str(&format!(", {badge_text}"));
+            }
             list = list.child(
                 row()
                     .w_full()
@@ -1047,11 +1228,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                                     .gap(3.0)
                                     .role("button")
                                     .label(crate::tf!("player.jump_to_clip", "title" => mark.title))
-                                    .description(if mark.note.is_empty() {
-                                        fmt_hms(time)
-                                    } else {
-                                        format!("{}, {}", fmt_hms(time), mark.note)
-                                    })
+                                    .description(a11y_desc)
                                     .cursor(Cursor::Pointer)
                                     .child(
                                         row()
@@ -1076,6 +1253,12 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                                             .font(ts(13.0, 400.0).leading(18.0))
                                             .color(k.c.text_muted)
                                             .wrap()
+                                            .a11y_hidden()
+                                    }))
+                                    .children(badge.map(|badge_text| {
+                                        text(badge_text)
+                                            .font(ts(11.5, 500.0).leading(15.0))
+                                            .color(k.c.text_accent)
                                             .a11y_hidden()
                                     }))
                                     .on_press_tx(move |s: &mut State, tx| {

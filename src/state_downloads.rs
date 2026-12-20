@@ -2,9 +2,7 @@
 //! playing position while a book streams.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::HashMap;
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,6 +29,7 @@ struct Job {
     book_id: String,
     track: usize,
     pinned: bool,
+    generation: u64,
 }
 
 /// Downloads in progress and waiting, plus the shared store of finished files.
@@ -41,30 +40,62 @@ pub struct Downloads {
     queue: VecDeque<Job>,
     #[cfg(not(target_arch = "wasm32"))]
     inflight: Option<(Job, Arc<AtomicBool>)>,
+    /// `(book_id, track, done_bytes_for_track, server_total_for_track)` while active.
     #[cfg(not(target_arch = "wasm32"))]
-    /// Bytes done and total of books the user downloads.
-    progress: HashMap<String, (u64, u64)>,
+    inflight_progress: Option<(String, usize, u64, Option<u64>)>,
     #[cfg(not(target_arch = "wasm32"))]
     /// Books whose track list is on its way from the server.
     preparing: HashMap<String, Arc<AtomicBool>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Books whose last pinned download attempt failed, with the error message.
+    failed: HashMap<String, String>,
     /// Download books over metered (mobile) networks too.
     pub allow_mobile: bool,
+    /// Pending confirmation in Settings to remove all downloaded books.
+    pub confirm_remove_all: bool,
     #[cfg(not(target_arch = "wasm32"))]
     /// The streaming book and track the cache last looked at.
     around: Option<(String, usize)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Last streaming window seen, used to reset `evicted_in_window` on switch.
+    last_window: Option<(String, usize)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Tracks evicted during the active streaming window so oversized windows do not loop.
+    evicted_in_window: HashSet<(String, usize)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Last `(book_id, track)` whose recency was saved to disk.
+    last_touched: Option<(String, usize)>,
 }
 
-/// What the book page and menu show about a book's download.
+/// What the book page, menu and Settings show about a book's download.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DownloadStatus {
     /// Not downloadable: a local or demo book, or no download folder.
     Unavailable,
     NotDownloaded,
-    /// Waiting for its track list or for Wi-Fi.
-    Waiting,
-    /// Share of bytes done, 0 to 1.
-    Downloading(f32),
+    /// Fetching track list or saving initial manifest.
+    Preparing,
+    /// Queued behind other downloads; eligible to run.
+    Queued,
+    /// Waiting for Wi-Fi (or an eligible network / sign-in).
+    WaitingForWifi,
+    /// Actively transferring; `Some(0.0..=1.0)` when total is known, `None` when unknown.
+    Downloading(Option<f32>),
+    /// Last attempt failed; user can retry or remove.
+    Failed,
     Downloaded,
+}
+
+/// Summary row for a downloaded, active, waiting, or failed book in Settings.
+#[derive(Clone, Debug)]
+pub struct DownloadEntry {
+    pub book_id: String,
+    pub title: String,
+    pub author: String,
+    pub status: DownloadStatus,
+    pub bytes_on_disk: u64,
+    pub total_bytes: Option<u64>,
+    pub error: Option<String>,
 }
 
 impl Downloads {
@@ -85,6 +116,47 @@ fn now_ms() -> u64 {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl State {
+    /// Returns `(bytes_done_or_on_disk, known_total_bytes)` for `id`.
+    pub fn download_progress_bytes(&self, id: &str) -> (u64, Option<u64>) {
+        let Some(manifest) = self.downloads.store.manifest(id) else {
+            return (0, None);
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let inflight = self
+            .downloads
+            .inflight_progress
+            .as_ref()
+            .filter(|(book_id, ..)| book_id == id)
+            .map(|(_, track, done, total)| (*track, *done, *total));
+        #[cfg(target_arch = "wasm32")]
+        let inflight: Option<(usize, u64, Option<u64>)> = None;
+
+        let mut done = 0_u64;
+        let mut total = 0_u64;
+        let mut all_known = !manifest.tracks.is_empty();
+        for (idx, track) in manifest.tracks.iter().enumerate() {
+            if !track.complete
+                && let Some((active_track, active_done, active_total)) = inflight
+                && idx == active_track
+            {
+                done += active_done.max(track.part_size);
+                if let Some(t) = active_total.or_else(|| (track.size > 0).then_some(track.size)) {
+                    total += t;
+                } else {
+                    all_known = false;
+                }
+            } else {
+                done += track.bytes_on_disk();
+                if track.complete || track.size > 0 {
+                    total += track.size;
+                } else {
+                    all_known = false;
+                }
+            }
+        }
+        (done, (all_known && total > 0).then_some(total))
+    }
+
     pub fn download_status(&self, id: &str) -> DownloadStatus {
         let downloads = &self.downloads;
         let server = self
@@ -96,18 +168,90 @@ impl State {
         if downloads.store.is_pinned(id) && downloads.store.is_complete(id) {
             return DownloadStatus::Downloaded;
         }
-        if let Some((job, _)) = &downloads.inflight
+        if downloads.preparing.contains_key(id) {
+            return DownloadStatus::Preparing;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((job, cancel)) = &downloads.inflight
             && job.book_id == id
             && job.pinned
-            && let Some(&(done, total)) = downloads.progress.get(id)
-            && total > 0
+            && !cancel.load(Ordering::Acquire)
         {
-            return DownloadStatus::Downloading((done as f32 / total as f32).min(0.99));
+            let (done, total) = self.download_progress_bytes(id);
+            let share = total
+                .filter(|&t| t > 0)
+                .map(|t| (done as f64 / t as f64).clamp(0.0, 1.0) as f32);
+            return DownloadStatus::Downloading(share);
         }
-        if downloads.preparing.contains_key(id) || downloads.store.is_pinned(id) {
-            return DownloadStatus::Waiting;
+        if downloads.failed.contains_key(id) {
+            return DownloadStatus::Failed;
+        }
+        if downloads.store.is_pinned(id) {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                return if self.download_network_ok() {
+                    DownloadStatus::Queued
+                } else {
+                    DownloadStatus::WaitingForWifi
+                };
+            }
+            #[cfg(target_arch = "wasm32")]
+            return DownloadStatus::Unavailable;
         }
         DownloadStatus::NotDownloaded
+    }
+
+    pub fn download_entries(&self) -> Vec<DownloadEntry> {
+        let mut ids: BTreeSet<String> = BTreeSet::new();
+        for manifest in self.downloads.store.manifests() {
+            if manifest.pinned {
+                ids.insert(manifest.book.id);
+            }
+        }
+        ids.extend(self.downloads.preparing.keys().cloned());
+        ids.extend(self.downloads.failed.keys().cloned());
+
+        let mut entries: Vec<DownloadEntry> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let status = self.download_status(&id);
+                if matches!(
+                    status,
+                    DownloadStatus::Unavailable | DownloadStatus::NotDownloaded
+                ) {
+                    return None;
+                }
+                let manifest = self.downloads.store.manifest(&id);
+                let book = self
+                    .book(&id)
+                    .or_else(|| manifest.as_ref().map(|m| &m.book))?;
+                let (done, total_bytes) = self.download_progress_bytes(&id);
+                let on_disk = manifest.as_ref().map_or(0, |m| m.bytes_on_disk());
+                Some(DownloadEntry {
+                    book_id: id.clone(),
+                    title: book.title.clone(),
+                    author: book.author.clone(),
+                    status,
+                    bytes_on_disk: done.max(on_disk),
+                    total_bytes,
+                    error: self.downloads.failed.get(&id).cloned(),
+                })
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            let a_done = a.status == DownloadStatus::Downloaded;
+            let b_done = b.status == DownloadStatus::Downloaded;
+            (a_done, &a.title, &a.book_id).cmp(&(b_done, &b.title, &b.book_id))
+        });
+        entries
+    }
+
+    pub fn request_remove_all_downloads(&mut self) {
+        self.downloads.confirm_remove_all = true;
+    }
+
+    pub fn cancel_remove_all_downloads(&mut self) {
+        self.downloads.confirm_remove_all = false;
     }
 }
 
@@ -122,10 +266,27 @@ impl State {
     /// Starts downloading a server book for offline listening.
     pub fn download_book(&mut self, id: String, tx: &mut Tx) {
         self.active_dialog = None;
+        self.downloads.failed.remove(&id);
         let Some(mut book) = self.book(&id).cloned() else {
             return;
         };
         if book.ebook_only {
+            return;
+        }
+        if !self.downloads.store.enabled() || self.downloads.preparing.contains_key(&id) {
+            return;
+        }
+        if !self.network_status.online()
+            && let Some(manifest) = self.downloads.store.manifest(&id)
+        {
+            self.downloads.store.set_pinned(&id, true);
+            let store = self.downloads.store.clone();
+            let save_id = id.clone();
+            background("download-manifest", async move {
+                let _ = store.save(&save_id);
+            });
+            self.queue_missing_tracks(&id, true, false, manifest.generation);
+            self.toast(crate::t!("toast.download_waits_for_wifi"), tx);
             return;
         }
         let (Some(remote_id), Some(client), Some(handle)) = (
@@ -136,9 +297,6 @@ impl State {
             self.toast(crate::t!("toast.sign_in_to_download"), tx);
             return;
         };
-        if self.downloads.preparing.contains_key(&id) || !self.downloads.store.enabled() {
-            return;
-        }
         if !self.download_network_ok() {
             self.toast(crate::t!("toast.download_waits_for_wifi"), tx);
         }
@@ -156,34 +314,47 @@ impl State {
                     return false;
                 }
                 let store = state.downloads.store.clone();
-                let saved = match result {
+                let update = match result {
                     Ok((chapters, tracks)) => {
                         book.chapter_count = chapters.len();
                         book.chapters = chapters;
-                        (!store.track_book(&book, &tracks, true, now_ms()))
-                            .then(|| crate::t!("toast.nothing_to_download").to_owned())
+                        match store.upsert_book(&book, &tracks, true, now_ms()) {
+                            Some(update) => Ok(update),
+                            None => Err(crate::t!("toast.nothing_to_download").to_owned()),
+                        }
                     }
-                    Err(error) => Some(error.to_string()),
+                    Err(error) => Err(error.to_string()),
                 };
-                if let Some(error) = saved {
-                    state.toast(crate::tf!("toast.download_failed", "error" => error), tx);
-                    return true;
-                }
+                let update = match update {
+                    Ok(update) => update,
+                    Err(error) => {
+                        state.downloads.failed.insert(id.clone(), error.clone());
+                        state.toast(crate::tf!("toast.download_failed", "error" => error), tx);
+                        return true;
+                    }
+                };
+                state.retire_stale_jobs(&id, update.generation);
+                state.delete_paths(update.stale_files);
                 let Some(handle) = state.handle.clone() else {
                     return false;
                 };
                 let key = id.clone();
+                let expected_gen = update.generation;
                 if !background("download-manifest", async move {
                     let saved = store.save(&id);
                     handle.update_if(move |state, tx| {
-                        if !state.downloads.store.is_pinned(&id) {
+                        let Some(manifest) = state.downloads.store.manifest(&id) else {
+                            return false;
+                        };
+                        if !manifest.pinned || manifest.generation != expected_gen {
                             return false;
                         }
                         if let Err(error) = saved {
                             state.downloads.store.set_pinned(&id, false);
+                            state.downloads.failed.insert(id.clone(), error.clone());
                             state.toast(crate::tf!("toast.download_failed", "error" => error), tx);
                         } else {
-                            state.queue_missing_tracks(&id, true, false);
+                            state.queue_missing_tracks(&id, true, false, expected_gen);
                             state.pump_downloads();
                         }
                         true
@@ -200,6 +371,11 @@ impl State {
         }
     }
 
+    pub fn retry_download(&mut self, id: &str, tx: &mut Tx) {
+        self.downloads.failed.remove(id);
+        self.download_book(id.to_owned(), tx);
+    }
+
     pub(super) fn cancel_source_downloads(&mut self, source: &str, remove: bool) {
         let prefix = format!("{source}:");
         self.downloads.preparing.retain(|id, cancel| {
@@ -213,7 +389,7 @@ impl State {
             .queue
             .retain(|job| !job.book_id.starts_with(&prefix));
         self.downloads
-            .progress
+            .failed
             .retain(|id, _| !id.starts_with(&prefix));
         if let Some((job, cancel)) = &self.downloads.inflight
             && job.book_id.starts_with(&prefix)
@@ -221,6 +397,8 @@ impl State {
             cancel.store(true, Ordering::Release);
         }
         self.downloads.around = None;
+        self.downloads.last_window = None;
+        self.downloads.evicted_in_window.clear();
         if remove {
             let store = &self.downloads.store;
             let folders = store
@@ -239,51 +417,138 @@ impl State {
         {
             cancel.store(true, Ordering::Release);
         }
+        self.resume_unscheduled_pinned();
         self.pump_downloads();
     }
 
-    /// Removes a downloaded book. While it plays, its files stay as listening cache.
+    fn resume_unscheduled_pinned(&mut self) {
+        for manifest in self.downloads.store.manifests() {
+            let id = &manifest.book.id;
+            if !manifest.pinned
+                || manifest.complete()
+                || self.downloads.preparing.contains_key(id)
+                || self.downloads.failed.contains_key(id)
+                || self.client_for(&manifest.book.source_id).is_none()
+            {
+                continue;
+            }
+            let has_pending = self
+                .downloads
+                .inflight
+                .as_ref()
+                .is_some_and(|(job, cancel)| {
+                    job.pinned && job.book_id == *id && !cancel.load(Ordering::Acquire)
+                })
+                || self
+                    .downloads
+                    .queue
+                    .iter()
+                    .any(|job| job.pinned && job.book_id == *id);
+            if !has_pending {
+                let id = id.clone();
+                self.queue_missing_tracks(&id, true, false, manifest.generation);
+            }
+        }
+    }
+
+    /// Removes a downloaded book. While it plays, its files stay as listening cache,
+    /// subject to the cache budget.
     pub fn remove_download(&mut self, id: &str, tx: &mut Tx) {
         self.active_dialog = None;
+        self.downloads.failed.remove(id);
         if let Some(cancel) = self.downloads.preparing.remove(id) {
             cancel.store(true, Ordering::Release);
         }
-        self.downloads.around = None;
+        if self
+            .downloads
+            .around
+            .as_ref()
+            .is_some_and(|(a_id, _)| a_id == id)
+        {
+            self.downloads.around = None;
+        }
         self.downloads
             .queue
             .retain(|job| job.book_id != id || !job.pinned);
-        self.downloads.progress.remove(id);
         if let Some((job, cancel)) = &self.downloads.inflight
             && job.book_id == id
             && job.pinned
         {
-            cancel.store(true, Ordering::Relaxed);
+            cancel.store(true, Ordering::Release);
         }
         let store = self.downloads.store.clone();
         if self.player.book().is_some_and(|b| b.id == id) {
             store.set_pinned(id, false);
-            let id = id.to_owned();
+            let save_id = id.to_owned();
             background("download-unpin", async move {
-                let _ = store.save(&id);
+                let _ = store.save(&save_id);
             });
+            self.evict_cache();
         } else if let Some(folder) = store.forget(id) {
             self.delete_folders(vec![folder]);
         }
         self.toast(crate::t!("toast.download_removed"), tx);
     }
 
-    /// Removes every cached book except the playing one. Downloads stay.
+    /// Removes every pinned download, leaving listening cache intact. A playing downloaded
+    /// book is unpinned and remains buffered until stopped, subject to the cache budget.
+    pub fn confirm_remove_all_downloads(&mut self, tx: &mut Tx) {
+        self.downloads.confirm_remove_all = false;
+        self.downloads.failed.clear();
+        for (_, cancel) in self.downloads.preparing.drain() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.downloads.queue.retain(|job| !job.pinned);
+        if let Some((job, cancel)) = &self.downloads.inflight
+            && job.pinned
+        {
+            cancel.store(true, Ordering::Release);
+        }
+        let playing_id = self.player.book().map(|b| b.id.clone());
+        let store = self.downloads.store.clone();
+        let mut folders = Vec::new();
+        let mut unpinned_playing = None;
+        for manifest in store.manifests() {
+            if !manifest.pinned {
+                continue;
+            }
+            if playing_id.as_deref() == Some(manifest.book.id.as_str()) {
+                store.set_pinned(&manifest.book.id, false);
+                unpinned_playing = Some(manifest.book.id);
+            } else if let Some(folder) = store.forget(&manifest.book.id) {
+                folders.push(folder);
+            }
+        }
+        if let Some(save_id) = unpinned_playing {
+            let store_save = store.clone();
+            background("download-unpin", async move {
+                let _ = store_save.save(&save_id);
+            });
+        }
+        self.delete_folders(folders);
+        self.evict_cache();
+        self.toast(crate::t!("toast.downloads_removed"), tx);
+    }
+
+    /// Removes every cached track except the currently playing track. Downloads stay.
     pub fn clear_listening_cache(&mut self, tx: &mut Tx) {
         self.downloads.around = None;
-        let playing = self.player.book().map(|b| b.id.clone());
-        let store = &self.downloads.store;
-        let folders = store
-            .manifests()
-            .into_iter()
-            .filter(|m| !m.pinned && Some(&m.book.id) != playing.as_ref())
-            .filter_map(|m| store.forget(&m.book.id))
-            .collect();
-        self.delete_folders(folders);
+        self.downloads.last_window = None;
+        self.downloads.evicted_in_window.clear();
+        let keep_owned = self.player.active_track().map(|(id, t)| (id.to_owned(), t));
+        let keep = keep_owned.as_ref().map(|(id, t)| (id.as_str(), *t));
+        self.downloads.queue.retain(|job| {
+            job.pinned
+                || keep.is_some_and(|(k_id, k_idx)| k_id == job.book_id && k_idx == job.track)
+        });
+        if let Some((job, cancel)) = &self.downloads.inflight
+            && !job.pinned
+            && keep.is_none_or(|(k_id, k_idx)| k_id != job.book_id || k_idx != job.track)
+        {
+            cancel.store(true, Ordering::Release);
+        }
+        let plan = self.downloads.store.clear_cache(keep);
+        self.apply_eviction(plan);
         self.toast(crate::t!("toast.cache_cleared"), tx);
     }
 
@@ -291,22 +556,64 @@ impl State {
         if folders.is_empty() {
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         let store = self.downloads.store.clone();
         background("download-delete", async move {
             store.delete_files(folders);
         });
     }
 
-    fn queue_missing_tracks(&mut self, id: &str, pinned: bool, front: bool) {
+    fn delete_paths(&self, paths: Vec<std::path::PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let store = self.downloads.store.clone();
+        background("download-clean", async move {
+            store.delete_paths(paths);
+        });
+    }
+
+    fn apply_eviction(&self, plan: crate::downloads::EvictionPlan) {
+        if plan.files.is_empty() && plan.folders.is_empty() && plan.save_books.is_empty() {
+            return;
+        }
+        let store = self.downloads.store.clone();
+        background("cache-evict", async move {
+            store.apply_eviction(plan);
+        });
+    }
+
+    fn retire_stale_jobs(&mut self, book_id: &str, generation: u64) {
+        self.downloads
+            .queue
+            .retain(|job| job.book_id != book_id || job.generation == generation);
+        if let Some((job, cancel)) = &self.downloads.inflight
+            && job.book_id == book_id
+            && job.generation != generation
+        {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn is_job_pending(&self, book_id: &str, track: usize) -> bool {
+        if let Some((running, cancel)) = &self.downloads.inflight
+            && running.book_id == book_id
+            && running.track == track
+            && !cancel.load(Ordering::Acquire)
+        {
+            return true;
+        }
+        self.downloads
+            .queue
+            .iter()
+            .any(|job| job.book_id == book_id && job.track == track)
+    }
+
+    fn queue_missing_tracks(&mut self, id: &str, pinned: bool, front: bool, generation: u64) {
         let Some(manifest) = self.downloads.store.manifest(id) else {
             return;
         };
-        let total: u64 = manifest.tracks.iter().map(|t| t.size).sum();
-        if pinned {
-            self.downloads
-                .progress
-                .insert(id.to_owned(), (manifest.bytes_on_disk(), total));
+        if manifest.generation != generation {
+            return;
         }
         for (track, file) in manifest.tracks.iter().enumerate() {
             if !file.complete {
@@ -315,6 +622,7 @@ impl State {
                         book_id: id.to_owned(),
                         track,
                         pinned,
+                        generation,
                     },
                     front,
                 );
@@ -323,7 +631,11 @@ impl State {
     }
 
     fn enqueue_download(&mut self, job: Job, front: bool) {
-        let same = |queued: &Job| queued.book_id == job.book_id && queued.track == job.track;
+        let same = |queued: &Job| {
+            queued.book_id == job.book_id
+                && queued.track == job.track
+                && queued.generation == job.generation
+        };
         if let Some((running, cancel)) = &mut self.downloads.inflight
             && same(running)
             && !cancel.load(Ordering::Acquire)
@@ -342,56 +654,182 @@ impl State {
         }
     }
 
-    /// While a server book streams, keeps the playing track and the next one on disk.
-    pub(super) fn cache_around_playback(&mut self) {
-        let Some((book, tracks, current)) = self.player.streaming() else {
-            self.downloads.around = None;
+    /// Reconciles any existing cached/downloaded manifest against a freshly opened play session
+    /// before playback opens tracks on disk, retiring stale jobs and files when the track list changed.
+    pub(crate) fn reconcile_streaming_manifest(
+        &mut self,
+        book: &crate::model::Book,
+        tracks: &[crate::api::AudioTrack],
+    ) {
+        let Some(existing) = self.downloads.store.manifest(&book.id) else {
+            self.downloads.last_window = None;
+            self.downloads.evicted_in_window.clear();
+            return;
+        };
+        if self.downloads.store.matches_session(&book.id, tracks) {
+            self.downloads.last_window = None;
+            self.downloads.evicted_in_window.clear();
+            return;
+        }
+        self.downloads.around = None;
+        self.downloads.last_window = None;
+        self.downloads.evicted_in_window.clear();
+        let remote = remote_tracks_from_session(tracks);
+        let Some(update) =
+            self.downloads
+                .store
+                .upsert_book(book, &remote, existing.pinned, now_ms())
+        else {
+            return;
+        };
+        self.retire_stale_jobs(&book.id, update.generation);
+        self.delete_paths(update.stale_files);
+        let store = self.downloads.store.clone();
+        let save_id = book.id.clone();
+        background("cache-manifest", async move {
+            let _ = store.save(&save_id);
+        });
+        if existing.pinned {
+            self.queue_missing_tracks(&book.id, true, false, update.generation);
+        }
+    }
+
+    fn touch_active_track_if_changed(&mut self) {
+        let Some((book_id, track_idx)) = self.player.active_track() else {
             return;
         };
         if self
             .downloads
-            .around
+            .last_touched
             .as_ref()
-            .is_some_and(|(id, t)| *id == book.id && *t == current)
+            .is_some_and(|(id, t)| id == book_id && *t == track_idx)
         {
             return;
         }
-        self.downloads.around = Some((book.id.clone(), current));
-        let (book, id) = (book.clone(), book.id.clone());
-        let remote: Vec<RemoteTrack> = tracks
-            .iter()
-            .map(|t| RemoteTrack {
-                content_url: t.content_url.clone(),
-                start_offset: t.start_offset,
-                duration: t.duration,
-                mime_type: t.mime_type.clone(),
-                size: 0,
-            })
-            .collect();
-        let count = remote.len();
+        let book_id = book_id.to_owned();
+        self.downloads.last_touched = Some((book_id.clone(), track_idx));
         let store = self.downloads.store.clone();
-        if !store.track_book(&book, &remote, false, now_ms()) {
+        if store.touch_track(&book_id, track_idx, now_ms()) {
+            background("cache-touch", async move {
+                let _ = store.save(&book_id);
+            });
+        }
+    }
+
+    /// While a server book streams, keeps the playing track and the next one on disk.
+    pub(super) fn cache_around_playback(&mut self) {
+        self.touch_active_track_if_changed();
+        let Some((book, tracks, current)) = self.player.streaming() else {
+            self.downloads.around = None;
+            self.downloads.last_window = None;
+            self.downloads.evicted_in_window.clear();
+            return;
+        };
+        let (book, id, tracks) = (book.clone(), book.id.clone(), tracks.to_vec());
+        if self
+            .downloads
+            .last_window
+            .as_ref()
+            .is_none_or(|(w_id, w_t)| *w_id != id || *w_t != current)
+        {
+            self.downloads.evicted_in_window.clear();
+            self.downloads.last_window = Some((id.clone(), current));
+        }
+        let store = self.downloads.store.clone();
+        if !store.enabled() {
             return;
         }
-        store.touch(&id, now_ms());
-        for track in [current + 1, current].into_iter().filter(|&t| t < count) {
-            if store.cached_track(&id, track).is_none() {
-                self.enqueue_download(
-                    Job {
-                        book_id: id.clone(),
-                        track,
-                        pinned: false,
-                    },
-                    true,
-                );
+        let session_matches = store.matches_session(&id, &tracks);
+        if self
+            .downloads
+            .around
+            .as_ref()
+            .is_some_and(|(a_id, a_t)| *a_id == id && *a_t == current)
+            && session_matches
+        {
+            let manifest = store.manifest(&id);
+            let all_handled = [current + 1, current]
+                .into_iter()
+                .filter(|&t| t < tracks.len())
+                .all(|t| {
+                    store.cached_track(&id, t).is_some()
+                        || self.is_job_pending(&id, t)
+                        || self.downloads.evicted_in_window.contains(&(id.clone(), t))
+                        || manifest
+                            .as_ref()
+                            .and_then(|m| m.tracks.get(t))
+                            .is_some_and(|tf| tf.size > CACHE_LIMIT_BYTES)
+                });
+            if all_handled {
+                return;
             }
+        }
+        self.downloads.around = Some((id.clone(), current));
+        let remote = remote_tracks_from_session(&tracks);
+        let count = remote.len();
+        let Some(update) = store.upsert_book(&book, &remote, false, now_ms()) else {
+            return;
+        };
+        let generation = update.generation;
+        if update.changed {
+            self.retire_stale_jobs(&id, generation);
+            self.delete_paths(update.stale_files);
+        }
+        let touched = store.touch_track(&id, current, now_ms());
+        if update.changed || touched {
+            let store_save = store.clone();
+            let save_id = id.clone();
+            background("cache-manifest", async move {
+                let _ = store_save.save(&save_id);
+            });
+        }
+        let manifest = store.manifest(&id);
+        let cur_size = manifest
+            .as_ref()
+            .and_then(|m| m.tracks.get(current))
+            .map_or(0, |t| t.size);
+        for track in [current + 1, current].into_iter().filter(|&t| t < count) {
+            if store.cached_track(&id, track).is_some()
+                || self
+                    .downloads
+                    .evicted_in_window
+                    .contains(&(id.clone(), track))
+            {
+                continue;
+            }
+            let track_size = manifest
+                .as_ref()
+                .and_then(|m| m.tracks.get(track))
+                .map_or(0, |t| t.size);
+            if track_size > CACHE_LIMIT_BYTES {
+                continue;
+            }
+            if track != current
+                && cur_size > 0
+                && track_size > 0
+                && cur_size.saturating_add(track_size) > CACHE_LIMIT_BYTES
+            {
+                continue;
+            }
+            self.enqueue_download(
+                Job {
+                    book_id: id.clone(),
+                    track,
+                    pinned: false,
+                    generation,
+                },
+                true,
+            );
         }
         self.pump_downloads();
     }
 
     /// Starts the next allowed download if none is running.
     pub(super) fn pump_downloads(&mut self) {
-        if self.downloads.inflight.is_some() || !self.network_status.online() {
+        if self.handle.is_none()
+            || self.downloads.inflight.is_some()
+            || !self.network_status.online()
+        {
             return;
         }
         let pinned_ok = self.download_network_ok();
@@ -409,60 +847,119 @@ impl State {
 
     fn start_download(&mut self, job: Job) {
         let store = self.downloads.store.clone();
-        let manifest = store.manifest(&job.book_id);
-        let paths = store.part_and_final(&job.book_id, job.track);
-        let stream = manifest.as_ref().and_then(|m| {
-            let client = self.client_for(&m.book.source_id)?;
-            client.stream(&m.tracks.get(job.track)?.content_url).ok()
-        });
-        let (Some(handle), Some((part, dest)), Some(stream)) = (self.handle.clone(), paths, stream)
-        else {
+        let Some(manifest) = store.manifest(&job.book_id) else {
             self.pump_downloads();
             return;
         };
-        let done_before = manifest.map_or(0, |m| m.bytes_on_disk());
+        if manifest.generation != job.generation {
+            self.pump_downloads();
+            return;
+        }
+        let Some(track) = manifest.tracks.get(job.track) else {
+            self.pump_downloads();
+            return;
+        };
+        if track.complete || (!job.pinned && track.size > CACHE_LIMIT_BYTES) {
+            self.pump_downloads();
+            return;
+        }
+        let Some((part, dest)) = store.part_and_final(&job.book_id, job.track) else {
+            self.pump_downloads();
+            return;
+        };
+        let Some(client) = self.client_for(&manifest.book.source_id) else {
+            if job.pinned {
+                self.downloads
+                    .queue
+                    .retain(|queued| queued.book_id != job.book_id);
+                self.downloads.failed.insert(
+                    job.book_id.clone(),
+                    crate::t!("toast.sign_in_to_download").to_owned(),
+                );
+            }
+            self.pump_downloads();
+            return;
+        };
+        let Ok(stream) = client.stream(&track.content_url) else {
+            if job.pinned {
+                self.downloads
+                    .queue
+                    .retain(|queued| queued.book_id != job.book_id);
+                self.downloads.failed.insert(
+                    job.book_id.clone(),
+                    "Audiobookshelf returned an invalid stream URL.".into(),
+                );
+            }
+            self.pump_downloads();
+            return;
+        };
+        let Some(handle) = self.handle.clone() else {
+            self.pump_downloads();
+            return;
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.downloads.inflight = Some((job.clone(), cancel.clone()));
+        self.downloads.inflight_progress = job.pinned.then(|| {
+            (
+                job.book_id.clone(),
+                job.track,
+                track.part_size,
+                (track.size > 0).then_some(track.size),
+            )
+        });
         let progress_handle = handle.clone();
-
         let book_id = job.book_id.clone();
+        let track_idx = job.track;
+        let expected_gen = job.generation;
+        let max_bytes = (!job.pinned).then_some(CACHE_LIMIT_BYTES);
+
         let started = background("download", async move {
             let mut last = std::time::Instant::now();
-            let result = crate::downloads::fetch(
+            let mut first = true;
+            let result = crate::downloads::fetch_bounded(
                 &stream.url,
                 &stream.authorization,
                 &part,
                 &dest,
                 &cancel,
-                |done, _| {
-                    if last.elapsed().as_millis() >= 250 {
+                max_bytes,
+                |done, total| {
+                    if first || last.elapsed().as_millis() >= 250 {
+                        first = false;
                         last = std::time::Instant::now();
                         let id = book_id.clone();
                         progress_handle.update_if(move |state, _| {
-                            state.download_progress(&id, done_before + done)
+                            state.download_progress(&id, track_idx, expected_gen, done, total)
                         });
                     }
                 },
-            )
-            .and_then(|size| {
-                if cancel.load(Ordering::Acquire)
-                    || store
-                        .part_and_final(&job.book_id, job.track)
-                        .as_ref()
-                        .map(|p| &p.1)
-                        != Some(&dest)
-                {
-                    let _ = std::fs::remove_file(&dest);
-                    return Err("cancelled".into());
+            );
+            let result = match result {
+                Ok(size) => {
+                    if cancel.load(Ordering::Acquire) {
+                        let _ = std::fs::remove_file(&dest);
+                        Err("cancelled".into())
+                    } else if size == 0 {
+                        let _ = std::fs::remove_file(&dest);
+                        Err("Audio size differs from the catalog.".into())
+                    } else {
+                        store
+                            .finish_track_checked(
+                                &job.book_id,
+                                job.track,
+                                Some(job.generation),
+                                Some(&dest),
+                                size,
+                                Some(now_ms()),
+                            )
+                            .map(|()| size)
+                    }
                 }
-                if size == 0 {
-                    let _ = std::fs::remove_file(&dest);
-                    return Err("Audio size differs from the catalog.".into());
+                Err(error) => {
+                    store.sync_part_size(&job.book_id, job.track);
+                    Err(error)
                 }
-                store
-                    .finish_track(&job.book_id, job.track, size)
-                    .map(|()| size)
-            });
+            };
             handle.update_if(move |state, tx| {
                 state.download_finished(job, result, tx);
                 true
@@ -470,70 +967,93 @@ impl State {
         });
         if !started {
             self.downloads.inflight = None;
+            self.downloads.inflight_progress = None;
         }
     }
 
-    fn download_progress(&mut self, id: &str, done: u64) -> bool {
-        match self.downloads.progress.get_mut(id) {
-            Some(entry) => {
-                entry.0 = done;
-                true
-            }
-            None => false,
+    fn download_progress(
+        &mut self,
+        id: &str,
+        track: usize,
+        generation: u64,
+        done: u64,
+        total: u64,
+    ) -> bool {
+        let Some((running, _)) = &self.downloads.inflight else {
+            return false;
+        };
+        if running.book_id != id || running.track != track || running.generation != generation {
+            return false;
         }
+        let pinned = running.pinned;
+        self.downloads.store.set_part_size(id, track, done);
+        if pinned {
+            self.downloads.inflight_progress =
+                Some((id.to_owned(), track, done, (total > 0).then_some(total)));
+        }
+        pinned
     }
 
     fn download_finished(&mut self, mut job: Job, result: Result<u64, String>, tx: &mut Tx) {
+        self.downloads.inflight_progress = None;
         if let Some((running, cancel)) = self.downloads.inflight.take() {
             job.pinned = running.pinned;
             if cancel.load(Ordering::Acquire) {
-                if self.downloads.store.is_pinned(&job.book_id)
-                    && self
-                        .downloads
-                        .store
-                        .manifest(&job.book_id)
-                        .is_some_and(|m| self.client_for(&m.book.source_id).is_some())
+                if let Some(manifest) = self.downloads.store.manifest(&job.book_id)
+                    && manifest.pinned
+                    && manifest.generation == job.generation
+                    && self.client_for(&manifest.book.source_id).is_some()
                 {
-                    self.queue_missing_tracks(&job.book_id, true, false);
+                    self.queue_missing_tracks(&job.book_id, true, false, job.generation);
                 }
                 self.pump_downloads();
                 return;
             }
         }
+        let current_gen = self
+            .downloads
+            .store
+            .manifest(&job.book_id)
+            .map(|m| m.generation);
+        if current_gen != Some(job.generation) {
+            self.pump_downloads();
+            return;
+        }
         match result {
             Ok(_) => {
+                self.downloads.failed.remove(&job.book_id);
                 if self.player.adopt_cached(&job.book_id, job.track) {
                     self.playback_changed(tx);
                 }
-                if let Some(manifest) = self.downloads.store.manifest(&job.book_id) {
-                    let total = manifest.tracks.iter().map(|t| t.size).sum::<u64>();
-                    if manifest.complete() {
-                        if self.downloads.progress.remove(&job.book_id).is_some() {
-                            self.toast(
-                                crate::tf!("toast.download_done", "title" => manifest.book.title),
-                                tx,
-                            );
-                        }
-                    } else if let Some(entry) = self.downloads.progress.get_mut(&job.book_id) {
-                        *entry = (
-                            manifest.bytes_on_disk(),
-                            total.max(manifest.bytes_on_disk()),
-                        );
-                    }
+                if job.pinned
+                    && let Some(manifest) = self.downloads.store.manifest(&job.book_id)
+                    && manifest.complete()
+                {
+                    self.toast(
+                        crate::tf!("toast.download_done", "title" => manifest.book.title),
+                        tx,
+                    );
                 }
                 self.evict_cache();
             }
             Err(error) if error == "cancelled" => {}
             Err(error) => {
-                if job.pinned && self.network_status.online() {
-                    self.downloads.progress.remove(&job.book_id);
+                if job.pinned && !self.download_network_ok() {
+                    self.enqueue_download(job, true);
+                } else if job.pinned {
                     self.downloads
                         .queue
                         .retain(|queued| queued.book_id != job.book_id);
+                    self.downloads
+                        .failed
+                        .insert(job.book_id.clone(), error.clone());
                     self.toast(crate::tf!("toast.download_failed", "error" => error), tx);
-                } else if job.pinned {
-                    self.enqueue_download(job, true);
                 } else {
+                    if error == "Track exceeds cache budget." {
+                        self.downloads
+                            .evicted_in_window
+                            .insert((job.book_id.clone(), job.track));
+                    }
                     self.downloads.around = None;
                 }
             }
@@ -542,16 +1062,41 @@ impl State {
     }
 
     fn evict_cache(&mut self) {
-        let playing = self.player.book().map(|b| b.id.clone());
-        let store = &self.downloads.store;
-        let folders = store
-            .over_limit(playing.as_deref(), CACHE_LIMIT_BYTES)
-            .into_iter()
-            .filter_map(|id| store.forget(&id))
-            .collect();
-        self.delete_folders(folders);
+        let keep_owned = self.player.active_track().map(|(id, t)| (id.to_owned(), t));
+        let keep = keep_owned.as_ref().map(|(id, t)| (id.as_str(), *t));
+        let victims = self
+            .downloads
+            .store
+            .over_limit_tracks(keep, CACHE_LIMIT_BYTES);
+        if victims.is_empty() {
+            return;
+        }
+        for (book_id, track) in &victims {
+            self.downloads
+                .queue
+                .retain(|job| job.pinned || job.book_id != *book_id || job.track != *track);
+            if let Some((running, cancel)) = &self.downloads.inflight
+                && !running.pinned
+                && running.book_id == *book_id
+                && running.track == *track
+            {
+                cancel.store(true, Ordering::Release);
+            }
+            if self
+                .downloads
+                .around
+                .as_ref()
+                .is_some_and(|(a_id, _)| a_id == book_id)
+            {
+                self.downloads
+                    .evicted_in_window
+                    .insert((book_id.clone(), *track));
+                self.downloads.around = None;
+            }
+        }
+        let plan = self.downloads.store.evict_tracks(&victims);
+        self.apply_eviction(plan);
     }
-
     /// Plays a fully downloaded server book from disk, with or without a network.
     pub(super) fn play_downloaded(
         &mut self,
@@ -606,13 +1151,25 @@ impl State {
             .rposition(|t| position >= t.start_offset)
             .unwrap_or(0);
         let path = tracks[index].path.clone();
-        store.touch(&book.id, now_ms());
         let id = book.id.clone();
-        match self
-            .player
-            .play_local_book(book, tracks, path, index, Some(position), tx.clock())
-        {
+        if store.touch_track(&id, index, now_ms()) {
+            let store_save = store.clone();
+            let save_id = id.clone();
+            background("cache-touch", async move {
+                let _ = store_save.save(&save_id);
+            });
+        }
+        self.downloads.last_touched = Some((id.clone(), index));
+        match self.player.play_local_book(
+            book.clone(),
+            tracks,
+            path,
+            index,
+            Some(position),
+            tx.clock(),
+        ) {
             Ok(()) => {
+                self.start_listening_session(&book, None, self.player.position(), tx.clock());
                 self.attach_cached_artwork(&id);
                 self.playback_changed(tx);
                 true
@@ -641,7 +1198,7 @@ impl State {
                 && !manifest.complete()
                 && self.client_for(&manifest.book.source_id).is_some()
             {
-                self.queue_missing_tracks(&id, true, false);
+                self.queue_missing_tracks(&id, true, false, manifest.generation);
             }
             if !manifest.complete() {
                 continue;
@@ -657,160 +1214,27 @@ impl State {
         if added {
             self.rebuild_merged_catalog();
         }
+        self.evict_cache();
         self.pump_downloads();
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod live_tests {
-    use std::sync::atomic::AtomicBool;
-
-    use crate::api::Client;
-    use crate::downloads::{Store, fetch};
-    use crate::sources::{SourceKind, tag_server_book};
-    use crate::state::State;
-
-    /// Downloads a real book from the Audiobookshelf dev server (see `scripts/dev-library.sh`),
-    /// resumes a cut-off download, and plays the book with the network marked offline.
-    #[test]
-    #[allow(clippy::field_reassign_with_default)]
-    fn a_downloaded_book_resumes_and_plays_offline() {
-        if std::env::var_os("OPENAUDIBLE_REQUIRE_LIVE").is_some() {
-            for key in [
-                "OPENAUDIBLE_TEST_SERVER",
-                "OPENAUDIBLE_TEST_USERNAME",
-                "OPENAUDIBLE_TEST_PASSWORD",
-            ] {
-                assert!(
-                    std::env::var(key).is_ok_and(|s| !s.is_empty()),
-                    "missing {key}"
-                );
-            }
-        }
-        let Some(password) = std::env::var("OPENAUDIBLE_TEST_PASSWORD")
-            .ok()
-            .filter(|p| !p.is_empty())
-        else {
-            eprintln!("Set OPENAUDIBLE_TEST_PASSWORD to test downloads against Audiobookshelf.");
-            return;
-        };
-        let server = std::env::var("OPENAUDIBLE_TEST_SERVER")
-            .unwrap_or_else(|_| "http://127.0.0.1:13378".into());
-        let username = std::env::var("OPENAUDIBLE_TEST_USERNAME").unwrap_or_else(|_| "dev".into());
-        let (client, book, tracks) = pollster::block_on(async {
-            let account = Client::new(&server)
-                .unwrap()
-                .login(&username, &password)
-                .await
-                .unwrap();
-            let client = Client::authorized(&account.session).unwrap();
-            let wanted = std::env::var("OPENAUDIBLE_TEST_SERVER_LIBRARY").ok();
-            let library = client
-                .fetch_libraries()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|l| {
-                    l.media_type == "book" && wanted.as_ref().is_none_or(|name| name == &l.name)
-                })
-                .unwrap();
-            let raw = client
-                .fetch_library_items(&library.id)
-                .await
-                .unwrap()
-                .into_iter()
-                .filter(|b| b.chapter_count > 0)
-                .min_by(|a, b| a.duration.total_cmp(&b.duration))
-                .unwrap();
-            let remote = raw.remote_id.clone().unwrap();
-            let mut book = tag_server_book(raw, "srv-1", "ABS");
-            let (chapters, tracks) = client.fetch_item_tracks(&remote).await.unwrap();
-            assert!(!chapters.is_empty());
-            book.chapters = chapters;
-            (client, book, tracks)
-        });
-        assert!(!tracks.is_empty() && tracks.iter().all(|t| t.size > 0));
-
-        let root = std::env::temp_dir().join(format!("oa-live-downloads-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let store = Store::at(&root);
-        assert!(store.track_book(&book, &tracks, true, 1));
-        let cancel = AtomicBool::new(false);
-        for (i, track) in tracks.iter().enumerate() {
-            let (part, dest) = store.part_and_final(&book.id, i).unwrap();
-            let stream = client.stream(&track.content_url).unwrap();
-            if i == 0 {
-                // A download cut off half-way continues from where it stopped.
-                fetch(
-                    &stream.url,
-                    &stream.authorization,
-                    &part,
-                    &dest,
-                    &cancel,
-                    |_, _| {},
-                )
-                .unwrap();
-                let bytes = std::fs::read(&dest).unwrap();
-                std::fs::remove_file(&dest).unwrap();
-                std::fs::write(&part, &bytes[..bytes.len() / 2]).unwrap();
-            }
-            let size = fetch(
-                &stream.url,
-                &stream.authorization,
-                &part,
-                &dest,
-                &cancel,
-                |_, _| {},
-            )
-            .unwrap();
-            assert_eq!(size, track.size);
-            assert_eq!(std::fs::metadata(&dest).unwrap().len(), track.size);
-            store.finish_track(&book.id, i, size).unwrap();
-        }
-        assert!(store.is_complete(&book.id));
-
-        let mut state = State::default();
-        state.downloads = super::Downloads::new(store.clone());
-        state.player.files = store;
-        state.network_status = hobel::connectivity::NetworkStatus {
-            online: false,
-            ..hobel::connectivity::NetworkStatus::unknown()
-        };
-        let mut sparse = book.clone();
-        sparse.chapters.clear();
-        sparse.position = 1.25;
-        state.source_books.insert("srv-1".into(), vec![sparse]);
-        state
-            .server_sources
-            .push(crate::sources::ServerSourceConfig {
-                id: "srv-1".into(),
-                name: "ABS".into(),
-                server: server.clone(),
-                username,
-                library_id: None,
-                library_name: None,
-                enabled: true,
-            });
-        state.rebuild_merged_catalog();
-        let mut app = hobel::test::TestApp::phone(state, crate::spec().view);
-        let id = book.id.clone();
-        app.runtime_mut()
-            .update(move |s, tx| s.play_book(&id, None, tx));
-        let playing = app.state().player.book().unwrap();
-        assert_eq!(playing.id, book.id);
-        assert_eq!(playing.chapters.len(), book.chapters.len());
-        assert_eq!(playing.position, 1.25);
-        assert_eq!(playing.source_kind, SourceKind::Server);
-        assert!(
-            app.state().player.error.is_none(),
-            "{:?}",
-            app.state().player.error
-        );
-        assert!(
-            app.state().toast_msg.is_none(),
-            "{:?}",
-            app.state().toast_msg
-        );
-        std::fs::remove_dir_all(&root).unwrap();
-    }
+#[cfg(not(target_arch = "wasm32"))]
+fn remote_tracks_from_session(tracks: &[crate::api::AudioTrack]) -> Vec<RemoteTrack> {
+    tracks
+        .iter()
+        .map(|t| RemoteTrack {
+            content_url: t.content_url.clone(),
+            start_offset: t.start_offset,
+            duration: t.duration,
+            mime_type: t.mime_type.clone(),
+            size: 0,
+        })
+        .collect()
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "state_downloads_tests.rs"]
+mod tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use tests::live_tests;

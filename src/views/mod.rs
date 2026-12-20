@@ -1,3 +1,4 @@
+mod admin;
 mod book_row;
 mod browse;
 mod car_mode;
@@ -20,11 +21,12 @@ mod player_panels;
 mod player_queue;
 mod search;
 mod settings;
+mod shares;
 
 use hobel::{Color, Cursor, Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
 use hobel_kit::{
     Button, ButtonVariant, IconButton, IconButtonVariant, Kit, NavDestination, NavigationBar,
-    Navigator, Scaffold, Spinner, Toast, ToastRegion, TopAppBar,
+    Navigator, Scaffold, SheetDetent, Spinner, Toast, ToastRegion, TopAppBar,
 };
 
 use crate::State;
@@ -54,17 +56,10 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     let has_player = s.player.book().is_some();
     let bottom_pad = if compact { 24.0 } else { 32.0 };
 
-    if let Some((id, message)) = &s.toast_msg {
-        let mut toast = Toast::new(id.to_string(), message);
-        if s.list_undo.is_some() {
-            toast = toast.action(&k, crate::t!("toast.undo"), true, |s: &mut State, tx| {
-                s.undo_list_removal(tx);
-            });
-        }
-        ToastRegion::new().toast(toast.build(&k)).mount(&k, cx);
-    }
     if !s.is_library_ready() {
-        return Scaffold::<State>::new(onboarding::render(s, &k, compact)).build(&k, cx);
+        let root = Scaffold::<State>::new(onboarding::render(s, &k, compact)).build(&k, cx);
+        mount_toast(s, &k, cx, compact, false);
+        return root;
     }
 
     let tab = *s.nav.active_tab();
@@ -129,11 +124,14 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         |route, cx: &mut Cx<State>| {
             let body = match route {
                 Route::BookDetail(id) => detail::render(s, id, &k, usable, top_inset, bottom_pad),
-                Route::Series | Route::Authors | Route::Genres => {
+                Route::Series | Route::Authors | Route::Narrators | Route::Genres => {
                     browse::render_groups(s, route, &k, usable, bottom_pad)
                 }
                 Route::Collection(kind) => {
                     browse::render_collection(s, kind, &k, usable, bottom_pad)
+                }
+                Route::ServerAdmin(source_id) => {
+                    admin::render(s, source_id, &k, usable, bottom_pad)
                 }
                 Route::Root => match tab {
                     AppTab::Home => home::render(s, &k, usable, bottom_pad, !stack.can_pop()),
@@ -165,7 +163,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     dialogs::mount(s, &k, cx);
     now_playing::mount(s, &k, cx, compact);
     dialogs::mount_position_prompt(s, &k, cx);
-
+    mount_toast(s, &k, cx, compact, has_player);
     let shell = Scaffold::new(body).top_app_bar(bar).navigation(tabs);
     if has_player {
         shell
@@ -186,12 +184,15 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
 fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
     let offline = !s.network_status.online();
     match route {
+        Route::ServerAdmin(source_id) => titled_bar(s.admin_screen_title(source_id), false, k)
+            .on_back(crate::t!("app.back"), |s: &mut State| {
+                s.nav.active_stack_mut().pop();
+            }),
         Route::BookDetail(id) => {
             let bookmark_id = id.clone();
             let share_id = id.clone();
             let menu_id = id.clone();
             TopAppBar::new("")
-                .overlay()
                 .on_back(crate::t!("app.back"), |s: &mut State| {
                     s.nav.active_stack_mut().pop();
                 })
@@ -211,7 +212,7 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                     19.0,
                     k.c.icon_base,
                     k,
-                    move |s, tx| s.share(&share_id, tx),
+                    move |s, tx| s.open_share_dialog(&share_id, tx),
                 ))
                 .trailing(frameless_icon(
                     "detail-more",
@@ -226,14 +227,16 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                     },
                 ))
         }
-        Route::Series | Route::Authors | Route::Genres | Route::Collection(_) => {
-            titled_bar(dialogs::route_title(s, route), false, k).on_back(
-                crate::t!("app.back"),
-                |s: &mut State| {
-                    s.nav.active_stack_mut().pop();
-                },
-            )
-        }
+        Route::Series
+        | Route::Authors
+        | Route::Narrators
+        | Route::Genres
+        | Route::Collection(_) => titled_bar(dialogs::route_title(s, route), false, k).on_back(
+            crate::t!("app.back"),
+            |s: &mut State| {
+                s.nav.active_stack_mut().pop();
+            },
+        ),
         Route::Root => match tab {
             AppTab::Home => {
                 let mut bar = titled_bar(crate::t!("app.name"), true, k);
@@ -342,7 +345,62 @@ pub(super) fn viewport(key: &str, body: El) -> El {
         .h_full()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .scroll_anchor()
         .child(body)
+}
+
+fn mount_toast(s: &State, k: &Kit, cx: &mut Cx<State>, compact: bool, has_player: bool) {
+    let Some((id, message)) = &s.toast_msg else {
+        return;
+    };
+    let mut toast = Toast::new(id.to_string(), message);
+    if s.list_undo.is_some() {
+        toast = toast.action(k, crate::t!("toast.undo"), true, |s: &mut State, tx| {
+            s.undo_list_removal(tx);
+        });
+    }
+    let side_pad = if compact { 16.0 } else { 32.0 };
+    let built = toast.build(k);
+    let player_open = s.is_library_ready() && s.sheet.detent() != SheetDetent::Closed;
+    if player_open {
+        let region = col()
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .window_inset_padding([62.0, side_pad, 0.0, side_pad])
+            .justify_start()
+            .child(
+                row().w_full().shrink().min_h(0.0).justify_end().child(
+                    col()
+                        .key("toast-region")
+                        .role("region")
+                        .label(crate::t!("toast.region_label"))
+                        .shrink()
+                        .min_w(0.0)
+                        .min_h(0.0)
+                        .gap(12.0)
+                        .child(built.max_w_frac(1.0)),
+                ),
+            );
+        cx.push_overlay(region);
+        return;
+    }
+    let bottom_pad = if !s.is_library_ready() || (compact && cx.keyboard_inset() > 0.0) {
+        16.0
+    } else if compact && has_player {
+        148.0
+    } else if compact {
+        80.0
+    } else if has_player {
+        86.0
+    } else {
+        24.0
+    };
+    ToastRegion::new()
+        .label(crate::t!("toast.region_label"))
+        .spacing([16.0, side_pad, bottom_pad, side_pad], 12.0)
+        .toast(built)
+        .mount(k, cx);
 }
 
 pub(super) fn margins(width: f32) -> f32 {

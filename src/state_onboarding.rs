@@ -935,7 +935,8 @@ impl State {
             } else {
                 name.clone()
             };
-            self.add_server_source_from_catalog(source_name, account, library, books);
+            let id = self.add_server_source_from_catalog(source_name, account, library, books);
+            self.on_server_catalog_refreshed(&id, tx);
         }
         self.onboarding.libraries = None;
         self.onboarding.password = TextEdit::new("").secure();
@@ -977,6 +978,8 @@ impl State {
         self.apply_server_catalog(id, account, library, books);
         self.update_book_position();
         self.flush_progress();
+        self.flush_bookmarks();
+        self.on_server_catalog_refreshed(id, tx);
         self.onboarding.libraries = None;
         self.onboarding.reconnect = None;
         self.onboarding.password = TextEdit::new("").secure();
@@ -1106,13 +1109,16 @@ impl State {
             return;
         };
         self.invalidate_source(source_id);
+        self.clear_source_events(source_id);
         if let Some(client) = self.client_for(source_id) {
             client.revoke_media();
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.cancel_source_downloads(source_id, false);
         self.server_sessions.remove(source_id);
+        self.clear_admin_for_source(source_id, false);
         self.save_server_credential(source_id, None);
+        self.clear_source_shares(source_id);
         self.source_statuses.insert(
             source_id.to_owned(),
             SourceStatus::Error(crate::t!("toast.sign_in_reconnect").into()),
@@ -1194,6 +1200,7 @@ mod tests {
             server: server.into(),
             username: username.into(),
             token: "token".into(),
+            is_admin: false,
         }
     }
 

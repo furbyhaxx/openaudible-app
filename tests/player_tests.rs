@@ -336,3 +336,270 @@ fn player_surfaces_meet_the_accessibility_guidelines() {
     car.settle();
     car.assert_a11y_guidelines();
 }
+
+struct TempAudio(std::path::PathBuf);
+
+impl TempAudio {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "oa-ui-player-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn write_wav(&self, name: &str, seconds: f64) -> String {
+        let sample_rate: u32 = 8_000;
+        let samples = (f64::from(sample_rate) * seconds).round() as u32;
+        let data_bytes = samples * 2;
+        let mut out = Vec::with_capacity(44 + data_bytes as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16_u32.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        out.extend_from_slice(&2_u16.to_le_bytes());
+        out.extend_from_slice(&16_u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_bytes.to_le_bytes());
+        out.resize(44 + data_bytes as usize, 0);
+        let file = self.0.join(name);
+        std::fs::write(&file, out).unwrap();
+        file.to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for TempAudio {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn multifile_now_playing_distinguishes_file_jumps_from_chapter_skips() {
+    let dir = TempAudio::new();
+    let f0 = dir.write_wav("01.wav", 6.0);
+    let f1 = dir.write_wav("02.wav", 6.0);
+    let mut app = sized("now-playing", (390.0, 844.0));
+    app.runtime_mut().update(move |s, tx| {
+        let mut book = s.player.book().unwrap().clone();
+        book.duration = 12.0;
+        book.chapters = vec![
+            open_audible::model::Chapter {
+                id: 0,
+                start: 0.0,
+                end: 3.0,
+                title: "Intro".into(),
+            },
+            open_audible::model::Chapter {
+                id: 1,
+                start: 3.0,
+                end: 9.0,
+                title: "Across Two Files".into(),
+            },
+            open_audible::model::Chapter {
+                id: 2,
+                start: 9.0,
+                end: 12.0,
+                title: "Closing".into(),
+            },
+        ];
+        book.chapter_count = book.chapters.len();
+        let tracks = vec![
+            open_audible::local::LocalTrack::from_persisted(
+                f0.clone(),
+                None,
+                "File 1".into(),
+                0.0,
+                6.0,
+                None,
+                None,
+                Some(true),
+            ),
+            open_audible::local::LocalTrack::from_persisted(
+                f1,
+                None,
+                "File 2".into(),
+                6.0,
+                6.0,
+                None,
+                None,
+                Some(true),
+            ),
+        ];
+        s.player
+            .play_local_book(book, tracks, f0, 0, Some(4.0), tx.clock())
+            .unwrap();
+        s.player.pause();
+        s.playback_changed(tx);
+    });
+    app.settle();
+    app.assert_a11y_guidelines();
+    assert!(app.find_text("File 1 of 2").is_some());
+    assert!(!disabled(&app, "now-prev-track"));
+    assert!(!disabled(&app, "now-next-track"));
+
+    // File jump advances to File 2 (6.0s), staying inside the spanning chapter (3.0..9.0s).
+    app.tap_key("now-next-track");
+    app.settle();
+    assert_eq!(app.state().player.position(), 6.0);
+    assert_eq!(app.state().player.track_index(), Some(1));
+    assert_eq!(app.state().player.chapter_index(), Some(1));
+    assert!(app.find_text("File 2 of 2").is_some());
+    assert!(disabled(&app, "now-next-track"));
+    assert!(!disabled(&app, "now-prev-track"));
+
+    // Chapter skip from 6.0s advances to Chapter 2 (9.0s), while prev-track returns to File 1 (0.0s).
+    app.tap_key("now-next-chapter");
+    app.settle();
+    assert_eq!(app.state().player.position(), 9.0);
+    assert_eq!(app.state().player.chapter_index(), Some(2));
+    assert_eq!(app.state().player.track_index(), Some(1));
+
+    app.tap_key("now-prev-track");
+    app.settle();
+    assert_eq!(app.state().player.position(), 0.0);
+    assert_eq!(app.state().player.track_index(), Some(0));
+    assert_eq!(app.state().player.chapter_index(), Some(0));
+    assert!(disabled(&app, "now-prev-track"));
+}
+
+#[test]
+fn sleep_fade_extend_near_expiry_motion_disable_and_settings_persistence() {
+    let dir = TempAudio::new();
+    let prefs_path = dir.0.join("prefs.json");
+    let mut app = TestApp::from_app(
+        App::new(hobel::AppSpec {
+            size: (390.0, 844.0),
+            ..spec()
+        })
+        .init(move || {
+            let mut s = State::default();
+            s.scene("now-playing");
+            s
+        }),
+    )
+    .scale(1.0);
+    app.settle();
+    app.runtime_mut().update({
+        let prefs_path = prefs_path.clone();
+        move |s, tx| {
+            s.attach_prefs_for_test(hobel::prefs::Prefs::at(&prefs_path));
+            s.toggle_play(tx);
+        }
+    });
+    app.settle();
+
+    let scroll_sleep = |app: &mut TestApp<State>, target: &str| {
+        let (x, y) = center(app, "sleep-scroll");
+        for _ in 0..20 {
+            let [_, top, _, h] = app.key(target).rect;
+            if top >= 0.0 && top + h <= 844.0 {
+                return;
+            }
+            app.runtime_mut().wheel(x, y, -160.0);
+            app.advance(0.4);
+        }
+    };
+
+    // Open sleep sheet, enable fade-out, verify unsupported motion sensor is disabled cleanly.
+    app.tap_key("now-sleep");
+    app.settle();
+    scroll_sleep(&mut app, "sleep-shake-toggle");
+    assert!(disabled(&app, "sleep-shake-toggle"));
+    app.tap_key("sleep-fade-toggle");
+    app.settle();
+    assert!(app.state().player.sleep_settings().fade_out);
+    app.assert_a11y_guidelines();
+
+    // Start a 1-minute sleep timer and advance into the fade window (50s elapsed -> 10s left).
+    app.runtime_mut().update(|s, tx| {
+        s.player.set_sleep_timer(SleepTimer::Minutes(1), tx.clock());
+        s.set_player_panel(PlayerPanel::Main, tx);
+        s.playback_changed(tx);
+    });
+    app.advance(50.0);
+    app.settle();
+    assert!(
+        app.state().player.is_fading(),
+        "playing={} timer={:?} rem={:?} settings={:?}",
+        app.state().player.is_playing(),
+        app.state().player.sleep_timer(),
+        app.state().player.sleep_timer_remaining(),
+        app.state().player.sleep_settings(),
+    );
+    assert!(app.state().player.current_volume() < 0.8);
+    app.key("now-sleep-extend-bar");
+    app.assert_a11y_guidelines();
+
+    // Manual extend during fade works even with no motion sensor and restores volume immediately.
+    app.tap_key("now-extend-5");
+    app.settle();
+    assert!(!app.state().player.is_fading());
+    assert!((app.state().player.current_volume() - 1.0).abs() < 0.001);
+    assert!(app.state().player.sleep_timer_remaining().unwrap() > 290.0);
+
+    // Sleep sheet also exposes explicit extend controls while a timer is active.
+    app.tap_key("now-sleep");
+    app.settle();
+    app.key("sleep-extend-card");
+    app.tap_key("timer-extend-15");
+    app.settle();
+    assert!(app.state().player.sleep_timer_remaining().unwrap() > 1100.0);
+    app.tap_key("panel-done");
+    app.settle();
+
+    // Enable simulated motion sensor, shake during fade, expire asleep, then disable motion access.
+    app.runtime_mut().update(|s, tx| {
+        s.player
+            .set_motion_capability(open_audible::player::MotionCapability::Available);
+        s.player.set_motion_access(true);
+        s.set_sleep_shake_reset(true, tx);
+        s.player.set_sleep_timer(SleepTimer::Minutes(1), tx.clock());
+        s.playback_changed(tx);
+    });
+    app.advance(50.0);
+    app.settle();
+    assert!(app.state().player.is_fading());
+
+    app.runtime_mut().update(|s, tx| {
+        let now = tx.clock();
+        assert!(s.player.feed_motion_sample(22.0, 0.0, 0.0, false, now) == false);
+        assert!(
+            s.player
+                .feed_motion_sample(22.0, 0.0, 0.0, false, now + 0.25)
+        );
+        s.playback_changed(tx);
+    });
+    app.settle();
+    assert!(!app.state().player.is_fading());
+    assert!((app.state().player.current_volume() - 1.0).abs() < 0.001);
+
+    // Expire asleep: stops playback, restores volume, and shakes afterwards do not restart.
+    app.advance(62.0);
+    app.settle();
+    assert!(!app.state().player.is_playing());
+    assert_eq!(app.state().player.sleep_timer(), SleepTimer::Off);
+    assert!((app.state().player.current_volume() - 1.0).abs() < 0.001);
+
+    // Disable motion access via UI switch and verify preference persistence on close.
+    app.tap_key("now-sleep");
+    app.settle();
+    scroll_sleep(&mut app, "sleep-shake-toggle");
+    app.tap_key("sleep-shake-toggle");
+    app.settle();
+    assert!(!app.state().player.sleep_settings().shake_to_reset);
+
+    app.runtime_mut().update(|s, _| s.on_close());
+    let saved: serde_json::Value = hobel::prefs::Prefs::at(&prefs_path)
+        .get("settings")
+        .unwrap();
+    assert_eq!(saved["sleep_fade_out"], serde_json::Value::Bool(true));
+    assert_eq!(saved["sleep_shake_reset"], serde_json::Value::Bool(false));
+}

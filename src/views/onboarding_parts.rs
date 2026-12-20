@@ -3,7 +3,7 @@ use hobel_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use crate::State;
 use crate::sources::LibrarySource;
-use crate::theme::{Leading, Reflow, body, heading, ts};
+use crate::theme::{Leading, body, heading, ts};
 
 pub(super) fn hero_header(title: &str, subtitle: &str, k: &Kit, compact: bool) -> El {
     let emblem = row()
@@ -230,7 +230,8 @@ pub(super) fn form_field(
         .caret(k.c.text_accent, k.selection())
         .label(label)
         .reveal_caret_on_focus(true)
-        .disabled(disabled);
+        .disabled(disabled)
+        .on_input_change(|s: &mut State, _| s.onboarding.error = None);
     if key == "api-key" {
         editor = editor.secure();
     }
@@ -292,9 +293,10 @@ pub(super) fn secondary_btn(
             row()
                 .key(key)
                 .grow(1.0)
+                .min_w(168.0)
                 .min_h(46.0)
                 .px(12.0)
-                .gap(7.0)
+                .py(8.0)
                 .center()
                 .radius(14.0)
                 .continuous_corners()
@@ -308,7 +310,8 @@ pub(super) fn secondary_btn(
                     text(label)
                         .font(ts(13.5, 600.0).leading(18.0))
                         .color(k.c.text_base)
-                        .reflow()
+                        .wrap()
+                        .max_lines(2)
                         .a11y_hidden(),
                 )
                 .on_press(on_press),

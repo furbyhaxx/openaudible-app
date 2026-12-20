@@ -11,6 +11,7 @@ pub mod playable;
 pub mod player;
 pub mod sources;
 pub mod state;
+pub mod stats;
 mod theme;
 pub mod updater;
 mod views;
