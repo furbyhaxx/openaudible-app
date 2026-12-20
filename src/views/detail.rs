@@ -94,6 +94,68 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         2.0,
     );
 
+    let read_btn = book.has_readable_ebook().then(|| {
+        let fmt_label = book
+            .ebook_format_parsed()
+            .map(|f| f.label())
+            .unwrap_or_default();
+        let read_label = if book.ebook_only {
+            if book.finished {
+                crate::t!("book.read_again").to_string()
+            } else if book.reading_in_progress() {
+                crate::t!("book.continue_reading").to_string()
+            } else {
+                crate::t!("book.read").to_string()
+            }
+        } else if book.reading_in_progress() {
+            crate::tf!("book.continue_reading_format", "format" => fmt_label)
+        } else {
+            crate::tf!("book.read_format", "format" => fmt_label)
+        };
+        let read_id = book.id.clone();
+        if book.ebook_only {
+            k.focus_ring(
+                k.interactive(
+                    row()
+                        .key("detail-read")
+                        .w_full()
+                        .min_h(52.0)
+                        .px(20.0)
+                        .gap(10.0)
+                        .center()
+                        .radius(999.0)
+                        .fill(play_bg)
+                        .role("button")
+                        .label(read_label.clone())
+                        .cursor(Cursor::Pointer)
+                        .child(
+                            icon(&hobel_icons::BOOK_OPEN, 19.0)
+                                .color(play_fg)
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            text(read_label)
+                                .font(ts(16.0, 700.0).leading(20.0))
+                                .color(play_fg)
+                                .reflow()
+                                .a11y_hidden(),
+                        )
+                        .on_press_tx(move |s: &mut State, tx| s.open_reader(read_id.clone(), tx)),
+                ),
+                2.0,
+                2.0,
+            )
+        } else {
+            outlined_action_pill(
+                "detail-read",
+                &read_label,
+                Some(&hobel_icons::BOOK_OPEN),
+                k,
+                move |s, tx| s.open_reader(read_id.clone(), tx),
+            )
+        }
+    });
+
     let library_id = book.id.clone();
     let library_btn = outlined_action_pill(
         "detail-show-library",
@@ -109,17 +171,41 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         .w_full()
         .gap(10.0)
         .children((!book.ebook_only).then_some(play_btn))
+        .children(read_btn)
         .children(download_btn)
         .child(library_btn);
 
     let mut sub_meta = Vec::new();
-    sub_meta.push(if book.ebook_only {
-        crate::t!("book.ebook_only").to_owned()
-    } else if book.is_episode() {
-        crate::t!("podcast.episode").to_owned()
+    if book.ebook_only {
+        match book.ebook_format_parsed() {
+            Some(fmt) if fmt.is_supported() => {
+                sub_meta.push(crate::tf!("book.ebook_only_format", "format" => fmt.label()));
+            }
+            Some(fmt) => {
+                sub_meta.push(crate::tf!(
+                    "book.ebook_only_unsupported",
+                    "format" => fmt.label()
+                ));
+            }
+            None => sub_meta.push(crate::t!("book.ebook_only").to_string()),
+        }
+        if book.ebook_progress > 0.0 && !book.finished {
+            let pct = (book.ebook_progress * 100.0).round() as u32;
+            sub_meta.push(crate::tf!("book.read_percent", "percent" => pct));
+        }
     } else {
-        crate::t!("book.audiobook").to_owned()
-    });
+        sub_meta.push(
+            if book.is_episode() {
+                crate::t!("podcast.episode")
+            } else {
+                crate::t!("book.audiobook")
+            }
+            .to_string(),
+        );
+        if let Some(fmt) = book.ebook_format_parsed() {
+            sub_meta.push(crate::tf!("book.companion_ebook_hint", "format" => fmt.label()));
+        }
+    }
     if book.duration > 0.0 {
         sub_meta.push(fmt_duration_short(book.duration));
     }
@@ -127,7 +213,6 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         sub_meta.push(book.year.clone());
     }
     let meta_line = sub_meta.join(" · ");
-
     let source_pill = (!book.source_name.is_empty()).then(|| {
         let sym = match book.source_kind {
             SourceKind::Local => &hobel_icons::FOLDER,
@@ -415,7 +500,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                 .pb(bottom_pad)
                 .gap(26.0)
                 .child(about)
-                .child(chapters),
+                .children((!book.ebook_only).then_some(chapters)),
         ),
     )
 }

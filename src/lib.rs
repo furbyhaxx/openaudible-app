@@ -9,6 +9,8 @@ pub mod local;
 pub mod model;
 pub mod playable;
 pub mod player;
+pub mod reader;
+pub mod receiver;
 pub mod sources;
 pub mod state;
 pub mod stats;

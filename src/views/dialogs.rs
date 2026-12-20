@@ -286,6 +286,21 @@ fn build_book_menu_dialog(
             k,
             move |s, tx| s.open_book(id_detail.clone(), tx),
         ));
+        if book.has_readable_ebook() {
+            let id_read = id.to_owned();
+            let read_label = if book.reading_in_progress() {
+                crate::t!("book.continue_reading")
+            } else {
+                crate::t!("book.read")
+            };
+            items = items.child(menu_row(
+                "bm-read",
+                read_label,
+                &hobel_icons::BOOK_OPEN,
+                k,
+                move |s, tx| s.open_reader(id_read.clone(), tx),
+            ));
+        }
     }
     for (i, person) in authors.into_iter().enumerate() {
         let key = if i == 0 {
@@ -819,6 +834,7 @@ pub fn collection_title(s: &State, kind: &CollectionKind) -> String {
 
 pub fn route_title(s: &State, route: &Route) -> String {
     match route {
+        Route::Reader(_) => crate::t!("book.read").into(),
         Route::Root | Route::BookDetail(_) => String::new(),
         Route::PodcastShow(source_id, show_id) => s
             .podcast_show(source_id, show_id)

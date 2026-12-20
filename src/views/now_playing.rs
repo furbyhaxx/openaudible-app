@@ -185,10 +185,53 @@ fn player_main(
     };
     let cover = cover_art(book, pixels, cover_size, k);
 
+    let receiver_pill = s.receiver.active.as_ref().map(|active| {
+        let label = crate::tf!("receiver.casting_to", "name" => active.device.friendly_name);
+        k.focus_ring(
+            k.interactive(
+                row()
+                    .key("now-receiver-pill")
+                    .min_h(44.0)
+                    .px(12.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(999.0)
+                    .fill(k.c.bg_accent.alpha(if k.dark { 0.28 } else { 0.16 }))
+                    .border(1.0, k.c.bg_accent)
+                    .role("button")
+                    .label(label.clone())
+                    .cursor(Cursor::Pointer)
+                    .child(
+                        icon(&hobel_icons::CAST, 15.0)
+                            .color(k.c.text_accent)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        text(label)
+                            .font(ts(12.5, 650.0).leading(16.0))
+                            .color(k.c.text_base)
+                            .max_lines(1)
+                            .a11y_hidden(),
+                    )
+                    .on_press_tx(|s: &mut State, tx| {
+                        s.set_player_panel(PlayerPanel::AudioOutput, tx);
+                    }),
+            ),
+            2.0,
+            -2.0,
+        )
+    });
+
+    let audio_route_label = match &s.receiver.active {
+        Some(active) => crate::tf!("receiver.casting_to", "name" => active.device.friendly_name),
+        None => crate::t!("player.audio_output_devices").to_owned(),
+    };
+
     let top_bar = row()
         .w_full()
         .center_y()
         .justify_between()
+        .gap(8.0)
         .child(glass_circle_btn(
             "now-collapse",
             crate::t!("player.minimize"),
@@ -196,13 +239,14 @@ fn player_main(
             k,
             |s, tx| s.close_player(tx),
         ))
+        .children(receiver_pill)
         .child(
             row()
                 .center_y()
                 .gap(10.0)
                 .child(glass_circle_btn(
                     "now-audio-route",
-                    crate::t!("player.audio_output_devices"),
+                    &audio_route_label,
                     &hobel_icons::CAST,
                     k,
                     |s, tx| s.set_player_panel(PlayerPanel::AudioOutput, tx),

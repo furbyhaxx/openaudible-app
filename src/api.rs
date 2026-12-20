@@ -72,7 +72,7 @@ async fn json_request(
 mod podcasts;
 pub use podcasts::*;
 pub mod remote_lists;
-pub(crate) mod sessions;
+pub mod sessions;
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn ensure_browser_media() -> Result<()> {
     transport::enable_media().await
@@ -161,9 +161,18 @@ impl Account {
             .get(&(lookup.clone(), book.episode_id.clone()))
         {
             book.position = progress.current_time.clamp(0.0, book.duration);
-            book.finished =
-                progress.is_finished || crate::model::reached_end(book.position, book.duration);
+            if book.ebook_only {
+                book.finished = progress.is_finished;
+            } else {
+                book.finished =
+                    progress.is_finished || crate::model::reached_end(book.position, book.duration);
+            }
             book.last_listened_at = progress.last_update;
+            book.ebook_location.clone_from(&progress.ebook_location);
+            book.ebook_progress = progress.ebook_progress.clamp(0.0, 1.0);
+            if progress.ebook_progress > 0.0 || progress.ebook_location.is_some() {
+                book.last_read_at = progress.last_update;
+            }
         }
     }
 
@@ -209,6 +218,8 @@ pub struct PlaySession {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTrack {
+    #[serde(default)]
+    pub index: Option<u32>,
     pub content_url: String,
     pub duration: f64,
     #[serde(default)]
@@ -229,6 +240,23 @@ impl Client {
         match self.json::<Progress>("GET", url, None).await {
             Ok(p) => Ok((p.current_time, p.is_finished, p.last_update)),
             Err(error) if error == status_error(404) => Ok((0.0, false, 0)),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) async fn read_ebook_progress(
+        &self,
+        id: &str,
+    ) -> Result<(Option<String>, f64, bool, u64)> {
+        let url = self.url(&["api", "me", "progress", id]);
+        match self.json::<Progress>("GET", url, None).await {
+            Ok(p) => Ok((
+                p.ebook_location,
+                p.ebook_progress.clamp(0.0, 1.0),
+                p.is_finished,
+                p.last_update,
+            )),
+            Err(error) if error == status_error(404) => Ok((None, 0.0, false, 0)),
             Err(error) => Err(error),
         }
     }
@@ -682,6 +710,54 @@ impl Client {
             .await
     }
 
+    /// Opens a playback session for a network receiver without enabling the browser's
+    /// credential-injecting service worker. Track streaming uses the session-scoped public
+    /// endpoint so the receiver never receives account tokens.
+    pub async fn start_cast_session(&self, id: &str) -> Result<PlaySession> {
+        let url = self.url(&["api", "items", id, "play"]);
+        let mut play: PlaySession = self
+            .json(
+                "POST",
+                url,
+                Some(json!({
+                    "deviceInfo": {
+                        "deviceId": "openaudible",
+                        "clientName": "OpenAudible",
+                        "deviceName": "OpenAudible",
+                    },
+                    "mediaPlayer": "upnp-dlna",
+                    "forceDirectPlay": true,
+                    "supportedMimeTypes": ["audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/wav", "audio/flac"],
+                })),
+            )
+            .await?;
+        valid_session_id(&play.id)?;
+        if play.audio_tracks.is_empty() {
+            return Err(Error::Message(
+                "This audiobook has no playable audio tracks.".into(),
+            ));
+        }
+        play.audio_tracks
+            .sort_by(|a, b| a.start_offset.total_cmp(&b.start_offset));
+        for (pos, track) in play.audio_tracks.iter().enumerate() {
+            let idx = track.index.unwrap_or((pos + 1) as u32);
+            self.public_session_track_url(&play.id, idx)?;
+        }
+        Ok(play)
+    }
+
+    /// Session-scoped public stream URL for casting (`/public/session/:id/track/:index`).
+    /// Contains no account token and becomes invalid as soon as the session closes.
+    pub fn public_session_track_url(&self, session_id: &str, track_index: u32) -> Result<String> {
+        let sid = valid_session_id(session_id)?;
+        let index = track_index.to_string();
+        let url = self.url(&["public", "session", sid, "track", &index]);
+        debug_assert!(
+            url.username().is_empty() && url.password().is_none() && url.query().is_none()
+        );
+        Ok(url.into())
+    }
+
     /// Saves the listening position. With `finished` unset, the server decides: it marks the
     /// book finished within the app's finish margin of the end. `Some` sets it explicitly.
     pub async fn sync_progress(
@@ -707,6 +783,51 @@ impl Client {
         };
         self.bytes("PATCH", url, Some(body), JSON_LIMIT).await?;
         Ok(())
+    }
+
+    /// Saves the ebook reading position without touching companion audiobook playback position.
+    /// Only sets `isFinished` when `finished` is `Some` (e.g., for ebook-only items).
+    pub async fn sync_ebook_progress(
+        &self,
+        id: &str,
+        location: Option<&str>,
+        progress: f64,
+        finished: Option<bool>,
+    ) -> Result<()> {
+        let url = self.url(&["api", "me", "progress", id]);
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "ebookLocation".into(),
+            location.map_or(Value::Null, |loc| Value::String(loc.to_owned())),
+        );
+        obj.insert("ebookProgress".into(), json!(progress.clamp(0.0, 1.0)));
+        if let Some(finished) = finished {
+            obj.insert("isFinished".into(), Value::Bool(finished));
+        }
+        self.bytes("PATCH", url, Some(Value::Object(obj)), JSON_LIMIT)
+            .await?;
+        Ok(())
+    }
+
+    /// Fetches the raw bytes of the item's ebook file (`GET /api/items/:id/ebook` or `/:ino`).
+    pub async fn fetch_ebook_bytes(&self, id: &str, ino: Option<&str>) -> Result<Vec<u8>> {
+        let url = match ino.filter(|s| !s.is_empty()) {
+            Some(ino) => self.url(&["api", "items", id, "ebook", ino]),
+            None => self.url(&["api", "items", id, "ebook"]),
+        };
+        transport::request_raw(
+            "GET",
+            url,
+            self.token.as_deref(),
+            None,
+            None,
+            Vec::new(),
+            crate::reader::MAX_EBOOK_BYTES,
+            120,
+            None,
+        )
+        .await?
+        .checked()
     }
 
     pub async fn fetch_cover_bytes(&self, id: &str) -> Result<Vec<u8>> {
@@ -928,6 +1049,19 @@ fn invalid_server() -> Error {
     Error::InvalidAddress
 }
 
+fn valid_session_id(id: &str) -> Result<&str> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(Error::Message(
+            "Audiobookshelf returned an invalid session id.".into(),
+        ));
+    }
+    Ok(id)
+}
+
 pub(crate) fn no_libraries() -> Error {
     Error::Message(crate::t!("onboarding.no_supported_libraries").into())
 }
@@ -969,12 +1103,23 @@ struct Progress {
     library_item_id: String,
     #[serde(default)]
     episode_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_f64")]
     current_time: f64,
     #[serde(default)]
     is_finished: bool,
     #[serde(default)]
     last_update: u64,
+    #[serde(default)]
+    ebook_location: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_f64")]
+    ebook_progress: f64,
+}
+
+fn deserialize_null_f64<'de, D>(deserializer: D) -> std::result::Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(0.0))
 }
 
 #[derive(Deserialize)]
@@ -1009,6 +1154,7 @@ impl Item {
             num_chapters,
             num_audio_files,
             num_tracks,
+            ebook_format: media_ebook_format,
             ebook_file,
             mut chapters,
         } = self.media;
@@ -1022,8 +1168,54 @@ impl Item {
             .user_media_progress
             .as_ref()
             .map_or(0, |p| p.last_update);
-        let finished = self.user_media_progress.is_some_and(|p| p.is_finished)
-            || crate::model::reached_end(position, duration);
+        let ebook_location = self
+            .user_media_progress
+            .as_ref()
+            .and_then(|p| p.ebook_location.clone())
+            .filter(|loc| !loc.is_empty());
+        let ebook_progress = self
+            .user_media_progress
+            .as_ref()
+            .map_or(0.0, |p| p.ebook_progress.clamp(0.0, 1.0));
+        let last_read_at = if ebook_progress > 0.0 || ebook_location.is_some() {
+            last_listened_at
+        } else {
+            0
+        };
+        let ebook_only = num_tracks.or(num_audio_files) == Some(0)
+            || (ebook_file.is_some()
+                && num_tracks.or(num_audio_files).unwrap_or(0) == 0
+                && duration == 0.0);
+        let is_finished = self.user_media_progress.is_some_and(|p| p.is_finished);
+        let finished = if ebook_only {
+            is_finished
+        } else {
+            is_finished || crate::model::reached_end(position, duration)
+        };
+        let parsed_ebook_file = ebook_file.map(|ef| {
+            let meta = ef.metadata.unwrap_or_default();
+            let filename = meta.filename.unwrap_or_default();
+            let fmt = ef
+                .ebook_format
+                .or(ef.format)
+                .or_else(|| meta.ext.map(|e| e.trim_start_matches('.').to_owned()))
+                .or_else(|| filename.rsplit_once('.').map(|(_, ext)| ext.to_owned()))
+                .unwrap_or_default();
+            crate::model::EbookFile {
+                ino: ef.ino,
+                format: crate::reader::normalize_format_str(&fmt).unwrap_or_default(),
+                filename,
+                size: meta.size,
+            }
+        });
+        let ebook_format = media_ebook_format
+            .as_deref()
+            .and_then(crate::reader::normalize_format_str)
+            .or_else(|| {
+                parsed_ebook_file
+                    .as_ref()
+                    .and_then(|ef| crate::reader::normalize_format_str(&ef.format))
+            });
         let authors: Vec<Contributor> = metadata
             .authors
             .into_iter()
@@ -1070,10 +1262,7 @@ impl Item {
             genres: metadata.genres,
             year: metadata.published_year.unwrap_or_default(),
             language: metadata.language.unwrap_or_default(),
-            ebook_only: num_tracks.or(num_audio_files) == Some(0)
-                || (ebook_file.is_some()
-                    && num_tracks.or(num_audio_files).unwrap_or(0) == 0
-                    && duration == 0.0),
+            ebook_only,
             duration,
             has_cover: cover_path.is_some_and(|path| !path.is_empty()),
             chapter_count: num_chapters.unwrap_or(chapters.len()),
@@ -1082,6 +1271,11 @@ impl Item {
             finished,
             added_at: self.added_at,
             last_listened_at,
+            ebook_format,
+            ebook_file: parsed_ebook_file,
+            ebook_location,
+            ebook_progress,
+            last_read_at,
         }
     }
 }
@@ -1092,12 +1286,31 @@ struct Media {
     metadata: Metadata,
     num_audio_files: Option<usize>,
     num_tracks: Option<usize>,
-    ebook_file: Option<serde::de::IgnoredAny>,
+    ebook_format: Option<String>,
+    ebook_file: Option<ApiEbookFile>,
     duration: Option<f64>,
     cover_path: Option<String>,
     num_chapters: Option<usize>,
     #[serde(default)]
     chapters: Vec<Chapter>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiEbookFile {
+    ino: Option<String>,
+    ebook_format: Option<String>,
+    format: Option<String>,
+    metadata: Option<ApiEbookMeta>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiEbookMeta {
+    filename: Option<String>,
+    ext: Option<String>,
+    #[serde(default)]
+    size: u64,
 }
 #[cfg(test)]
 #[test]

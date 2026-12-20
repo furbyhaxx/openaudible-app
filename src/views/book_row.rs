@@ -18,6 +18,15 @@ pub(super) fn book_description(s: &State, book: &Book) -> String {
     }
     parts.push(if book.finished {
         crate::t!("book.finished").to_string()
+    } else if book.ebook_only {
+        if book.reading_in_progress() {
+            let pct = (book.ebook_progress * 100.0).round() as u32;
+            crate::tf!("book.read_percent", "percent" => pct)
+        } else if let Some(fmt) = book.ebook_format_parsed() {
+            fmt.label()
+        } else {
+            crate::t!("book.ebook_only").to_string()
+        }
     } else if book.in_progress() {
         fmt_remaining((book.duration - book.position).max(0.0))
     } else {
@@ -40,6 +49,43 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
             .font(ts(12.5, 500.0).leading(16.0))
             .color(k.c.text_muted)
             .a11y_hidden()
+    } else if book.ebook_only {
+        if book.reading_in_progress() {
+            let ratio = (book.ebook_progress as f32).clamp(0.04, 1.0);
+            let pct = (book.ebook_progress * 100.0).round() as u32;
+            let pct_label = crate::tf!("book.read_percent", "percent" => pct);
+            row()
+                .center_y()
+                .gap(8.0)
+                .a11y_hidden()
+                .child(
+                    row().w(68.0).h(4.0).radius(999.0).fill(k.c.layer_03).child(
+                        el().w_frac(ratio)
+                            .h_full()
+                            .radius(999.0)
+                            .fill(k.c.bg_accent),
+                    ),
+                )
+                .child(
+                    text(pct_label)
+                        .font(ts(12.0, 500.0).leading(16.0))
+                        .font_features([(*b"tnum", 1)])
+                        .color(k.c.text_muted)
+                        .reflow(),
+                )
+        } else {
+            let badge = match book.ebook_format_parsed() {
+                Some(fmt) if fmt.is_supported() => {
+                    crate::tf!("book.ebook_only_format", "format" => fmt.label())
+                }
+                Some(fmt) => crate::tf!("book.ebook_only_unsupported", "format" => fmt.label()),
+                None => crate::t!("book.ebook_only").to_string(),
+            };
+            text(badge)
+                .font(ts(12.5, 450.0).leading(16.0))
+                .color(k.c.text_muted)
+                .a11y_hidden()
+        }
     } else if book.in_progress() {
         let ratio = (book.progress() as f32).clamp(0.04, 1.0);
         let rem = fmt_remaining((book.duration - book.position).max(0.0));
@@ -163,13 +209,30 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
     } else {
         let play_id = id.clone();
         let menu_id = id.clone();
-        let play_btn = outlined_play_button(&format!("row-play-{id}"), playing, k, move |s, tx| {
-            if s.is_loaded(&play_id) && s.player.is_playing() {
-                s.toggle_play(tx);
-            } else {
-                s.play_book(&play_id, None, tx);
-            }
-        });
+        let primary_btn = if book.ebook_only {
+            book.has_readable_ebook().then(|| {
+                outlined_icon_button(
+                    &format!("row-read-{id}"),
+                    crate::t!("book.read"),
+                    &hobel_icons::BOOK_OPEN,
+                    k,
+                    move |s, tx| s.open_reader(play_id.clone(), tx),
+                )
+            })
+        } else {
+            Some(outlined_play_button(
+                &format!("row-play-{id}"),
+                playing,
+                k,
+                move |s, tx| {
+                    if s.is_loaded(&play_id) && s.player.is_playing() {
+                        s.toggle_play(tx);
+                    } else {
+                        s.play_book(&play_id, None, tx);
+                    }
+                },
+            ))
+        };
         let more_btn = k.focus_ring(
             k.interactive(
                 row()
@@ -192,7 +255,11 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
             2.0,
             -2.0,
         );
-        row().center_y().gap(0.0).child(play_btn).child(more_btn)
+        row()
+            .center_y()
+            .gap(0.0)
+            .children(primary_btn)
+            .child(more_btn)
     };
 
     let item = row()
@@ -218,14 +285,21 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
         move |s: &mut State| s.swipe_state(&row_id),
         item,
     )
-    .leading(
+    .leading(if book.ebook_only {
+        SwipeAction::new(
+            "read",
+            crate::t!("book.swipe_read"),
+            move |s: &mut State| s.row_action = Some(RowAction::Read(play.clone())),
+        )
+        .icon(&hobel_icons::BOOK_OPEN)
+    } else {
         SwipeAction::new(
             "play",
             crate::t!("book.swipe_play"),
             move |s: &mut State| s.row_action = Some(RowAction::Play(play.clone())),
         )
-        .icon(&glyphs::PLAY),
-    )
+        .icon(&glyphs::PLAY)
+    })
     .trailing(
         SwipeAction::new(
             "bookmark",
@@ -236,6 +310,39 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
     )
     .build(k)
     .test_id(format!("swipe-{}", book.id))
+}
+
+pub fn outlined_icon_button(
+    key: &str,
+    label: &str,
+    symbol: &'static Icon,
+    k: &Kit,
+    f: impl Fn(&mut State, &mut hobel::Tx) + 'static,
+) -> El {
+    k.focus_ring(
+        k.interactive(
+            row()
+                .key(key)
+                .size(44.0, 44.0)
+                .center()
+                .radius(999.0)
+                .role("button")
+                .label(label)
+                .cursor(Cursor::Pointer)
+                .child(
+                    row()
+                        .size(34.0, 34.0)
+                        .center()
+                        .radius(999.0)
+                        .border(1.5, k.c.border_strong)
+                        .a11y_hidden()
+                        .child(icon(symbol, 15.0).color(k.c.text_base)),
+                )
+                .on_press_tx(f),
+        ),
+        2.0,
+        -2.0,
+    )
 }
 
 pub fn outlined_play_button(

@@ -255,6 +255,7 @@ impl State {
                     .iter()
                     .zip(urls)
                     .map(|(t, content_url)| AudioTrack {
+                        index: None,
                         content_url,
                         duration: t.duration,
                         start_offset: t.start_offset,

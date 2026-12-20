@@ -313,28 +313,44 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
     } else {
         book.position
     };
-    let chapter = book
-        .chapter_at(position)
-        .map_or_else(|| book.author.clone(), |i| book.chapters[i].title.clone());
-    let ratio = if book.duration > 0.0 {
+    let chapter = if book.ebook_only {
+        book.author.clone()
+    } else {
+        book.chapter_at(position)
+            .map_or_else(|| book.author.clone(), |i| book.chapters[i].title.clone())
+    };
+    let ratio = if book.ebook_only {
+        book.ebook_progress.clamp(0.0, 1.0) as f32
+    } else if book.duration > 0.0 {
         (position / book.duration).clamp(0.0, 1.0) as f32
     } else {
         0.0
     };
-    let remaining = fmt_remaining((book.duration - position).max(0.0));
-    let cta_label = if playing {
-        crate::tf!("book.pause_remaining", "remaining" => remaining)
+    let cta_label = if book.ebook_only {
+        if book.reading_in_progress() {
+            crate::t!("book.continue_reading").to_string()
+        } else {
+            crate::t!("book.read").to_string()
+        }
     } else {
-        crate::tf!("book.resume_remaining", "remaining" => remaining)
+        let remaining = fmt_remaining((book.duration - position).max(0.0));
+        if playing {
+            crate::tf!("book.pause_remaining", "remaining" => remaining)
+        } else {
+            crate::tf!("book.resume_remaining", "remaining" => remaining)
+        }
     };
     let (grad_top, grad_bottom) = book_hero_gradient(book, pixels, k);
     let tint = book_button_tint(book, pixels, k);
 
     let id_open = book.id.clone();
     let id_play = book.id.clone();
+    let is_ebook_only = book.ebook_only;
 
     let cta = ProgressButton::new(cta_label)
-        .icon(if playing {
+        .icon(if is_ebook_only {
+            &hobel_icons::BOOK_OPEN
+        } else if playing {
             &glyphs::PAUSE
         } else {
             &glyphs::PLAY
@@ -342,7 +358,9 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
         .progress(ratio)
         .tint(tint)
         .on_press_tx(move |s: &mut State, tx| {
-            if s.is_loaded(&id_play) && s.player.is_playing() {
+            if is_ebook_only {
+                s.open_reader(id_play.clone(), tx);
+            } else if s.is_loaded(&id_play) && s.player.is_playing() {
                 s.toggle_play(tx);
             } else {
                 s.play_book(&id_play, None, tx);
@@ -456,7 +474,12 @@ fn compact_continue_card(s: &State, book: &Book, k: &Kit) -> El {
     let pixels = s.cover(&book.id);
     let id = book.id.clone();
     let ratio = book.progress() as f32;
-    let remaining = fmt_remaining((book.duration - book.position).max(0.0));
+    let remaining = if book.ebook_only {
+        let pct = (book.ebook_progress * 100.0).round() as u32;
+        crate::tf!("book.read_percent", "percent" => pct)
+    } else {
+        fmt_remaining((book.duration - book.position).max(0.0))
+    };
     k.focus_ring(
         k.interactive(
             row()

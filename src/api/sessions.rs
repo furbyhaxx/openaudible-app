@@ -74,7 +74,7 @@ const fn platform_model() -> &'static str {
 /// Incremental listening update sent to `POST /api/session/:id/sync` and `/close`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SessionSyncPayload {
+pub struct SessionSyncPayload {
     pub current_time: f64,
     pub time_listened: f64,
     pub duration: f64,
@@ -181,7 +181,7 @@ impl Client {
     }
 
     /// Reports measured listening time and current position for an open server session.
-    pub(crate) async fn sync_play_session(
+    pub async fn sync_play_session(
         &self,
         session_id: &str,
         payload: &SessionSyncPayload,
@@ -194,7 +194,7 @@ impl Client {
     }
 
     /// Closes an open server session, optionally flushing a final listening delta.
-    pub(crate) async fn close_play_session(
+    pub async fn close_play_session(
         &self,
         session_id: &str,
         payload: Option<&SessionSyncPayload>,

@@ -11,8 +11,8 @@ use crate::api::{Account, Client, Error};
 use crate::local::{LocalSourceConfig, ScanProgress, ScannedBook};
 use crate::model::{AuthSession, Book, Library, UserContext, merge_key, same_book};
 use crate::sources::{
-    LibrarySource, LocalProgress, ServerAuthKind, ServerSourceConfig, SourceStatus,
-    book_from_scanned, build_source_list, next_source_id, tag_server_book,
+    LibrarySource, ServerAuthKind, ServerSourceConfig, SourceStatus, book_from_scanned,
+    build_source_list, next_source_id, tag_server_book,
 };
 
 use crate::sources::SourceKind;
@@ -78,6 +78,7 @@ impl State {
         self.play_seq += 1;
         self.play_loading = None;
         self.close_source_active_session(id);
+        self.teardown_receiver_for_source(id, 0.0);
         if self.player.book().is_some_and(|b| b.source_id == id) {
             self.player.stop();
             self.sheet.close();
@@ -757,9 +758,16 @@ impl State {
                             } else {
                                 progress.position.max(0.0)
                             };
-                            book.finished = progress.finished
-                                || crate::model::reached_end(book.position, book.duration);
+                            book.finished = if book.ebook_only {
+                                progress.finished
+                            } else {
+                                progress.finished
+                                    || crate::model::reached_end(book.position, book.duration)
+                            };
                             book.last_listened_at = progress.updated_at;
+                            book.ebook_location.clone_from(&progress.ebook_location);
+                            book.ebook_progress = progress.ebook_progress.clamp(0.0, 1.0);
+                            book.last_read_at = progress.last_read_at;
                         }
                         merged.push(book);
                     }
@@ -800,6 +808,19 @@ impl State {
                             if !local.finished && local.position <= 0.0 {
                                 local.position = book.position.min(local.duration);
                             }
+                            if local.ebook_file.is_none() && book.ebook_file.is_some() {
+                                local.ebook_format.clone_from(&book.ebook_format);
+                                local.ebook_file.clone_from(&book.ebook_file);
+                            }
+                            if book.last_read_at > local.last_read_at
+                                || (local.ebook_location.is_none()
+                                    && local.ebook_progress <= 0.0
+                                    && (book.ebook_location.is_some() || book.ebook_progress > 0.0))
+                            {
+                                local.ebook_location.clone_from(&book.ebook_location);
+                                local.ebook_progress = book.ebook_progress;
+                                local.last_read_at = book.last_read_at;
+                            }
                             self.server_copies.insert(local.id.clone(), book.clone());
                         }
                         None => merged.push(book.clone()),
@@ -831,6 +852,9 @@ impl State {
             if let Some(book) = self.books.iter().find(|book| book.id == *id) {
                 detail.position = book.position;
                 detail.finished = book.finished;
+                detail.ebook_location.clone_from(&book.ebook_location);
+                detail.ebook_progress = book.ebook_progress;
+                detail.last_read_at = book.last_read_at;
                 true
             } else {
                 false
@@ -1267,6 +1291,8 @@ impl State {
         for list in &mut self.custom_lists {
             list.book_ids.retain(|id| !owned(id));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::reader::cache::remove_source_ebooks(source_id);
         self.remove_source_remote_lists(source_id);
         self.credential_errors.remove(source_id);
         self.shortcuts_dirty = true;
@@ -1306,18 +1332,32 @@ impl State {
             return;
         }
         let now_ms = crate::model::now_ms();
-        self.local_progress.insert(
-            id.to_owned(),
-            LocalProgress {
-                position,
-                finished,
-                updated_at: now_ms,
-            },
-        );
+        let entry = self.local_progress.entry(id.to_owned()).or_default();
+        entry.position = position;
+        entry.finished = finished;
+        entry.updated_at = now_ms;
         self.mark_local_progress_dirty(id);
         self.save_progress_snapshot();
     }
 
+    pub fn record_local_ebook_progress(
+        &mut self,
+        id: &str,
+        location: Option<String>,
+        progress: f64,
+        finished_override: Option<bool>,
+    ) {
+        let now_ms = crate::model::now_ms();
+        let entry = self.local_progress.entry(id.to_owned()).or_default();
+        entry.ebook_location = location;
+        entry.ebook_progress = progress.clamp(0.0, 1.0);
+        entry.last_read_at = now_ms;
+        if let Some(fin) = finished_override {
+            entry.finished = fin;
+        }
+        self.mark_local_progress_dirty(id);
+        self.save_progress_snapshot();
+    }
     pub fn add_server_source_from_catalog(
         &mut self,
         name: String,
@@ -1814,6 +1854,7 @@ mod merge_tests {
                 position: 1741.93 - 60.0,
                 finished: false,
                 updated_at: 0,
+                ..Default::default()
             },
         );
         state.rebuild_merged_catalog();

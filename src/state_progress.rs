@@ -18,6 +18,19 @@ pub(super) struct SavedPositions {
     pub(super) disabled: bool,
     pub(super) last_book: Option<String>,
     pub(super) books: HashMap<String, Entry>,
+    #[serde(default)]
+    ebook_books: HashMap<String, EbookEntry>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct EbookEntry {
+    location: Option<String>,
+    progress: f64,
+    finished: Option<bool>,
+    ebook_only: bool,
+    pending: bool,
+    #[serde(default)]
+    seq: u64,
 }
 
 #[cfg(any(test, target_os = "android"))]
@@ -175,6 +188,12 @@ pub(super) struct ProgressSync {
     generation: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ProgressJob {
+    Audio(String),
+    Ebook(String),
+}
+
 pub(crate) struct PositionPrompt {
     pub(super) id: String,
     pub title: String,
@@ -209,6 +228,14 @@ impl State {
                 id.starts_with(&prefix) && (entry.pending || entry.mark.is_some())
             })
             .map(|(id, _)| id.as_str())
+            .chain(
+                self.progress
+                    .saved
+                    .ebook_books
+                    .iter()
+                    .filter(|(id, e)| id.starts_with(&prefix) && e.pending)
+                    .map(|(id, _)| id.as_str()),
+            )
             .collect();
         counted.len() + self.unsent_sessions_for_source(source_id, &counted)
     }
@@ -230,6 +257,9 @@ impl State {
         for entry in self.progress.saved.books.values_mut() {
             entry.pending = false;
             entry.mark = None;
+        }
+        for entry in self.progress.saved.ebook_books.values_mut() {
+            entry.pending = false;
         }
         if !enabled {
             self.disable_session_sync();
@@ -273,6 +303,10 @@ impl State {
             .saved
             .books
             .retain(|id, _| !id.starts_with(&prefix));
+        self.progress
+            .saved
+            .ebook_books
+            .retain(|id, _| !id.starts_with(&prefix));
         self.progress.checks.retain(|id| !id.starts_with(&prefix));
         self.progress
             .failed
@@ -312,6 +346,145 @@ impl State {
         } else if !self.progress_sync_enabled() {
             book.position = 0.0;
             book.finished = false;
+        }
+        if let Some(eb) = self.progress.saved.ebook_books.get(&book.id)
+            && (eb.pending || eb.progress > 0.0 || eb.location.is_some())
+        {
+            book.ebook_location.clone_from(&eb.location);
+            book.ebook_progress = eb.progress.clamp(0.0, 1.0);
+            if book.ebook_only
+                && let Some(fin) = eb.finished
+            {
+                book.finished = fin;
+            }
+        } else if !self.progress_sync_enabled() {
+            book.ebook_location = None;
+            book.ebook_progress = 0.0;
+            if book.ebook_only {
+                book.finished = false;
+            }
+        }
+    }
+
+    pub(crate) fn has_pending_ebook_sync(&self, server_book_id: &str) -> bool {
+        self.progress
+            .saved
+            .ebook_books
+            .get(server_book_id)
+            .is_some_and(|entry| entry.pending)
+    }
+
+    pub(crate) fn apply_ebook_book_fields(
+        &mut self,
+        id: &str,
+        location: Option<String>,
+        progress: f64,
+        finished_override: Option<bool>,
+        update_timestamp: bool,
+    ) {
+        let clamped = progress.clamp(0.0, 1.0);
+        let now_ms = if update_timestamp {
+            crate::model::now_ms()
+        } else {
+            0
+        };
+        let library = self.library_id(id).to_owned();
+        let apply = |book: &mut Book| {
+            book.ebook_location.clone_from(&location);
+            book.ebook_progress = clamped;
+            if now_ms > 0 {
+                book.last_read_at = now_ms;
+            }
+            if book.ebook_only
+                && let Some(fin) = finished_override
+            {
+                book.finished = fin;
+            }
+        };
+        if let Some(slot) = source_of(id)
+            .and_then(|source| self.source_books.get_mut(source))
+            .and_then(|books| books.iter_mut().find(|book| book.id == id))
+        {
+            apply(slot);
+        }
+        if library != id
+            && let Some(copy) = self.server_copies.get_mut(&library)
+        {
+            apply(copy);
+            if let Some(slot) = self
+                .source_books
+                .get_mut(&copy.source_id)
+                .and_then(|books| books.iter_mut().find(|book| book.id == copy.id))
+            {
+                apply(slot);
+            }
+        }
+        for key in [id, library.as_str()] {
+            if let Some(&idx) = self.book_index.get(key)
+                && let Some(book) = Arc::make_mut(&mut self.books).get_mut(idx)
+                && book.id == key
+            {
+                apply(book);
+            } else if let Some(book) = Arc::make_mut(&mut self.books)
+                .iter_mut()
+                .find(|book| book.id == key)
+            {
+                apply(book);
+            }
+            if let Some(detail) = self.detail_cache.get_mut(key) {
+                apply(detail);
+            }
+        }
+    }
+
+    pub fn record_ebook_progress(
+        &mut self,
+        id: &str,
+        location: Option<String>,
+        progress: f64,
+        finished_override: Option<bool>,
+    ) {
+        let Some(mut book) = self.book(id).cloned() else {
+            return;
+        };
+        let clamped = progress.clamp(0.0, 1.0);
+        self.apply_ebook_book_fields(id, location.clone(), clamped, finished_override, true);
+        if book.source_kind == SourceKind::Local {
+            self.record_local_ebook_progress(id, location.clone(), clamped, finished_override);
+            let Some(copy) = self.server_copies.get(id).cloned() else {
+                return;
+            };
+            book = copy;
+        }
+        if book.source_kind == SourceKind::Server {
+            let sync = self.progress_sync_enabled() && self.source_allows_sync(&book.source_id);
+            let entry = self
+                .progress
+                .saved
+                .ebook_books
+                .entry(book.id.clone())
+                .or_insert_with(|| EbookEntry {
+                    location: None,
+                    progress: 0.0,
+                    finished: None,
+                    ebook_only: book.ebook_only,
+                    pending: false,
+                    seq: 0,
+                });
+            entry.location = location;
+            entry.progress = clamped;
+            entry.ebook_only = book.ebook_only;
+            if book.ebook_only
+                && let Some(fin) = finished_override
+            {
+                entry.finished = Some(fin);
+            }
+            entry.pending = sync;
+            entry.seq += 1;
+            self.progress.failed.remove(&book.id);
+            self.progress.attempts.remove(&book.id);
+            self.save_preferences();
+            self.pump_progress();
         }
     }
 
@@ -563,7 +736,7 @@ impl State {
     /// The next book to talk to: queued checks first, then unsent positions. A book waits
     /// while its account has a request in flight, while its conflict prompt is open or while
     /// it sits out a failure.
-    fn next_progress_job(&mut self) -> Option<String> {
+    fn next_progress_job(&mut self) -> Option<ProgressJob> {
         let progress = &self.progress;
         let sessions_busy = &self.sessions.busy;
         let blocked = |id: &str| {
@@ -576,14 +749,22 @@ impl State {
                 || self.session_owns_progress_upload(id)
         };
         if let Some(index) = progress.checks.iter().position(|id| !blocked(id)) {
-            return self.progress.checks.remove(index);
+            return self.progress.checks.remove(index).map(ProgressJob::Audio);
         }
         progress
             .saved
             .books
             .iter()
             .find(|(id, entry)| entry.pending && !blocked(id))
-            .map(|(id, _)| id.clone())
+            .map(|(id, _)| ProgressJob::Audio(id.clone()))
+            .or_else(|| {
+                progress
+                    .saved
+                    .ebook_books
+                    .iter()
+                    .find(|(id, e)| e.pending && !blocked(id))
+                    .map(|(id, _)| ProgressJob::Ebook(id.clone()))
+            })
     }
 
     pub(super) fn pump_progress(&mut self) {
@@ -593,11 +774,81 @@ impl State {
         {
             return;
         }
-        while let Some(id) = self.next_progress_job() {
-            self.start_progress_job(id);
+        while let Some(job) = self.next_progress_job() {
+            match job {
+                ProgressJob::Audio(id) => self.start_progress_job(id),
+                ProgressJob::Ebook(id) => self.start_ebook_progress_job(id),
+            }
         }
     }
 
+    fn start_ebook_progress_job(&mut self, id: String) {
+        let Some(handle) = self.ui_dispatcher() else {
+            return;
+        };
+        let Some((source, remote_id)) = id.split_once(':') else {
+            self.progress.failed.insert(id, None);
+            return;
+        };
+        let (source, remote_id) = (source.to_owned(), remote_id.to_owned());
+        let Some(client) = self.client_for(&source).filter(|_| {
+            self.server_sources
+                .iter()
+                .any(|s| s.id == source && s.enabled)
+        }) else {
+            self.progress.failed.insert(id, None);
+            return;
+        };
+        let Some(snapshot) = self.progress.saved.ebook_books.get(&id).cloned() else {
+            return;
+        };
+        let generation = self.progress.generation;
+        self.progress.busy.insert(source.clone());
+        let release = source.clone();
+        let job_id = id.clone();
+        let sent_seq = snapshot.seq;
+        let finished = if snapshot.ebook_only {
+            snapshot.finished
+        } else {
+            None
+        };
+        if !background("ebook-progress", async move {
+            let result = client
+                .sync_ebook_progress(
+                    &remote_id,
+                    snapshot.location.as_deref(),
+                    snapshot.progress,
+                    finished,
+                )
+                .await;
+            handle.update_if(move |state, tx| {
+                if generation != state.progress.generation {
+                    return false;
+                }
+                state.progress.busy.remove(&source);
+                if let Some(current) = state.progress.saved.ebook_books.get_mut(&job_id) {
+                    match result {
+                        Ok(()) => {
+                            if current.seq == sent_seq {
+                                current.pending = false;
+                            }
+                            state.progress.attempts.remove(&job_id);
+                            state.save_preferences();
+                        }
+                        Err(error) => {
+                            state.progress_failed(&job_id, &error, true, tx);
+                        }
+                    }
+                }
+                state.pump_progress();
+                state.pump_sessions();
+                true
+            });
+        }) {
+            self.progress.busy.remove(&release);
+            self.progress.failed.insert(id, None);
+        }
+    }
     fn start_progress_job(&mut self, id: String) {
         let Some(handle) = self.ui_dispatcher() else {
             return;
@@ -1266,6 +1517,7 @@ mod tests {
                 position: 600.0,
                 finished: false,
                 updated_at: 0,
+                ..Default::default()
             },
         );
         state.onboarding.open = false;
@@ -1586,11 +1838,17 @@ mod tests {
         let mut state = State::default();
         state.progress.saved = app.state().progress.saved.clone();
         state.progress.busy.insert("srv-1".into());
-        assert_eq!(state.next_progress_job().as_deref(), Some("srv-2:book"));
+        assert_eq!(
+            state.next_progress_job(),
+            Some(ProgressJob::Audio("srv-2:book".into()))
+        );
         state.progress.prompts.push_back(prompt_for("srv-2:book"));
         assert_eq!(state.next_progress_job(), None);
         state.progress.busy.clear();
-        assert_eq!(state.next_progress_job().as_deref(), Some("srv-1:other"));
+        assert_eq!(
+            state.next_progress_job(),
+            Some(ProgressJob::Audio("srv-1:other".into()))
+        );
     }
 
     #[test]
@@ -1638,5 +1896,45 @@ mod tests {
         assert_eq!(state.unsent_positions("srv-1"), 1);
         assert_eq!(state.unsent_positions("srv-2"), 1);
         assert_eq!(state.unsent_positions("srv-3"), 0);
+    }
+
+    #[test]
+    fn ebook_progress_stays_independent_from_companion_audio_position() {
+        let (mut state, mut companion) = setup();
+        companion.position = 420.0;
+        companion.duration = 1000.0;
+        companion.finished = false;
+        companion.ebook_only = false;
+        companion.ebook_format = Some("epub".into());
+        state.books = Arc::new(vec![companion.clone()]);
+        state.rebuild_book_index();
+        state.store_point(
+            &companion,
+            Point {
+                seconds: 420.0,
+                finished: false,
+            },
+            None,
+        );
+
+        state.record_ebook_progress(
+            &companion.id,
+            Some("epubcfi(/6/4!/4/2/1:0)".into()),
+            1.0,
+            Some(true),
+        );
+        let updated = state.book(&companion.id).unwrap();
+        assert_eq!(updated.position, 420.0);
+        assert!(!updated.finished);
+        assert_eq!(
+            updated.ebook_location.as_deref(),
+            Some("epubcfi(/6/4!/4/2/1:0)")
+        );
+        assert_eq!(updated.ebook_progress, 1.0);
+        assert!(state.has_pending_ebook_sync(&companion.id));
+        assert_eq!(
+            state.progress.saved.books[&companion.id].local.seconds,
+            420.0
+        );
     }
 }

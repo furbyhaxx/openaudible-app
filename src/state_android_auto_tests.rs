@@ -6,6 +6,11 @@ use std::sync::Arc;
 
 fn sample_book(id: &str, title: &str, author: &str, series: &str) -> Book {
     Book {
+        ebook_file: Default::default(),
+        ebook_format: Default::default(),
+        ebook_location: Default::default(),
+        ebook_progress: 0.0,
+        last_read_at: 0,
         authors: Default::default(),
         episode_id: Default::default(),
         narrators: Default::default(),

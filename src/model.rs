@@ -39,6 +39,34 @@ pub struct Book {
     /// When the book was last listened to, in milliseconds since the Unix epoch; 0 when never.
     #[serde(default)]
     pub last_listened_at: u64,
+    /// Normalized ebook format when the item has an attached or standalone ebook (`"epub"`, `"pdf"`, `"cbz"`, `"cbr"`, etc.).
+    #[serde(default)]
+    pub ebook_format: Option<String>,
+    /// Metadata and server inode / filename for an attached or standalone ebook.
+    #[serde(default)]
+    pub ebook_file: Option<EbookFile>,
+    /// Saved reader position (`epubcfi(...)` for EPUB, 1-based page `"1"` for PDF/CBZ/CBR).
+    #[serde(default)]
+    pub ebook_location: Option<String>,
+    /// Normalized reading progress `0.0..=1.0`.
+    #[serde(default)]
+    pub ebook_progress: f64,
+    /// When the book was last read, in milliseconds since the Unix epoch; 0 when never.
+    #[serde(default)]
+    pub last_read_at: u64,
+}
+
+/// File metadata for an attached companion ebook or standalone ebook item.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct EbookFile {
+    #[serde(default)]
+    pub ino: Option<String>,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub filename: String,
+    #[serde(default)]
+    pub size: u64,
 }
 
 /// Time left at which a book counts as heard: closing songs, credits and publisher jingles.
@@ -57,19 +85,71 @@ impl Book {
         self.episode_id.is_some()
     }
 
+    pub fn has_audio(&self) -> bool {
+        !self.ebook_only
+    }
+
+    pub fn has_ebook(&self) -> bool {
+        self.ebook_file.is_some() || self.ebook_format.is_some()
+    }
+
+    pub fn ebook_format_parsed(&self) -> Option<crate::reader::EbookFormat> {
+        if let Some(fmt) = self.ebook_format.as_deref()
+            && let Some(parsed) = crate::reader::EbookFormat::parse(fmt)
+        {
+            return Some(parsed);
+        }
+        if let Some(file) = self.ebook_file.as_ref() {
+            if let Some(parsed) = crate::reader::EbookFormat::parse(&file.format) {
+                return Some(parsed);
+            }
+            if let Some((_, ext)) = file.filename.rsplit_once('.')
+                && let Some(parsed) = crate::reader::EbookFormat::parse(ext)
+            {
+                return Some(parsed);
+            }
+        }
+        None
+    }
+
+    pub fn has_readable_ebook(&self) -> bool {
+        self.ebook_format_parsed()
+            .is_some_and(|fmt| fmt.is_supported())
+    }
+
+    pub fn last_activity_at(&self) -> u64 {
+        self.last_listened_at.max(self.last_read_at)
+    }
+
+    pub fn reading_in_progress(&self) -> bool {
+        (self.ebook_progress > 0.0 || self.ebook_location.is_some()) && !self.finished
+    }
+
     pub fn in_progress(&self) -> bool {
-        self.position > 0.0 && !self.finished
+        if self.ebook_only {
+            self.reading_in_progress()
+        } else {
+            (self.position > 0.0 || self.ebook_progress > 0.0) && !self.finished
+        }
     }
 
     pub fn unplayed(&self) -> bool {
-        self.position <= 0.0 && !self.finished
+        if self.ebook_only {
+            self.ebook_progress <= 0.0 && self.ebook_location.is_none() && !self.finished
+        } else {
+            self.position <= 0.0 && self.ebook_progress <= 0.0 && !self.finished
+        }
     }
 
     pub fn progress(&self) -> f64 {
         if self.finished {
             1.0
-        } else if self.duration > 0.0 {
+        } else if self.ebook_only {
+            self.ebook_progress.clamp(0.0, 1.0)
+        } else if self.duration > 0.0 && self.position > 0.0 {
             (self.position / self.duration).clamp(0.0, 1.0)
+        } else if self.ebook_progress > 0.0 {
+            self.ebook_progress.clamp(0.0, 1.0)
         } else {
             0.0
         }
@@ -317,7 +397,8 @@ impl SortBy {
             }
         }
         fn listened(book: &Book) -> Option<u64> {
-            (book.last_listened_at > 0).then_some(book.last_listened_at)
+            let at = book.last_activity_at();
+            (at > 0).then_some(at)
         }
         let text: Option<(fn(&Book) -> &str, bool)> = match self {
             Self::TitleAsc => Some((|b| &b.title, false)),
@@ -510,6 +591,7 @@ impl AppTab {
 pub enum Route {
     Root,
     BookDetail(String),
+    Reader(String),
     PodcastShow(String, String),
     Series,
     Authors,

@@ -12,6 +12,10 @@ hobel-i18n = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e
 hobel-kit = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
 hobel-icons = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
 serde = { version = "1", features = ["derive"] }
+hayro = "0.10"
+rar-reader = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+roxmltree = "0.21"
 serde_json = "1"
 url = "2"
 uuid = { version = "1.29.3", features = ["v4", "js"] }
@@ -24,7 +28,6 @@ hobel-i18n = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = "0.4"
-roxmltree = "0.21"
 symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "aac", "isomp4", "ogg", "vorbis", "mkv", "flac", "wav", "pcm", "aiff"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
@@ -62,7 +65,7 @@ opt-level = 3
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Location", "RequestInit", "Headers", "Response", "RequestRedirect", "Storage", "AbortSignal", "AbortController"] }
+web-sys = { version = "0.3", features = ["Window", "Location", "RequestCredentials", "RequestInit", "Headers", "Response", "RequestRedirect", "Storage", "AbortSignal", "AbortController"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]

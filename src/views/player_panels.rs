@@ -1,6 +1,4 @@
-use hobel::{
-    Align, AudioRouteKind, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text, text_input,
-};
+use hobel::{Align, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 use hobel_kit::{ControlSize, Kit, Slider, Switch};
 
 use super::action;
@@ -218,6 +216,12 @@ fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
         .child(top)
         .child(slider_row)
         .child(presets)
+        .children(
+            s.receiver
+                .active
+                .as_ref()
+                .map(|_| body(crate::t!("receiver.speed_note"), k)),
+        )
 }
 
 fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
@@ -345,106 +349,6 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
 fn render_audio_output(s: &State, k: &Kit) -> El {
     let book = s.player.book().expect("active book");
     let header = panel_header(book, s, crate::t!("player.audio_output"), k);
-    let selected = s.audio_routes.iter().position(|r| r.is_active);
-
-    let list = if s.audio_routes_loading {
-        body(crate::t!("player.scanning_routes"), k)
-    } else if s.audio_routes.is_empty() {
-        col()
-            .w_full()
-            .padding(16.0)
-            .gap(8.0)
-            .radius(14.0)
-            .fill(k.c.layer_01)
-            .child(
-                text(crate::t!("player.default_output"))
-                    .font(ts(15.0, 650.0).leading(20.0))
-                    .color(k.c.text_base),
-            )
-            .child(body(crate::t!("player.no_extra_routes"), k))
-    } else {
-        col()
-            .w_full()
-            .gap(8.0)
-            .children(s.audio_routes.iter().enumerate().map(|(i, dev)| {
-                let id = dev.id.clone();
-                let mut name = dev.name.clone();
-                if s.audio_routes
-                    .iter()
-                    .any(|other| other.id != dev.id && other.name == dev.name)
-                {
-                    name.push_str(&format!(" ({})", i + 1));
-                }
-                let active = selected == Some(i);
-                let mut label = name.clone();
-                if dev.is_default {
-                    label.push_str(" · ");
-                    label.push_str(crate::t!("player.default_output"));
-                }
-                if active {
-                    label.push_str(" · ");
-                    label.push_str(crate::t!("player.active_output"));
-                }
-                let sym = match dev.kind {
-                    AudioRouteKind::Bluetooth => &hobel_icons::BLUETOOTH,
-                    AudioRouteKind::WiredHeadset | AudioRouteKind::Usb => &hobel_icons::HEADPHONES,
-                    AudioRouteKind::Hdmi => &hobel_icons::MONITOR,
-                    _ => &hobel_icons::SPEAKER,
-                };
-                k.focus_ring(
-                    k.interactive(
-                        row()
-                            .key(format!("audio-route-{i}"))
-                            .w_full()
-                            .min_h(54.0)
-                            .px(14.0)
-                            .gap(12.0)
-                            .center_y()
-                            .radius(12.0)
-                            .fill(k.c.layer_01)
-                            .border(
-                                1.0,
-                                if active {
-                                    k.c.bg_accent
-                                } else {
-                                    k.c.border_muted
-                                },
-                            )
-                            .role("button")
-                            .label(crate::tf!("player.route_to", "name" => label))
-                            .cursor(Cursor::Pointer)
-                            .child(
-                                icon(sym, 20.0)
-                                    .color(if active {
-                                        k.c.text_accent
-                                    } else {
-                                        k.c.text_base
-                                    })
-                                    .a11y_hidden(),
-                            )
-                            .child(
-                                text(label)
-                                    .font(ts(15.0, 600.0).leading(20.0))
-                                    .color(k.c.text_base)
-                                    .grow(1.0)
-                                    .reflow()
-                                    .a11y_hidden(),
-                            )
-                            .children(active.then(|| {
-                                icon(&hobel_icons::CHECK, 18.0)
-                                    .color(k.c.text_accent)
-                                    .a11y_hidden()
-                            }))
-                            .on_press_tx(move |s: &mut State, tx| {
-                                s.select_audio_output(id.clone(), name.clone(), tx);
-                            }),
-                    ),
-                    2.0,
-                    -2.0,
-                )
-            }))
-    };
-
     col()
         .key("player-options")
         .w_full()
@@ -457,11 +361,12 @@ fn render_audio_output(s: &State, k: &Kit) -> El {
         .child(header)
         .child(
             col()
+                .key("audio-output-scroll")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(list),
+                .child(super::receiver_panel::render_audio_output_sections(s, k)),
         )
 }
 

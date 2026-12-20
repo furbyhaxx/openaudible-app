@@ -41,8 +41,26 @@ pub fn normalize_rate(rate: f32) -> f32 {
     (clamped * 20.0).round() / 20.0
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum RemoteCommand {
+    Play,
+    Pause,
+    Seek {
+        track_index: usize,
+        track_position: f64,
+        book_position: f64,
+    },
+    SwitchTrack {
+        track_index: usize,
+        track_position: f64,
+        book_position: f64,
+        playing: bool,
+    },
+}
+
 pub(super) enum Source {
     Demo,
+    Standby,
     Live {
         client: Client,
         session: PlaySession,
@@ -60,9 +78,13 @@ pub(super) enum Source {
         track: usize,
         player: Player,
     },
+    Remote {
+        tracks: Vec<crate::api::AudioTrack>,
+        track: usize,
+    },
 }
 
-enum Transport {
+pub(super) enum Transport {
     Paused,
     Playing { clock: f64 },
 }
@@ -157,6 +179,7 @@ pub struct PlaybackController {
     /// Alive while the background clock thread should keep polling; dropping it stops the
     /// thread. Holds the interval in milliseconds to wait between polls.
     watchdog: Option<Arc<AtomicU64>>,
+    remote_commands: Vec<RemoteCommand>,
     pub rate: f32,
     pub skip: (u32, u32),
     pub error: Option<String>,
@@ -180,6 +203,7 @@ impl Default for PlaybackController {
             controls: MediaControls::new("OpenAudible"),
             wake: None,
             watchdog: None,
+            remote_commands: Vec::new(),
             rate: 1.0,
             skip: (15, 30),
             error: None,
@@ -239,6 +263,30 @@ impl PlaybackController {
             .is_some_and(|active| matches!(active.transport, Transport::Playing { .. }))
     }
 
+    pub fn is_remote(&self) -> bool {
+        matches!(
+            self.active.as_ref().map(|a| &a.source),
+            Some(Source::Remote { .. })
+        )
+    }
+
+    pub fn is_standby(&self) -> bool {
+        matches!(
+            self.active.as_ref().map(|a| &a.source),
+            Some(Source::Standby)
+        )
+    }
+
+    pub fn take_remote_commands(&mut self) -> Vec<RemoteCommand> {
+        std::mem::take(&mut self.remote_commands)
+    }
+
+    pub fn load_standby(&mut self, book: Book, position: f64, now: f64) {
+        let position = position.clamp(0.0, book.duration.max(0.0));
+        self.remote_commands.clear();
+        self.activate(book, Source::Standby, position, now, false);
+    }
+
     pub(crate) fn audio_started(&self) -> bool {
         self.is_playing()
             && self.error.is_none()
@@ -296,7 +344,9 @@ impl PlaybackController {
     pub fn track_count(&self) -> usize {
         match self.active.as_ref().map(|active| &active.source) {
             Some(Source::Live { session, .. }) => session.audio_tracks.len(),
-            Some(Source::PublicStream { tracks, .. }) => tracks.len(),
+            Some(Source::Remote { tracks, .. } | Source::PublicStream { tracks, .. }) => {
+                tracks.len()
+            }
             Some(Source::Local { tracks, .. }) => tracks.len(),
             _ => 0,
         }
@@ -308,7 +358,9 @@ impl PlaybackController {
             Source::Live { session, .. } if !session.audio_tracks.is_empty() => {
                 Some(track_at(session, active.position))
             }
-            Source::PublicStream { tracks, .. } if !tracks.is_empty() => {
+            Source::Remote { tracks, .. } | Source::PublicStream { tracks, .. }
+                if !tracks.is_empty() =>
+            {
                 Some(track_at_list(tracks, active.position))
             }
             Source::Local { tracks, .. } if !tracks.is_empty() => {
@@ -329,6 +381,7 @@ impl PlaybackController {
                     },
                 ..
             }
+            | Source::Remote { tracks, .. }
             | Source::PublicStream { tracks, .. } => {
                 let idx = track_at_list(tracks, active.position);
                 let t = tracks.get(idx)?;
@@ -353,14 +406,14 @@ impl PlaybackController {
                 };
                 Some((t.start_offset, end.max(t.start_offset)))
             }
-            Source::Demo => None,
+            Source::Standby | Source::Demo => None,
         }
     }
 
     pub fn track_start(&self, index: usize) -> Option<f64> {
         let active = self.active.as_ref()?;
         match &active.source {
-            Source::PublicStream { tracks, .. } => {
+            Source::Remote { tracks, .. } | Source::PublicStream { tracks, .. } => {
                 tracks.get(index).map(|track| track.start_offset)
             }
             Source::Live { session, .. } => session
@@ -368,7 +421,7 @@ impl PlaybackController {
                 .get(index)
                 .map(|track| track.start_offset),
             Source::Local { tracks, .. } => tracks.get(index).map(|track| track.start_offset),
-            Source::Demo => None,
+            Source::Standby | Source::Demo => None,
         }
     }
 
@@ -417,7 +470,10 @@ impl PlaybackController {
     pub(crate) fn active_track(&self) -> Option<(&str, usize)> {
         let active = self.active.as_ref()?;
         let track = match &active.source {
-            Source::Demo | Source::PublicStream { .. } => return None,
+            Source::Demo
+            | Source::Standby
+            | Source::Remote { .. }
+            | Source::PublicStream { .. } => return None,
             Source::Live { track, .. } | Source::Local { track, .. } => *track,
         };
         Some((&active.book.id, track))
@@ -713,6 +769,7 @@ impl PlaybackController {
     }
 
     pub fn stop(&mut self) {
+        self.remote_commands.clear();
         self.active = None;
         self.error = None;
         self.watchdog = None;
@@ -736,7 +793,7 @@ impl PlaybackController {
             return;
         }
         self.clock = now;
-        if !self.acquire_focus_for_play() {
+        if !self.is_remote() && !self.acquire_focus_for_play() {
             return;
         }
         if self
@@ -752,6 +809,8 @@ impl PlaybackController {
             }
             if let Some(player) = active.source.player() {
                 player.play();
+            } else if matches!(active.source, Source::Remote { .. }) {
+                self.remote_commands.push(RemoteCommand::Play);
             }
             active.transport = Transport::Playing { clock: now };
             if now.is_finite() {
@@ -792,6 +851,8 @@ impl PlaybackController {
                         .min(active.book.duration.max(active.position));
                 }
                 player.pause();
+            } else if matches!(active.source, Source::Remote { .. }) {
+                self.remote_commands.push(RemoteCommand::Pause);
             }
             if matches!(active.transport, Transport::Playing { .. }) {
                 active.listen.bank(active.position, rate);
@@ -873,9 +934,31 @@ impl PlaybackController {
                     }
                 }
             }
-            Source::Demo => None,
+            Source::Remote { tracks, track } => {
+                let next = track_at_list(tracks, position);
+                let rel = (position - tracks[next].start_offset).max(0.0);
+                self.remote_commands.push(if next != *track {
+                    RemoteCommand::SwitchTrack {
+                        track_index: next,
+                        track_position: rel,
+                        book_position: position,
+                        playing,
+                    }
+                } else {
+                    RemoteCommand::Seek {
+                        track_index: next,
+                        track_position: rel,
+                        book_position: position,
+                    }
+                });
+                None
+            }
+            Source::Standby | Source::Demo => None,
         };
         let active = self.active.as_mut().expect("active playback");
+        if let Source::Remote { tracks, track } = &mut active.source {
+            *track = track_at_list(tracks, position);
+        }
         if let Some((next, replacement)) = replacement {
             if playing {
                 replacement.play();
@@ -887,7 +970,7 @@ impl PlaybackController {
                     *track = next;
                     *player = replacement;
                 }
-                Source::Demo => {}
+                Source::Standby | Source::Remote { .. } | Source::Demo => unreachable!(),
             }
         }
         if playing {
@@ -1119,6 +1202,17 @@ impl PlaybackController {
                     .min(active.book.duration);
                     *clock = now;
                 }
+                Source::Standby => {}
+                Source::Remote { tracks, track, .. } => {
+                    let limit = tracks
+                        .get(*track + 1)
+                        .map(|t| t.start_offset)
+                        .unwrap_or(active.book.duration);
+                    let cap = if limit > 0.05 { limit - 0.05 } else { limit };
+                    active.position =
+                        (active.position + (now - *clock).max(0.0)).min(cap.max(active.position));
+                    *clock = now;
+                }
                 Source::Live {
                     player,
                     session,
@@ -1213,7 +1307,9 @@ impl PlaybackController {
             }
             active.timer = Timer::Off;
         }
-        let end = active.book.duration > 0.0 && active.position >= active.book.duration;
+        let end = active.book.duration > 0.0
+            && active.position >= active.book.duration
+            && !matches!(active.source, Source::Remote { .. });
         let slept = timer_end && self.is_playing();
         if timer_end || (end && self.is_playing()) {
             let target = self.position();
@@ -1359,7 +1455,7 @@ impl PlaybackController {
 impl Source {
     pub(super) fn player(&self) -> Option<&Player> {
         match self {
-            Self::Demo => None,
+            Self::Standby | Self::Remote { .. } | Self::Demo => None,
             Self::Live { player, .. }
             | Self::PublicStream { player, .. }
             | Self::Local { player, .. } => Some(player),

@@ -159,6 +159,12 @@ pub struct LocalProgress {
     pub position: f64,
     pub finished: bool,
     pub updated_at: u64,
+    #[serde(default)]
+    pub ebook_location: Option<String>,
+    #[serde(default)]
+    pub ebook_progress: f64,
+    #[serde(default)]
+    pub last_read_at: u64,
 }
 
 /// Convert a scanned local audiobook into a unified catalog `Book` with persisted progress.
@@ -178,17 +184,36 @@ pub fn book_from_scanned(
             title: ch.title.clone(),
         })
         .collect();
-    let (position, finished) = match progress {
+    let ebook_only = scanned.tracks.is_empty() && scanned.ebook.is_some();
+    let (position, finished, ebook_location, ebook_progress, last_read_at) = match progress {
         Some(p) => {
             let pos = if duration > 0.0 {
                 p.position.clamp(0.0, duration)
             } else {
                 p.position.max(0.0)
             };
-            (pos, p.finished || crate::model::reached_end(pos, duration))
+            let fin = if ebook_only {
+                p.finished
+            } else {
+                p.finished || crate::model::reached_end(pos, duration)
+            };
+            (
+                pos,
+                fin,
+                p.ebook_location.clone(),
+                p.ebook_progress.clamp(0.0, 1.0),
+                p.last_read_at,
+            )
         }
-        None => (0.0, false),
+        None => (0.0, false, None, 0.0, 0),
     };
+    let ebook_file = scanned.ebook.as_ref().map(|eb| crate::model::EbookFile {
+        ino: None,
+        format: eb.format.clone(),
+        filename: eb.filename.clone(),
+        size: eb.file_size.unwrap_or(0),
+    });
+    let ebook_format = ebook_file.as_ref().map(|ef| ef.format.clone());
     Book {
         id: scanned.id.clone(),
         source_id: scanned.source_id.clone(),
@@ -214,8 +239,13 @@ pub fn book_from_scanned(
         position,
         finished,
         added_at: scanned.added_at,
-        ebook_only: false,
+        ebook_only,
         last_listened_at: progress.map_or(0, |p| p.updated_at),
+        ebook_format,
+        ebook_file,
+        ebook_location,
+        ebook_progress,
+        last_read_at,
     }
 }
 

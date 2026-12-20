@@ -14,6 +14,8 @@ For OpenID Connect, enter the server address and choose the sign-in button the s
 
 Choose audiobook or podcast libraries. Open **Library › Podcasts** to browse shows and play or download an episode. On a server that allows subscriptions, preview a feed before adding it. Demo playback uses a simulated clock, without audio. Choose **Leave demo** in Profile to return to your library.
 
+Open a book and choose **Read** for EPUB, PDF, CBZ or CBR. A companion ebook has its own place, separate from the audio. In the reader, use the arrow keys to turn pages or change chapters. Press Escape to go back. On the web, opening a server ebook requires a connection even if you downloaded the audio.
+
 **Library › Lists** keeps local lists separate from server collections and playlists. Server lists are read-only offline. When another client changes a list, review the server copy before applying your edits.
 
 On Android, use the media notification to pause or resume. The app pauses when Android reports an audio route disconnect. Secure-lock playback and physical headset disconnects still need device verification.
@@ -30,6 +32,8 @@ Use **Sign out** to forget a login while keeping the source and unsent positions
 
 ## Playback and sharing
 
+- To play a server book on a UPnP/DLNA receiver, open **Audio Output** in the player. Choose a receiver or enter its device description URL. The receiver must be able to reach your server. It gets a temporary link that works without a password until the session closes. Receivers play at normal speed. Browsers require a same-origin receiver or one that allows cross-origin requests.
+- Android Auto can browse the library and control playback. Set up your sources on the phone first. Physical vehicle controls remain unverified. CarPlay is unavailable.
 - In Book Options, hide a title from Continue on this device without changing its position. Use the same menu to show it again. **Reset progress** asks before returning to zero. Clips stay in place.
 - Progress sync reports listening sessions to Audiobookshelf. Profile shows listening time, sessions and day streaks measured on this device. In Clips, enable **Sync clips with Audiobookshelf** separately to share times and titles across devices. Notes stay local.
 - File skips follow physical files. Chapter skips follow the book’s chapter list. Extend a running sleep timer manually, or enable motion reset on a supported browser. Extending during fade restores volume.

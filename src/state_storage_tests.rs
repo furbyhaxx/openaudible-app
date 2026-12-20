@@ -687,6 +687,9 @@ fn genuine_0115_profile_upgrades_and_rolls_back_on_copies() {
     local_progress.insert(
         "local-1:b1".to_owned(),
         LocalProgress {
+            ebook_location: Default::default(),
+            ebook_progress: Default::default(),
+            last_read_at: Default::default(),
             position: 115.0,
             finished: false,
             updated_at: 1_700_000_000_000,
@@ -760,6 +763,7 @@ fn genuine_0115_profile_upgrades_and_rolls_back_on_copies() {
     db_sources.insert(
         "local-1".to_owned(),
         vec![PersistedBook {
+            ebook: Default::default(),
             id: "local-1:b1".into(),
             source_id: "local-1".into(),
             title: "Dune".into(),
@@ -1016,6 +1020,7 @@ fn large_library_state(dir: &std::path::Path, count: usize) -> State {
         state.scanned_books.insert(
             id.clone(),
             PersistedBook {
+                ebook: Default::default(),
                 id: id.clone(),
                 source_id: "local-1".into(),
                 title: format!("Book {i}"),
@@ -1056,6 +1061,9 @@ fn large_library_state(dir: &std::path::Path, count: usize) -> State {
         state.local_progress.insert(
             id.clone(),
             LocalProgress {
+                ebook_location: Default::default(),
+                ebook_progress: Default::default(),
+                last_read_at: Default::default(),
                 position: 10.0,
                 finished: false,
                 updated_at: 1_700_000_000_000,

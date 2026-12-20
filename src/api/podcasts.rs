@@ -74,6 +74,11 @@ impl PodcastShow {
     /// Lightweight `Book` placeholder for rendering cover art and accent colors of a show.
     pub fn placeholder_book(&self, source_id: &str, source_name: &str) -> Book {
         Book {
+            ebook_file: Default::default(),
+            ebook_format: Default::default(),
+            ebook_location: Default::default(),
+            ebook_progress: 0.0,
+            last_read_at: 0,
             authors: Default::default(),
             narrators: Default::default(),
             series_entries: Default::default(),
@@ -134,6 +139,11 @@ impl PodcastEpisode {
         let duration = self.duration.max(0.0);
         let year = extract_year(&self.pub_date);
         Book {
+            ebook_file: Default::default(),
+            ebook_format: Default::default(),
+            ebook_location: Default::default(),
+            ebook_progress: 0.0,
+            last_read_at: 0,
             authors: Default::default(),
             narrators: Default::default(),
             series_entries: Default::default(),

@@ -127,6 +127,79 @@ impl LocalTrack {
     }
 }
 
+/// An ebook file (companion text or standalone ebook) discovered in a local folder.
+#[derive(Clone, Debug)]
+pub struct LocalEbook {
+    /// Native file path, or library-relative display path for a document provider.
+    pub path: String,
+    /// Persistent Android SAF `content://` URI, if opened from a document provider.
+    pub uri: Option<String>,
+    /// Normalized lowercase format extension (`"epub"`, `"pdf"`, `"cbz"`, `"cbr"`).
+    pub format: String,
+    /// Original filename (e.g., `"book.epub"`).
+    pub filename: String,
+    /// File byte size at scan time.
+    pub file_size: Option<u64>,
+    /// File modification timestamp in Unix milliseconds at scan time.
+    pub modified_ms: Option<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    handle: FileHandle,
+}
+
+impl LocalEbook {
+    /// Reconstructs a `LocalEbook` from the persisted library database.
+    pub fn from_persisted(
+        path: String,
+        uri: Option<String>,
+        format: String,
+        filename: String,
+        file_size: Option<u64>,
+        modified_ms: Option<u64>,
+    ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let handle = uri
+            .as_deref()
+            .and_then(|u| {
+                let name = if filename.is_empty() {
+                    std::path::Path::new(&path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&path)
+                } else {
+                    filename.as_str()
+                };
+                FileHandle::from_uri(name, u)
+            })
+            .unwrap_or_else(|| FileHandle::from_path(&path));
+        Self {
+            path,
+            uri,
+            format,
+            filename,
+            file_size,
+            modified_ms,
+            #[cfg(not(target_arch = "wasm32"))]
+            handle,
+        }
+    }
+
+    /// Returns the file handle to read the ebook from disk or SAF provider.
+    pub fn file_handle(&self) -> FileHandle {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(uri) = &self.uri
+                && self.handle.uri().is_none()
+                && let Some(reopened) = FileHandle::from_uri(self.handle.name(), uri)
+            {
+                return reopened;
+            }
+            self.handle.clone()
+        }
+        #[cfg(target_arch = "wasm32")]
+        FileHandle::from_path(&self.path)
+    }
+}
+
 /// One chapter on the book's timeline, in seconds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocalChapter {
@@ -170,6 +243,8 @@ pub struct ScannedBook {
     pub chapters: Vec<LocalChapter>,
     /// Audio files in playback order.
     pub tracks: Vec<LocalTrack>,
+    /// Companion or standalone ebook file in this directory, if present.
+    pub ebook: Option<LocalEbook>,
     /// Native cover path or library-relative provider cover name, if found.
     pub cover_path: Option<String>,
     /// Whether an eligible embedded image was found in an audio file.
@@ -222,6 +297,7 @@ impl ScannedBook {
         added_at: u64,
         metadata_complete: bool,
         fingerprint: u64,
+        ebook: Option<LocalEbook>,
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         let cover = cover_uri
@@ -262,6 +338,7 @@ impl ScannedBook {
             cover_uri,
             #[cfg(not(target_arch = "wasm32"))]
             cover,
+            ebook,
         }
     }
 
@@ -303,6 +380,13 @@ impl ScannedBook {
                 feed(track.path.as_bytes());
                 feed(&track.file_size.unwrap_or(0).to_le_bytes());
                 feed(&track.modified_ms.unwrap_or(0).to_le_bytes());
+            }
+            if self.tracks.is_empty()
+                && let Some(eb) = &self.ebook
+            {
+                feed(eb.path.as_bytes());
+                feed(&eb.file_size.unwrap_or(0).to_le_bytes());
+                feed(&eb.modified_ms.unwrap_or(0).to_le_bytes());
             }
         }
         hash
@@ -482,10 +566,13 @@ pub fn read_cover_bytes(book: &ScannedBook) -> Option<Vec<u8>> {
             .and_then(|file| scan::read_limited(file, probe::COVER_LIMIT))
             .or_else(|| {
                 if book.has_embedded_cover {
-                    book.tracks.iter().find_map(|track| {
-                        let handle = track.file_handle();
-                        probe::embedded_cover(&handle)
-                    })
+                    book.tracks
+                        .iter()
+                        .find_map(|track| {
+                            let handle = track.file_handle();
+                            probe::embedded_cover(&handle)
+                        })
+                        .or_else(|| read_ebook_cover_bytes(book))
                 } else {
                     None
                 }
@@ -495,6 +582,68 @@ pub fn read_cover_bytes(book: &ScannedBook) -> Option<Vec<u8>> {
     {
         let _ = book;
         None
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_ebook_cover_bytes(book: &ScannedBook) -> Option<Vec<u8>> {
+    let eb = book.ebook.as_ref()?;
+    let bytes = read_ebook_bytes(eb).ok()?;
+    let shared: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes);
+    match crate::reader::EbookFormat::parse(&eb.format)? {
+        crate::reader::EbookFormat::Epub => {
+            let doc = crate::reader::epub::EpubDocument::open(shared).ok()?;
+            doc.read_cover_bytes(probe::COVER_LIMIT)
+        }
+        crate::reader::EbookFormat::Cbz => {
+            let doc = crate::reader::comic::ComicDocument::open(
+                crate::reader::comic::ComicKind::Cbz,
+                shared,
+            )
+            .ok()?;
+            let first = doc.read_page_bytes(0).ok()?;
+            (first.len() <= probe::COVER_LIMIT).then_some(first)
+        }
+        crate::reader::EbookFormat::Cbr => {
+            let doc = crate::reader::comic::ComicDocument::open(
+                crate::reader::comic::ComicKind::Cbr,
+                shared,
+            )
+            .ok()?;
+            let first = doc.read_page_bytes(0).ok()?;
+            (first.len() <= probe::COVER_LIMIT).then_some(first)
+        }
+        _ => None,
+    }
+}
+
+/// Reads the raw bytes of a local ebook up to [`crate::reader::MAX_EBOOK_BYTES`]. Blocks on I/O.
+pub fn read_ebook_bytes(ebook: &LocalEbook) -> Result<Vec<u8>, crate::reader::ReaderError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::io::Read;
+        let handle = ebook.file_handle();
+        let limit = crate::reader::MAX_EBOOK_BYTES;
+        let mut bytes = Vec::new();
+        let mut reader = handle.reader().map_err(|e| {
+            crate::reader::ReaderError::Io(format!("Could not open {}: {e}", ebook.filename))
+        })?;
+        reader
+            .by_ref()
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| {
+                crate::reader::ReaderError::Io(format!("Could not read {}: {e}", ebook.filename))
+            })?;
+        if bytes.len() > limit {
+            return Err(crate::reader::ReaderError::TooLarge { limit });
+        }
+        Ok(bytes)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ebook;
+        Err(crate::reader::ReaderError::Io(UNSUPPORTED.into()))
     }
 }
 

@@ -1148,6 +1148,11 @@ fn large_series_collection_virtualizes_and_never_evicts_visible_covers() {
             added_at: 1000 - i as u64,
             ebook_only: false,
             last_listened_at: 0,
+            ebook_format: None,
+            ebook_file: None,
+            ebook_location: None,
+            ebook_progress: 0.0,
+            last_read_at: 0,
         });
     }
     state.books = std::sync::Arc::new(books);

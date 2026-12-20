@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::local::{LocalChapter, LocalTrack, ScannedBook};
+use crate::local::{LocalChapter, LocalEbook, LocalTrack, ScannedBook};
 
 #[cfg(not(target_arch = "wasm32"))]
 const DB_VERSION: u32 = 1;
@@ -56,6 +56,19 @@ pub struct PersistedChapter {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PersistedEbook {
+    pub path: String,
+    #[serde(default)]
+    pub uri: Option<String>,
+    pub format: String,
+    pub filename: String,
+    #[serde(default)]
+    pub file_size: Option<u64>,
+    #[serde(default)]
+    pub modified_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PersistedBook {
     pub id: String,
     pub source_id: String,
@@ -73,6 +86,8 @@ pub struct PersistedBook {
     pub duration: f64,
     pub chapters: Vec<PersistedChapter>,
     pub tracks: Vec<PersistedTrack>,
+    #[serde(default)]
+    pub ebook: Option<PersistedEbook>,
     #[serde(default)]
     pub cover_path: Option<String>,
     #[serde(default)]
@@ -123,6 +138,14 @@ impl PersistedBook {
                     playable: t.playable,
                 })
                 .collect(),
+            ebook: book.ebook.as_ref().map(|eb| PersistedEbook {
+                path: eb.path.clone(),
+                uri: eb.uri.clone(),
+                format: eb.format.clone(),
+                filename: eb.filename.clone(),
+                file_size: eb.file_size,
+                modified_ms: eb.modified_ms,
+            }),
             cover_path: book.cover_path.clone(),
             cover_uri: book.cover_uri(),
             has_embedded_cover: book.has_embedded_cover,
@@ -159,6 +182,16 @@ impl PersistedBook {
                 title: c.title,
             })
             .collect();
+        let ebook = self.ebook.map(|eb| {
+            LocalEbook::from_persisted(
+                eb.path,
+                eb.uri,
+                eb.format,
+                eb.filename,
+                eb.file_size,
+                eb.modified_ms,
+            )
+        });
         ScannedBook::from_persisted(
             self.id,
             self.source_id,
@@ -180,6 +213,7 @@ impl PersistedBook {
             self.added_at,
             self.metadata_complete,
             self.fingerprint,
+            ebook,
         )
     }
 }
@@ -453,6 +487,7 @@ mod tests {
             1_700_000_000_000,
             true,
             0xdead_beef_cafe_babe,
+            None,
         );
         db.sources
             .insert("local-1".into(), vec![PersistedBook::from_scanned(&book)]);

@@ -302,6 +302,9 @@ impl State {
     /// Ensures a loaded server book has an active listening session when resuming after a prior
     /// session closed (for example, replaying after finishing at the end of the book).
     pub(super) fn ensure_session_for_loaded(&mut self, now: f64) {
+        if self.player.is_remote() {
+            return;
+        }
         let Some(book) = self.player.book().cloned() else {
             return;
         };

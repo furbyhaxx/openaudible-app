@@ -136,6 +136,9 @@ pub fn reconcile(records: &mut HashMap<String, FileStamp>, book: &ScannedBook) -
 
 /// The book as it should be shown and played, or `None` when every file is hidden.
 pub fn project(book: &ScannedBook, records: &HashMap<String, FileStamp>) -> Option<ScannedBook> {
+    if book.tracks.is_empty() {
+        return book.ebook.is_some().then(|| book.clone());
+    }
     let kept: Vec<LocalTrack> = book
         .tracks
         .iter()
@@ -350,6 +353,7 @@ mod tests {
             0,
             true,
             0,
+            None,
         )
     }
 

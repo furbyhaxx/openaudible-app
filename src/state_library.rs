@@ -174,6 +174,16 @@ impl State {
         let mut count = 0usize;
         for id in &ids {
             if let Some(book) = self.book(id).cloned() {
+                if book.ebook_only {
+                    let (loc, prog) = if finished {
+                        (book.ebook_location.clone(), 1.0)
+                    } else {
+                        (None, 0.0)
+                    };
+                    self.record_ebook_progress(id, loc, prog, Some(finished));
+                    count += 1;
+                    continue;
+                }
                 if self.is_loaded(id) {
                     let final_pos = finished.then_some(book.duration);
                     self.close_active_session_at(tx.clock(), final_pos);
@@ -185,15 +195,24 @@ impl State {
         let books = Arc::make_mut(&mut self.books);
         for id in &ids {
             if let Some(book) = books.iter_mut().find(|b| b.id == *id) {
+                if book.ebook_only {
+                    continue;
+                }
                 book.finished = finished;
                 book.position = if finished { book.duration } else { 0.0 };
                 count += 1;
             }
             if let Some(detail) = self.detail_cache.get_mut(id) {
+                if detail.ebook_only {
+                    continue;
+                }
                 detail.finished = finished;
                 detail.position = if finished { detail.duration } else { 0.0 };
             }
             if let Some(copy) = self.server_copies.get_mut(id) {
+                if copy.ebook_only {
+                    continue;
+                }
                 copy.finished = finished;
                 copy.position = if finished { copy.duration } else { 0.0 };
                 if let Some(slot) = self
@@ -867,6 +886,9 @@ impl State {
     }
 
     pub fn select_audio_output(&mut self, id: String, name: String, tx: &mut Tx) {
+        if self.receiver.active.is_some() {
+            self.disconnect_receiver(true, tx);
+        }
         if let Some(handle) = self.handle.clone() {
             background("select-audio-route", async move {
                 let res = hobel::select_audio_route(&id);

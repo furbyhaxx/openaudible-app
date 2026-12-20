@@ -20,6 +20,8 @@ mod player_controls;
 mod player_panels;
 mod player_queue;
 mod podcasts;
+mod reader;
+mod receiver_panel;
 mod remote_lists;
 mod search;
 mod settings;
@@ -55,7 +57,9 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0;
     let [top_inset, right, _, left] = cx.safe_area();
     let compact = width < 720.0;
-    let usable = (width - left - right - if compact { 0.0 } else { 224.0 }).max(220.0);
+    let stack = s.nav.active_stack();
+    let in_reader = matches!(stack.current(), Route::Reader(_));
+    let usable = (width - left - right - if compact || in_reader { 0.0 } else { 224.0 }).max(220.0);
     let has_player = s.player.book().is_some();
     let bottom_pad = if compact { 24.0 } else { 32.0 };
 
@@ -66,9 +70,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     let tab = *s.nav.active_tab();
-    let stack = s.nav.active_stack();
     let bar = top_bar(s, tab, stack.current(), &k);
-
     let mut tabs = NavigationBar::new(crate::t!("app.navigation"), tab.key())
         .docked()
         .header(
@@ -126,6 +128,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         stack,
         |route, cx: &mut Cx<State>| {
             let body = match route {
+                Route::Reader(id) => reader::render(s, id, &k, cx, has_player),
                 Route::BookDetail(id) => detail::render(s, id, &k, usable, top_inset, bottom_pad),
                 Route::Series | Route::Authors | Route::Narrators | Route::Genres => {
                     browse::render_groups(s, route, &k, usable, bottom_pad)
@@ -163,6 +166,10 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         },
     )
     .on_pop(|s: &mut State| {
+        if matches!(s.nav.active_stack().current(), Route::Reader(_)) {
+            s.save_reader_progress_if_due(0.0, true);
+            s.reader.panel = crate::state::ReaderPanel::None;
+        }
         s.select_mode = false;
         s.selected_books.clear();
         s.nav.active_stack_mut().pop();
@@ -174,7 +181,11 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     now_playing::mount(s, &k, cx, compact);
     dialogs::mount_position_prompt(s, &k, cx);
     mount_toast(s, &k, cx, compact, has_player);
-    let shell = Scaffold::new(body).top_app_bar(bar).navigation(tabs);
+    let shell = if in_reader {
+        Scaffold::new(body)
+    } else {
+        Scaffold::new(body).top_app_bar(bar).navigation(tabs)
+    };
     if has_player {
         shell
             .bottom_bar(mini_player::render(
@@ -227,15 +238,16 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
             .on_back(crate::t!("app.back"), |s: &mut State| {
                 s.nav.active_stack_mut().pop();
             }),
+        Route::Reader(_) => TopAppBar::new(""),
         Route::BookDetail(id) => {
             let bookmark_id = id.clone();
             let share_id = id.clone();
             let menu_id = id.clone();
-            TopAppBar::new("")
-                .on_back(crate::t!("app.back"), |s: &mut State| {
-                    s.nav.active_stack_mut().pop();
-                })
-                .trailing(frameless_icon(
+            let mut bar = TopAppBar::new("").on_back(crate::t!("app.back"), |s: &mut State| {
+                s.nav.active_stack_mut().pop();
+            });
+            if !s.book(id).is_some_and(|b| b.ebook_only) {
+                bar = bar.trailing(frameless_icon(
                     "detail-bookmark",
                     crate::t!("book.save_clip"),
                     &hobel_icons::BOOKMARK,
@@ -243,28 +255,28 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                     k.c.icon_base,
                     k,
                     move |s, tx| s.add_bookmark(&bookmark_id, tx),
-                ))
-                .trailing(frameless_icon(
-                    "detail-share",
-                    crate::t!("app.share"),
-                    &hobel_icons::SHARE_2,
-                    19.0,
-                    k.c.icon_base,
-                    k,
-                    move |s, tx| s.open_share_dialog(&share_id, tx),
-                ))
-                .trailing(frameless_icon(
-                    "detail-more",
-                    crate::t!("book.more_options"),
-                    &hobel_icons::MORE_VERTICAL,
-                    19.0,
-                    k.c.icon_base,
-                    k,
-                    move |s, _| {
-                        s.active_dialog =
-                            Some(crate::state::ActiveDialog::BookMenu(menu_id.clone()));
-                    },
-                ))
+                ));
+            }
+            bar.trailing(frameless_icon(
+                "detail-share",
+                crate::t!("app.share"),
+                &hobel_icons::SHARE_2,
+                19.0,
+                k.c.icon_base,
+                k,
+                move |s, tx| s.open_share_dialog(&share_id, tx),
+            ))
+            .trailing(frameless_icon(
+                "detail-more",
+                crate::t!("book.more_options"),
+                &hobel_icons::MORE_VERTICAL,
+                19.0,
+                k.c.icon_base,
+                k,
+                move |s, _| {
+                    s.active_dialog = Some(crate::state::ActiveDialog::BookMenu(menu_id.clone()));
+                },
+            ))
         }
         Route::Series
         | Route::Authors

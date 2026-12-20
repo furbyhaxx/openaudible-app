@@ -485,6 +485,7 @@ pub(crate) async fn fetch_public_share(
                 Error::Message("Audiobookshelf returned an invalid public stream URL.".into())
             })?;
         tracks.push(AudioTrack {
+            index: Default::default(),
             content_url: track_url.into(),
             duration: tr.duration,
             start_offset: tr.start_offset,
@@ -513,6 +514,11 @@ pub(crate) async fn fetch_public_share(
     let mut chapters = session.chapters;
     super::normalize_chapters(&mut chapters);
     let book = Book {
+        ebook_file: Default::default(),
+        ebook_format: Default::default(),
+        ebook_location: Default::default(),
+        ebook_progress: 0.0,
+        last_read_at: 0,
         authors: Default::default(),
         narrators: Default::default(),
         series_entries: Default::default(),
@@ -648,6 +654,7 @@ pub fn parse_rss_feed_xml(xml: &str, feed_url: &str) -> Result<RssFeedPlayback> 
             .unwrap_or_else(|| format!("Track {}", idx + 1));
 
         tracks.push(AudioTrack {
+            index: Default::default(),
             content_url: parsed_url.into(),
             duration,
             start_offset,
@@ -672,6 +679,11 @@ pub fn parse_rss_feed_xml(xml: &str, feed_url: &str) -> Result<RssFeedPlayback> 
     }
     let slug = slug_from_feed_url(feed_url);
     let book = Book {
+        ebook_file: Default::default(),
+        ebook_format: Default::default(),
+        ebook_location: Default::default(),
+        ebook_progress: 0.0,
+        last_read_at: 0,
         authors: Default::default(),
         narrators: Default::default(),
         series_entries: Default::default(),

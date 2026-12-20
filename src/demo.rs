@@ -57,6 +57,11 @@ pub fn demo_books() -> Vec<Book> {
                 added_at: (CATALOG.len() - index) as u64,
                 ebook_only: false,
                 last_listened_at: 0,
+                ebook_format: None,
+                ebook_file: None,
+                ebook_location: None,
+                ebook_progress: 0.0,
+                last_read_at: 0,
             }
         })
         .collect()

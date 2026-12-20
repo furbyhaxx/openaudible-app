@@ -198,6 +198,18 @@ impl PlaybackController {
 
     fn step_media_action(&mut self, action: MediaAction, now: f64, transient_pause: bool) -> bool {
         self.sync_clock();
+        if self.is_remote()
+            && matches!(
+                action,
+                MediaAction::FocusLost
+                    | MediaAction::FocusLostTransient
+                    | MediaAction::BecomingNoisy
+                    | MediaAction::FocusDuck(_)
+                    | MediaAction::FocusGained
+            )
+        {
+            return false;
+        }
         match action {
             MediaAction::Play => {
                 self.play(now);
@@ -372,8 +384,110 @@ impl PlaybackController {
             } else {
                 MediaPlaybackStatus::Paused
             };
+            let rate = if matches!(active.source, Source::Remote { .. }) {
+                1.0
+            } else {
+                f64::from(self.rate)
+            };
             self.controls
-                .set_playback(status, live_position(active), f64::from(self.rate));
+                .set_playback(status, live_position(active), rate);
+        }
+    }
+
+    pub fn activate_remote(
+        &mut self,
+        book: Book,
+        tracks: Vec<crate::api::AudioTrack>,
+        position: f64,
+        now: f64,
+        play: bool,
+    ) {
+        let position = position.clamp(0.0, book.duration.max(0.0));
+        let track = track_at_list(&tracks, position);
+        self.remote_commands.clear();
+        self.activate(book, Source::Remote { tracks, track }, position, now, false);
+        if play {
+            if let Some(active) = &mut self.active {
+                active.transport = Transport::Playing { clock: now };
+            }
+            self.publish_status();
+            self.sync_watchdog();
+        }
+    }
+
+    /// Returns a remote playback session to local paused standby at `position` so title,
+    /// controls, chapters, and position remain intact without an active audio stream.
+    pub fn return_to_standby(&mut self, position: f64) {
+        self.remote_commands.clear();
+        if let Some(active) = &mut self.active {
+            active.source = Source::Standby;
+            active.transport = Transport::Paused;
+            active.position = position.clamp(0.0, active.book.duration.max(0.0));
+        }
+        self.publish_status();
+        self.sync_watchdog();
+    }
+
+    /// Reconciles local player state with a status poll from the connected receiver.
+    pub fn apply_remote_poll(
+        &mut self,
+        track_index: usize,
+        track_position: f64,
+        playing: Option<bool>,
+        now: f64,
+    ) {
+        let before_playing = self.is_playing();
+        let before_chapter = self.chapter_index();
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let Source::Remote { tracks, track, .. } = &active.source else {
+            return;
+        };
+        if *track != track_index {
+            return;
+        }
+        let offset = tracks.get(*track).map_or(0.0, |t| t.start_offset);
+        let next_pos = (offset + track_position.max(0.0)).clamp(0.0, active.book.duration.max(0.0));
+        active.position = next_pos;
+        match playing {
+            Some(true) => active.transport = Transport::Playing { clock: now },
+            Some(false) => active.transport = Transport::Paused,
+            None => {}
+        }
+        if self.chapter_index() != before_chapter {
+            self.publish_metadata();
+        }
+        if before_playing != self.is_playing() {
+            self.publish_status();
+            self.sync_watchdog();
+        }
+    }
+
+    /// Advances a multi-track remote session to the next track, or finishes the book when the
+    /// final track ends (`None`).
+    pub fn remote_track_ended(&mut self, now: f64) -> Option<usize> {
+        let Some(active) = &mut self.active else {
+            return None;
+        };
+        let Source::Remote { tracks, track, .. } = &mut active.source else {
+            return None;
+        };
+        if *track + 1 < tracks.len() {
+            *track += 1;
+            let next_track = *track;
+            active.position = tracks[next_track].start_offset;
+            active.transport = Transport::Playing { clock: now };
+            self.publish_metadata();
+            self.publish_status();
+            self.sync_watchdog();
+            Some(next_track)
+        } else {
+            active.position = active.book.duration;
+            active.transport = Transport::Paused;
+            self.publish_status();
+            self.sync_watchdog();
+            None
         }
     }
 
@@ -444,7 +558,7 @@ pub(super) fn track_position(source: &Source) -> Option<f64> {
             player,
             tracks,
         } => Some(player.time() + tracks[*track].start_offset),
-        Source::Demo => None,
+        Source::Demo | Source::Standby | Source::Remote { .. } => None,
     }
 }
 

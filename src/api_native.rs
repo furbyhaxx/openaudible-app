@@ -147,6 +147,7 @@ pub(super) async fn request_with_cookies(
             .build()
             .into()
     });
+
     let mut request = ureq::http::Request::builder()
         .method(method)
         .uri(url.as_str());

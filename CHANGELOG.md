@@ -9,6 +9,8 @@
 - Sync listening sessions and optionally clip titles and times. Hide a book from Continue on one device or reset progress with confirmation.
 - Review server metadata edits, upload files and manage libraries with a permitted account.
 - Jump between files independently of chapters, extend the sleep timer and see local listening time and streaks.
+- Read EPUB, PDF, CBZ and CBR books. Keep your reading place separate from audiobook progress.
+- Send server audio to a UPnP/DLNA receiver and browse the library from Android Auto.
 
 ### Fixed
 

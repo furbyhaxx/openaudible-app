@@ -272,6 +272,7 @@ fn stale_manifest_is_reconciled_before_playback_and_late_worker_cannot_overwrite
     let mk_audio = |n: usize, tag: &str| -> Vec<AudioTrack> {
         (0..n)
             .map(|i| AudioTrack {
+                index: Default::default(),
                 content_url: format!("/api/items/b1/file/{tag}-{i}"),
                 duration: 100.0,
                 start_offset: i as f64 * 100.0,
@@ -348,6 +349,7 @@ fn cleared_or_evicted_streaming_window_recreates_once_when_returning_to_track() 
         id: "sess-1".into(),
         audio_tracks: (0..4)
             .map(|i| AudioTrack {
+                index: Default::default(),
                 content_url: format!("/api/items/stream/file/{i}"),
                 duration: 100.0,
                 start_offset: i as f64 * 100.0,

@@ -376,7 +376,7 @@ impl State {
             return;
         }
         request_playback_notification_permission();
-        if self.is_loaded(id) && self.player.error.is_none() {
+        if self.is_loaded(id) && self.player.error.is_none() && !self.player.is_standby() {
             self.play_seq += 1;
             self.play_loading = None;
             self.sync_and_account_listening(tx.clock());
@@ -394,6 +394,12 @@ impl State {
         self.update_book_position();
         self.sync_progress(tx.clock(), true);
         self.sync_and_account_listening(tx.clock());
+        if self.receiver.active.is_some()
+            && !self.is_loaded(id)
+            && self.handoff_book_to_active_receiver(book.clone(), at, tx)
+        {
+            return;
+        }
         match book.source_kind {
             SourceKind::Demo => {
                 self.close_active_session(tx.clock());

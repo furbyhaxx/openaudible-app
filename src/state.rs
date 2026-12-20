@@ -49,6 +49,11 @@ mod oidc;
 mod onboarding;
 #[path = "state_progress.rs"]
 mod progress;
+#[path = "state_reader.rs"]
+pub mod reader_state;
+pub use reader_state::{ReaderDoc, ReaderLoadStatus, ReaderPanel, ReaderState};
+#[path = "state_receiver.rs"]
+mod receiver;
 #[path = "state_remote_lists.rs"]
 mod remote_lists;
 #[path = "state_sessions.rs"]
@@ -126,6 +131,7 @@ pub enum ActiveDialog {
 
 pub(crate) enum RowAction {
     Play(String),
+    Read(String),
     Bookmark(String),
 }
 
@@ -184,9 +190,12 @@ pub struct State {
     car_keep_awake: bool,
     pub audio_routes: Vec<AudioRouteDevice>,
     pub audio_routes_loading: bool,
+    pub receiver: receiver::ReceiverState,
     pub network_status: NetworkStatus,
     pub updater: crate::updater::UpdaterState,
     pub admin: admin::AdminState,
+    pub reader_prefs: crate::reader::ReaderPrefs,
+    pub reader: ReaderState,
     pub theme_mode: ThemeMode,
     /// Use the Android 12+ wallpaper palette instead of the OpenAudible colours.
     pub wallpaper_colors: bool,
@@ -324,6 +333,7 @@ impl Default for State {
             car_keep_awake: false,
             audio_routes: Vec::new(),
             audio_routes_loading: false,
+            receiver: receiver::ReceiverState::default(),
             network_status: NetworkStatus::unknown(),
             updater: crate::updater::UpdaterState::new(true),
             admin: admin::AdminState::default(),
@@ -336,6 +346,8 @@ impl Default for State {
             #[cfg(target_arch = "wasm32")]
             browser_storage: Default::default(),
             player_panel: PlayerPanel::Main,
+            reader_prefs: crate::reader::ReaderPrefs::default(),
+            reader: ReaderState::default(),
             bookmarks: Vec::new(),
             toast_msg: None,
             detail_loading: None,
@@ -422,6 +434,7 @@ impl State {
             self.check_current_position();
             self.pump_sessions();
         } else {
+            self.save_reader_progress_if_due(self.last_mono_clock, true);
             self.flush_storage();
         }
     }
@@ -429,6 +442,8 @@ impl State {
     pub fn on_close(&mut self) {
         self.stop_all_events();
         self.player.sync_clock();
+        self.save_reader_progress_if_due(self.last_mono_clock, true);
+        self.reset_receiver();
         self.finish_sessions_on_close();
         self.apply_update_on_close();
         #[cfg(target_os = "android")]
@@ -721,6 +736,7 @@ impl State {
             tx.set_keep_awake(true);
         } else if panel == PlayerPanel::AudioOutput {
             self.refresh_audio_routes();
+            self.refresh_receivers();
         } else if panel == PlayerPanel::Bookmarks {
             self.sync_bookmarks_for_active_book();
         }
@@ -733,7 +749,11 @@ impl State {
                 self.panel_sheet
                     .open_with(SheetDetent::Fraction(0.9), &[0.9]);
             }
-            PlayerPanel::Overflow | PlayerPanel::AudioOutput => {
+            PlayerPanel::AudioOutput => {
+                self.panel_sheet
+                    .open_with(SheetDetent::Fraction(0.78), &[0.78]);
+            }
+            PlayerPanel::Overflow => {
                 self.panel_sheet
                     .open_with(SheetDetent::Fraction(0.9), &[0.9]);
             }
@@ -763,6 +783,13 @@ impl State {
 
     pub fn resume_playback(&mut self, tx: &mut Tx) {
         self.cancel_play_request();
+        if self.player.is_standby()
+            && let Some(id) = self.player.book().map(|book| book.id.clone())
+        {
+            let pos = self.player.position();
+            self.play_checked(&id, Some(pos), tx);
+            return;
+        }
         if let Some(book) = self.player.book()
             && self.check_before_play(&book.id.clone(), None)
         {
@@ -780,6 +807,9 @@ impl State {
     /// Space plays or pauses, Left and Right skip back and forward. Only keys no focused
     /// control took arrive here, and only without modifiers.
     pub fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.reader_on_key(event, tx) {
+            return true;
+        }
         let mods = event.mods;
         if mods.shift
             || mods.ctrl
@@ -830,6 +860,7 @@ impl State {
         self.sync_progress(tx.clock(), true);
         self.sync_active_session(tx.clock(), true);
         self.attach_active_artwork();
+        self.flush_remote_commands(tx);
         self.commit_queue_start(tx);
         self.commit_remote_queue_start();
         self.shortcuts_dirty = true;
@@ -925,6 +956,7 @@ impl State {
         let action_changed = action.is_some();
         match action {
             Some(RowAction::Play(id)) => self.play_book(&id, None, tx),
+            Some(RowAction::Read(id)) => self.open_reader(id, tx),
             Some(RowAction::Bookmark(id)) => self.add_bookmark(&id, tx),
             None => {}
         }
@@ -990,6 +1022,8 @@ impl State {
     fn poll_playback(&mut self, now: f64, tx: &mut Tx) -> bool {
         let was_playing = self.player.is_playing();
         let had_error = self.player.error.is_some();
+        self.flush_remote_commands(tx);
+        let receiver_changed = self.poll_receiver(now, tx);
         let tick = self.player.poll_tick(now);
         self.commit_queue_start(tx);
         self.commit_remote_queue_start();
@@ -1002,7 +1036,7 @@ impl State {
             self.listen_tracker.clear_sample();
             return true;
         }
-        let mut changed = tick.status;
+        let mut changed = tick.status | receiver_changed;
         if !had_error && let Some(err) = self.player.error.clone() {
             self.toast(err, tx);
             changed = true;
@@ -1181,6 +1215,7 @@ impl State {
         self.active_dialog = None;
         self.remote_lists.clear_ui();
         self.close_active_session(self.player.last_clock());
+        self.reset_receiver();
         self.player.stop();
         self.panel_sheet.close();
         self.sheet.close();
@@ -1190,6 +1225,7 @@ impl State {
         self.list_undo = None;
         self.car_notice_open = false;
         self.detail_desc_expanded = false;
+        self.reader.reset();
         self.refresh.complete();
         self.reset_admin_transient();
         self.bookmarks.clear();

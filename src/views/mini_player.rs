@@ -27,6 +27,9 @@ pub fn render(
     let rem = fmt_remaining((book.duration - position).max(0.0));
     let subline = if let Some(err) = &s.player.error {
         err.clone()
+    } else if let Some(active) = &s.receiver.active {
+        let on_rx = crate::tf!("receiver.on_mini", "name" => active.device.friendly_name);
+        format!("{on_rx} · {rem}")
     } else if detail.trim().is_empty() {
         rem
     } else {

@@ -154,6 +154,7 @@ fn default_true() -> bool {
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub(super) struct Settings {
+    pub reader_prefs: crate::reader::ReaderPrefs,
     pub theme: ThemeMode,
     #[serde(default)]
     pub wallpaper_colors: bool,
@@ -221,6 +222,7 @@ pub(super) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            reader_prefs: Default::default(),
             theme: ThemeMode::default(),
             wallpaper_colors: false,
             mobile_downloads: false,
@@ -541,6 +543,7 @@ impl State {
         self.storage.demo_bookmarks = settings.demo_bookmarks;
         self.storage.local_bookmarks = settings.local_bookmarks;
         self.storage.live_bookmarks = settings.live_bookmarks;
+        self.reader_prefs = settings.reader_prefs;
         self.theme_mode = settings.theme;
         self.wallpaper_colors = settings.wallpaper_colors;
         self.downloads.allow_mobile = settings.mobile_downloads;
@@ -904,6 +907,7 @@ impl State {
 
     pub(super) fn snapshot_settings(&self) -> Settings {
         Settings {
+            reader_prefs: self.reader_prefs,
             theme: self.theme_mode,
             wallpaper_colors: self.wallpaper_colors,
             mobile_downloads: self.downloads.allow_mobile,

@@ -1146,3 +1146,77 @@ fn timeline_of(entries: Vec<(String, super::probe::TrackProbe)>) -> super::timel
     let mut meta = super::sidecar::Metadata::default();
     super::timeline::timeline(entries, false, false, 0.0, &mut meta)
 }
+
+fn make_test_epub(title: &str, author: &str) -> Vec<u8> {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    let mut buf = Vec::new();
+    {
+        let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+        let opts = SimpleFileOptions::default();
+        w.start_file("META-INF/container.xml", opts).unwrap();
+        w.write_all(
+            br#"<?xml version="1.0"?>
+            <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+              <rootfiles>
+                <rootfile full-path="content.opf" media-type="application/oebps-package+xml"/>
+              </rootfiles>
+            </container>"#,
+        )
+        .unwrap();
+        w.start_file("content.opf", opts).unwrap();
+        w.write_all(
+            format!(
+                r#"<?xml version="1.0"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>{title}</dc:title>
+                    <dc:creator>{author}</dc:creator>
+                  </metadata>
+                  <manifest>
+                    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine><itemref idref="ch1"/></spine>
+                </package>"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        w.start_file("ch1.xhtml", opts).unwrap();
+        w.write_all(b"<html><body><h1>Ch 1</h1><p>Text</p></body></html>")
+            .unwrap();
+        w.finish().unwrap();
+    }
+    buf
+}
+
+#[test]
+fn scans_standalone_ebooks_and_companion_ebooks() {
+    let root = Fixture::new();
+    root.put(
+        "Standalone Author/Novella/Novella.epub",
+        make_test_epub("Novella", "Standalone Author"),
+    );
+    root.put("Companion/Audio Book.m4b", []);
+    root.put(
+        "Companion/Audio Book.epub",
+        make_test_epub("Audio Book", "Voice Author"),
+    );
+    let books = root.scan(GroupingMode::Auto);
+    assert_eq!(books.len(), 2);
+
+    let standalone = titled(&books, "Novella");
+    assert!(standalone.tracks.is_empty());
+    assert_eq!(standalone.author, "Standalone Author");
+    assert_eq!(
+        standalone.ebook.as_ref().map(|e| e.format.as_str()),
+        Some("epub")
+    );
+
+    let companion = titled(&books, "Audio Book");
+    assert_eq!(companion.tracks.len(), 1);
+    assert_eq!(
+        companion.ebook.as_ref().map(|e| e.format.as_str()),
+        Some("epub")
+    );
+}
