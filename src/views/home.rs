@@ -1,6 +1,6 @@
 use crate::theme::{Leading, Reflow, ts};
 use hobel::{Color, Cursor, El, Shadow, col, icon, row, text};
-use hobel_kit::{EmptyState, Kit, ProgressButton, PullToRefresh};
+use hobel_kit::{Kit, ProgressButton, PullToRefresh};
 
 use super::glyphs;
 use super::{library, margins};
@@ -22,6 +22,11 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
 
     if let Some((name, status)) = s.active_scan_banner() {
         content = content.child(super::scan_progress_banner(&name, &status, k));
+    }
+    if !s.books.is_empty()
+        && let Some(banner) = super::catalog_status_banner(s, k, "home-catalog-status")
+    {
+        content = content.child(banner);
     }
 
     if let Some((release, _)) = s.updater.ready_release() {
@@ -134,10 +139,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         .child(see_all);
 
     let recent_body = if s.books.is_empty() {
-        EmptyState::new(crate::t!("home.no_books_title"))
-            .icon(&hobel_icons::BOOK_OPEN)
-            .description(crate::t!("home.no_books_desc"))
-            .build(k)
+        super::catalog_empty_state(s, k, "home-empty-state")
     } else {
         let recent = std::sync::Arc::new(s.recently_added(12));
         let keys = recent.clone();

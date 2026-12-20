@@ -94,6 +94,12 @@ fn render_welcome(s: &State, k: &Kit, compact: bool) -> El {
                     State::use_demo,
                 )),
         );
+    if !s.credential_errors.is_empty() {
+        form = form.child(
+            error_banner(&crate::t!("settings.credential_failure"), k)
+                .key("credential-failure-warning"),
+        );
+    }
 
     if !sources.is_empty() {
         form = form.child(configured_pills(&sources, k)).child(primary_cta(
@@ -402,6 +408,9 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                 k,
                 State::submit_server_source,
             ));
+        }
+        if let Some(error) = &s.onboarding.error {
+            actions = actions.child(error_banner(error, k));
         }
         if !busy {
             if supports_oidc && (supports_local || key) {
@@ -731,6 +740,10 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
             k,
             compact,
         ))
+        .children((!s.credential_errors.is_empty()).then(|| {
+            error_banner(&crate::t!("settings.credential_failure"), k)
+                .key("credential-failure-warning")
+        }))
         .child(cards)
         .children(podcast_section)
         .child(

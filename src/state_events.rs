@@ -88,6 +88,11 @@ impl State {
         self.events.reconnect_refreshes
     }
 
+    #[cfg(test)]
+    pub(super) fn current_event_generation(&self, source_id: &str) -> Option<u64> {
+        self.events.subs.get(source_id).map(|sub| sub.generation)
+    }
+
     fn source_eligible_for_events(&self, source_id: &str) -> bool {
         !self.demo_scene
             && !self.demo_mode
@@ -103,7 +108,7 @@ impl State {
     pub(super) fn sync_event_subscriptions(&mut self, tx: &mut Tx) {
         if self.demo_scene
             || self.demo_mode
-            || self.handle.is_none()
+            || self.ui_dispatcher().is_none()
             || !self.network_status.online()
         {
             self.stop_all_events();
@@ -170,6 +175,10 @@ impl State {
         self.events.auth_failed.remove(source_id);
         self.events.needs_reconcile.remove(source_id);
         self.events.retry_due.remove(source_id);
+        self.stale_server_sources.remove(source_id);
+        self.clear_missing_server_covers(Some(source_id));
+        self.sync_active_player_metadata(Some(source_id));
+        self.attach_active_artwork();
         self.sync_event_subscriptions(tx);
     }
 
@@ -203,7 +212,7 @@ impl State {
     }
 
     fn start_source_events(&mut self, source_id: &str, tx: &mut Tx) {
-        let Some(handle) = self.handle.clone() else {
+        let Some(handle) = self.ui_dispatcher() else {
             return;
         };
         let Some(session) = self.server_sessions.get(source_id).cloned() else {
@@ -220,7 +229,7 @@ impl State {
         let cb_handle = handle.clone();
         let Some(sub) = client.subscribe_events(move |notice| {
             let sid = sid.clone();
-            cb_handle.update_if(move |state, tx| {
+            cb_handle.clone().update_if(move |state, tx| {
                 state.handle_event_notice(&sid, generation, notice, tx)
             });
         }) else {
@@ -236,8 +245,7 @@ impl State {
         );
         let _ = tx;
     }
-
-    fn handle_event_notice(
+    pub(super) fn handle_event_notice(
         &mut self,
         source_id: &str,
         generation: u64,
@@ -257,7 +265,8 @@ impl State {
                 if let Some(sub) = self.events.subs.get_mut(source_id) {
                     sub.connected = true;
                 }
-                if self.events.needs_reconcile.remove(source_id)
+                if (self.events.needs_reconcile.remove(source_id)
+                    || self.stale_server_sources.contains(source_id))
                     && !self.source_requests.contains_key(source_id)
                 {
                     self.refresh_server_source(source_id, tx);
@@ -443,6 +452,8 @@ impl State {
                 if changed {
                     self.update_ready_count(source_id);
                     self.rebuild_merged_catalog();
+                    self.sync_active_player_metadata(Some(source_id));
+                    self.attach_active_artwork();
                     self.events.events_applied += 1;
                 }
                 changed
@@ -634,6 +645,9 @@ impl State {
             let count = self.source_books.get(source_id).map_or(0, Vec::len);
             self.source_statuses
                 .insert(source_id.to_owned(), SourceStatus::Ready { count });
+            self.server_catalog_counts
+                .insert(source_id.to_owned(), count);
+            self.update_last_online_catalog_count();
         }
     }
 }

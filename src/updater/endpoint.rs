@@ -107,7 +107,7 @@ fn from_sources(env: Option<&str>, file: Option<&str>) -> Result<UpdateEndpoint,
 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 pub fn resolve() -> Result<UpdateEndpoint, String> {
     let env = std::env::var("OPENAUDIBLE_UPDATE_API_URL").ok();
-    let file = hobel::dirs::AppDirs::new("dev.rune.openaudible")
+    let file = hobel::dirs::AppDirs::new(crate::sources::STORAGE_APP_ID)
         .and_then(|dirs| std::fs::read_to_string(dirs.config().join("update-endpoint.txt")).ok());
     from_sources(env.as_deref(), file.as_deref())
 }

@@ -77,6 +77,7 @@ pub use bookmarks::ClipSyncBadge;
 pub use browse::{BrowseState, SearchLimit};
 pub use onboarding::{OnboardingState, OnboardingStep};
 pub use shares::{ShareConfirm, ShareExpiryOption, SharesState};
+pub use sources::{CatalogIssue, CatalogStatus};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -204,6 +205,7 @@ pub struct State {
     pub(crate) swipe_lru: VecDeque<String>,
     pub(crate) row_action: Option<RowAction>,
     pub(crate) local_progress: HashMap<String, LocalProgress>,
+    pub(crate) local_timelines: HashMap<String, Vec<crate::playable::TrackSpan>>,
     pub(crate) scanned_books: HashMap<String, ScannedBook>,
     pub(crate) folder_handles: HashMap<String, FolderHandle>,
     pub(crate) server_sessions: HashMap<String, AuthSession>,
@@ -218,6 +220,12 @@ pub struct State {
     cover_index: HashMap<String, usize>,
     covers_inflight: HashSet<String>,
     covers_missing: HashSet<String>,
+    pub(crate) covers_stale: HashSet<String>,
+    pub(crate) covers_retry_after: HashMap<String, u64>,
+    pub(crate) cover_epoch: u64,
+    pub(crate) cover_epochs: HashMap<String, u64>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) cover_cache_dir: Option<std::path::PathBuf>,
     cover_demand: std::cell::RefCell<Vec<String>>,
     cover_seen: std::cell::RefCell<HashSet<String>>,
     cover_wake: Option<Waker>,
@@ -225,6 +233,9 @@ pub struct State {
     detail_order: VecDeque<String>,
     source_requests: HashMap<String, u64>,
     source_sequence: u64,
+    pub(crate) stale_server_sources: HashSet<String>,
+    pub(crate) server_catalog_counts: HashMap<String, usize>,
+    pub(crate) last_online_catalog_count: Option<usize>,
     pub credential_errors: HashSet<String>,
     connection_seq: u64,
     detail_seq: u64,
@@ -334,6 +345,7 @@ impl Default for State {
             swipe_lru: VecDeque::new(),
             row_action: None,
             local_progress: HashMap::new(),
+            local_timelines: HashMap::new(),
             scanned_books: HashMap::new(),
             folder_handles: HashMap::new(),
             server_sessions: HashMap::new(),
@@ -345,6 +357,12 @@ impl Default for State {
             cover_index: HashMap::new(),
             covers_inflight: HashSet::new(),
             covers_missing: HashSet::new(),
+            covers_stale: HashSet::new(),
+            covers_retry_after: HashMap::new(),
+            cover_epoch: 0,
+            cover_epochs: HashMap::new(),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            cover_cache_dir: None,
             cover_demand: std::cell::RefCell::new(Vec::new()),
             cover_seen: std::cell::RefCell::new(HashSet::new()),
             cover_wake: None,
@@ -352,6 +370,9 @@ impl Default for State {
             detail_order: VecDeque::new(),
             source_requests: HashMap::new(),
             source_sequence: 0,
+            stale_server_sources: HashSet::new(),
+            server_catalog_counts: HashMap::new(),
+            last_online_catalog_count: None,
             credential_errors: HashSet::new(),
             connection_seq: 0,
             detail_seq: 0,
@@ -618,23 +639,23 @@ impl State {
         if let Some(&idx) = self.cover_index.get(id)
             && let Some((_, image, _)) = self.covers.get(idx)
         {
+            if self.covers_stale.contains(id)
+                && !self.covers_inflight.contains(id)
+                && !self.cover_backoff_active(id)
+            {
+                self.queue_cover_demand(id);
+            }
             return Some(image.pixels());
         }
         // Record on-demand cover requests for visible books so scrolled rows load their artwork
         // without eagerly thrashing or evicting currently displayed covers.
         if !self.covers_inflight.contains(id)
             && !self.covers_missing.contains(id)
+            && !self.cover_backoff_active(id)
             && (self.book(id).is_some_and(|b| b.has_cover)
                 || self.podcasts.cover_target(id).is_some())
         {
-            let mut demand = self.cover_demand.borrow_mut();
-            let was_empty = demand.is_empty();
-            if demand.len() < 32 && !demand.iter().any(|existing| existing == id) {
-                demand.push(id.to_owned());
-                if was_empty && let Some(wake) = &self.cover_wake {
-                    wake();
-                }
-            }
+            self.queue_cover_demand(id);
         }
         None
     }
@@ -823,18 +844,67 @@ impl State {
 
     /// Hands the active book the cover the library already holds, whichever source started
     /// it. A cover that arrives later reaches the player through `store_cover`.
-    fn attach_active_artwork(&mut self) {
+    pub(crate) fn attach_active_artwork(&mut self) {
         let Some(id) = self.player.missing_artwork().map(str::to_owned) else {
             return;
         };
         let key = self.library_id(&id).to_owned();
+        let copy_id = self.server_copies.get(&key).map(|c| c.id.clone());
         let index = self
             .cover_index
             .get(&id)
-            .or_else(|| self.cover_index.get(&key));
+            .or_else(|| self.cover_index.get(&key))
+            .or_else(|| copy_id.as_deref().and_then(|c| self.cover_index.get(c)));
         if let Some(&(_, _, ref bytes)) = index.and_then(|&index| self.covers.get(index)) {
             let bytes = bytes.clone();
             self.player.set_artwork(&id, &bytes);
+            return;
+        }
+        if self.covers_inflight.contains(&id) || self.covers_missing.contains(&id) {
+            return;
+        }
+        let Some(book) = self.player.book().filter(|b| b.id == id).cloned() else {
+            return;
+        };
+        if !book.has_cover {
+            return;
+        }
+        match book.source_kind {
+            crate::sources::SourceKind::Local => self.fetch_local_covers(vec![id]),
+            crate::sources::SourceKind::Server => {
+                if let Some(remote_id) = book.remote_id {
+                    self.fetch_server_covers(vec![(id, book.source_id, remote_id)]);
+                }
+            }
+            crate::sources::SourceKind::Demo => {}
+        }
+    }
+
+    pub(crate) fn sync_active_player_metadata(&mut self, source_id: Option<&str>) {
+        let Some(active) = self.player.book().cloned() else {
+            return;
+        };
+        if let Some(sid) = source_id
+            && active.source_id != sid
+            && !self
+                .server_copies
+                .get(&active.id)
+                .is_some_and(|copy| copy.source_id == sid)
+        {
+            return;
+        }
+        let updated = self
+            .detail_cache
+            .get(&active.id)
+            .cloned()
+            .or_else(|| {
+                self.source_books
+                    .get(&active.source_id)
+                    .and_then(|books| books.iter().find(|b| b.id == active.id).cloned())
+            })
+            .or_else(|| self.book(&active.id).cloned());
+        if let Some(updated) = updated {
+            self.player.refresh_book_metadata(&updated);
         }
     }
 
@@ -893,6 +963,7 @@ impl State {
         }
         self.poll_reveal(tx);
         self.sync_shortcuts();
+        self.poll_covers(now, tx);
         self.flush_cover_demand();
         changed || action_changed
     }
@@ -998,9 +1069,9 @@ impl State {
         changed
     }
 
-    pub(super) fn sample_listening(&mut self, now: f64) {
+    pub(super) fn sample_listening(&mut self, now: f64) -> bool {
         let delta = self.player.take_listened(now);
-        self.record_session_listening(delta, now);
+        self.record_session_listening(delta, now)
     }
 
     /// Copies the player's position into the library. Reaching the end marks the book
@@ -1079,6 +1150,7 @@ impl State {
         self.server_copies.clear();
         self.connection_seq += 1;
         self.source_requests.clear();
+        self.stale_server_sources.clear();
         self.detail_seq += 1;
         self.play_seq += 1;
         self.pending_link = None;
@@ -1089,6 +1161,9 @@ impl State {
         self.cover_index.clear();
         self.covers_inflight.clear();
         self.covers_missing.clear();
+        self.covers_stale.clear();
+        self.covers_retry_after.clear();
+        self.cover_epochs.clear();
         self.cover_demand.borrow_mut().clear();
         self.cover_seen.borrow_mut().clear();
         self.detail_cache.clear();
@@ -1159,18 +1234,23 @@ impl State {
         self.stats.refresh_streaks(today)
     }
 
-    pub(crate) fn flush_listening_on_close(&mut self) {
+    pub(crate) fn flush_listening_on_close(&mut self) -> bool {
         if !self.player.is_playing() {
-            return;
+            return false;
         }
         let Some((id, title)) = self
             .player
             .book()
             .map(|book| (book.id.clone(), book.title.clone()))
         else {
-            return;
+            return false;
         };
         let position = self.player.position();
+        let before = (
+            self.stats.total_millis,
+            self.stats.sessions,
+            self.stats.streak_days,
+        );
         self.listen_tracker.flush_without_mono(
             &mut self.stats,
             &self.stats_clock,
@@ -1178,6 +1258,12 @@ impl State {
             &title,
             position,
         );
+        before
+            != (
+                self.stats.total_millis,
+                self.stats.sessions,
+                self.stats.streak_days,
+            )
     }
 
     /// Current local calendar date used for listening statistics.

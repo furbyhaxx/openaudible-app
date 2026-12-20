@@ -385,7 +385,9 @@ fn render_sources_section(s: &State, k: &Kit) -> El {
 
     let mut card = section(crate::t!("settings.library_sources"), k);
     if !s.credential_errors.is_empty() {
-        card = card.child(body(crate::t!("settings.credential_failure"), k));
+        card = card.child(
+            body(crate::t!("settings.credential_failure"), k).key("credential-failure-warning"),
+        );
     }
     if s.demo_mode {
         card = card.child(action(
@@ -488,11 +490,24 @@ fn source_row(s: &State, src: &LibrarySource, k: &Kit) -> El {
         SourceKind::Demo => (&hobel_icons::BOOK_HEADPHONES, crate::t!("app.demo").into()),
     };
 
+    let signed_in_srv = src.kind == SourceKind::Server && s.server_sessions.contains_key(&src.id);
     let status_text = if !src.enabled {
         crate::t!("app.paused").into()
+    } else if matches!(src.status, SourceStatus::Error(_)) {
+        if src.kind == SourceKind::Server && !signed_in_srv {
+            crate::t!("settings.source_reconnect_needed").into()
+        } else {
+            crate::t!("settings.source_error").into()
+        }
     } else {
         src.status.summary_for(&src.media_type)
     };
+    let error_detail = (src.enabled)
+        .then(|| match &src.status {
+            SourceStatus::Error(msg) => Some(msg.clone()),
+            _ => None,
+        })
+        .flatten();
     let status_color = match &src.status {
         SourceStatus::Error(_) if src.enabled => k.c.danger.fg,
         SourceStatus::Ready { .. } | SourceStatus::Enriching { .. } if src.enabled => {
@@ -616,6 +631,30 @@ fn source_row(s: &State, src: &LibrarySource, k: &Kit) -> El {
                         ),
                 ),
         )
+        .children(error_detail.map(|msg| {
+            row()
+                .key(format!("source-error-{}", src.id))
+                .w_full()
+                .padding(10.0)
+                .radius(10.0)
+                .continuous_corners()
+                .fill(k.c.danger.bg)
+                .border(0.75, k.c.danger.fg.alpha(0.35))
+                .gap(8.0)
+                .child(
+                    icon(&hobel_icons::ALERT_CIRCLE, 15.0)
+                        .color(k.c.danger.fg)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(msg)
+                        .font(ts(12.5, 500.0).leading(17.0))
+                        .color(k.c.danger.fg)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+        }))
         .children(progress_bar)
         .child(source_actions(s, src, k))
 }
@@ -657,15 +696,18 @@ fn source_actions(s: &State, src: &LibrarySource, k: &Kit) -> El {
             k,
             move |s, tx| s.toggle_source_enabled(&toggle_id, tx),
         ))
-        .child(small_action_btn(
+        .child(small_action_btn_state(
             &format!("src-refresh-{}", src.id),
-            if is_local {
+            if enabled && matches!(src.status, SourceStatus::Error(_)) {
+                crate::t!("download.retry")
+            } else if is_local {
                 crate::t!("app.rescan")
             } else {
                 crate::t!("app.refresh")
             },
             &hobel_icons::REFRESH_CW,
             false,
+            !enabled,
             k,
             move |s, tx| {
                 if is_local {
@@ -797,35 +839,67 @@ fn small_action_btn(
     k: &Kit,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let fg = if danger { k.c.danger.fg } else { k.c.text_base };
-    let bg = if danger { k.c.danger.bg } else { k.c.layer_02 };
-    k.focus_ring(
-        k.interactive(
-            row()
-                .key(key)
-                .min_h(44.0)
-                .min_w(44.0)
-                .px(12.0)
-                .gap(6.0)
-                .center()
-                .radius(10.0)
-                .continuous_corners()
-                .fill(bg)
-                .role("button")
-                .label(label)
-                .cursor(Cursor::Pointer)
-                .child(icon(symbol, 14.0).color(fg).a11y_hidden())
-                .child(
-                    text(label.to_string())
-                        .font(ts(13.0, 600.0).leading(17.0))
-                        .color(fg)
-                        .a11y_hidden(),
-                )
-                .on_press_tx(f),
-        ),
-        2.0,
-        -2.0,
-    )
+    small_action_btn_state(key, label, symbol, danger, false, k, f)
+}
+
+fn small_action_btn_state(
+    key: &str,
+    label: &str,
+    symbol: &'static Icon,
+    danger: bool,
+    disabled: bool,
+    k: &Kit,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let fg = if disabled {
+        k.c.text_faint
+    } else if danger {
+        k.c.danger.fg
+    } else {
+        k.c.text_base
+    };
+    let bg = if disabled {
+        k.c.layer_02.alpha(0.5)
+    } else if danger {
+        k.c.danger.bg
+    } else {
+        k.c.layer_02
+    };
+    let btn = row()
+        .key(key)
+        .min_h(44.0)
+        .min_w(44.0)
+        .px(12.0)
+        .gap(6.0)
+        .center()
+        .radius(10.0)
+        .continuous_corners()
+        .fill(bg)
+        .role("button")
+        .label(label)
+        .disabled(disabled)
+        .focusable(!disabled)
+        .cursor(if disabled {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        })
+        .child(
+            icon(symbol, 14.0)
+                .color(if disabled { k.c.icon_faint } else { fg })
+                .a11y_hidden(),
+        )
+        .child(
+            text(label.to_string())
+                .font(ts(13.0, 600.0).leading(17.0))
+                .color(fg)
+                .a11y_hidden(),
+        );
+    if disabled {
+        btn
+    } else {
+        k.focus_ring(k.interactive(btn.on_press_tx(f)), 2.0, -2.0)
+    }
 }
 
 fn section(title: &str, k: &Kit) -> El {

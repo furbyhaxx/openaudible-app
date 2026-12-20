@@ -61,9 +61,14 @@ impl ServerSourceConfig {
     }
 }
 
+/// Canonical storage and credential namespace (`dev.rune.openaudible`), preserved across
+/// 0.1.15 upgrades and rollbacks. The Android/Hobel application package ID remains
+/// `dev.rune.app_open_audible` (`Hobel.toml`, `AndroidManifest.xml`).
+pub const STORAGE_APP_ID: &str = "dev.rune.openaudible";
+
 /// Credential key for a server source ID.
 pub fn server_credential_key(id: &str) -> String {
-    format!("dev.rune.openaudible.server.{id}")
+    format!("{STORAGE_APP_ID}.server.{id}")
 }
 
 /// Runtime loading/ready/error status for one configured source.

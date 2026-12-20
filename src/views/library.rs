@@ -82,6 +82,11 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .pt(10.0)
             .child(super::scan_progress_banner(&name, &status, k))
     });
+    let show_catalog_banner = !s.books.is_empty() || s.library_subtab != LibrarySubTab::Audiobooks;
+    let catalog_banner = show_catalog_banner
+        .then(|| super::catalog_status_banner(s, k, "library-catalog-status"))
+        .flatten()
+        .map(|banner| col().w_full().px(pad).pt(10.0).child(banner));
 
     col()
         .key("library")
@@ -90,6 +95,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         .min_h(0.0)
         .child(subtabs)
         .children(scan_banner)
+        .children(catalog_banner)
         .child(body.grow(1.0).min_h(0.0))
 }
 

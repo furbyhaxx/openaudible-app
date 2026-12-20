@@ -481,7 +481,7 @@ pub fn check_latest_release(_current_version: &str) -> Result<ReleaseCheck, Stri
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn update_cache_dir() -> Result<std::path::PathBuf, String> {
-    let dir = hobel::dirs::AppDirs::new("dev.rune.openaudible")
+    let dir = hobel::dirs::AppDirs::new(crate::sources::STORAGE_APP_ID)
         .map(|dirs| dirs.cache().join("updates"))
         .ok_or_else(|| "Cache directory is unavailable for updates.".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create update cache dir: {e}"))?;

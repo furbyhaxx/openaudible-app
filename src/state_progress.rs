@@ -16,7 +16,7 @@ pub(super) struct SavedPositions {
     #[serde(default)]
     hidden: HashSet<String>,
     pub(super) disabled: bool,
-    last_book: Option<String>,
+    pub(super) last_book: Option<String>,
     pub(super) books: HashMap<String, Entry>,
 }
 
@@ -31,7 +31,7 @@ impl SavedPositions {
 
 /// One server book's progress: the device cursor, what the server last agreed to, and an
 /// explicit finished mark that waits for its own acknowledgement.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Entry {
     pub(super) title: String,
     pub(super) duration: f64,
@@ -52,7 +52,7 @@ pub(super) struct Entry {
     episode_id: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Point {
     pub(super) seconds: f64,
     pub(super) finished: bool,
@@ -234,6 +234,7 @@ impl State {
         if !enabled {
             self.disable_session_sync();
         }
+        self.mark_prefs_dirty();
         self.flush_storage();
         if enabled {
             self.flush_sessions();
@@ -438,6 +439,7 @@ impl State {
             let book = server;
             if self.progress.saved.last_book.as_ref() != Some(&book.id) {
                 self.progress.saved.last_book = Some(book.id.clone());
+                self.mark_last_book_dirty();
             }
             self.store_point(
                 &book,
@@ -452,22 +454,34 @@ impl State {
 
     fn store_point(&mut self, book: &Book, point: Point, mark: Option<bool>) {
         let enabled = self.progress_sync_enabled();
+        let mut inserted = false;
         let entry = self
             .progress
             .saved
             .books
             .entry(book.id.clone())
-            .or_insert_with(|| Entry::new(book));
+            .or_insert_with(|| {
+                inserted = true;
+                Entry::new(book)
+            });
+        let mut changed =
+            (inserted && (point.seconds > 0.0 || point.finished)) || entry.local != point;
         entry.local = point;
         if enabled {
             if let Some(finished) = mark {
                 entry.mark = Some(finished);
                 entry.mark_position = point.seconds;
                 entry.mark_seq += 1;
+                changed = true;
             }
+            let was_pending = entry.pending;
             entry.refresh_pending();
+            changed |= entry.pending != was_pending;
         }
-        self.save_preferences();
+        if changed {
+            self.mark_server_progress_dirty(&book.id);
+            self.save_progress_snapshot();
+        }
         self.pump_progress();
     }
 

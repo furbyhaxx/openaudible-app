@@ -34,7 +34,7 @@ fn cache_saf_track(track: &LocalTrack, handle: &hobel::FileHandle) -> Result<Str
     use std::io;
 
     const MAX_CACHE_FILES: usize = 8;
-    let cache_dir = hobel::dirs::AppDirs::new("dev.rune.openaudible")
+    let cache_dir = hobel::dirs::AppDirs::new(crate::sources::STORAGE_APP_ID)
         .map(|dirs| dirs.cache().join("saf-audio"))
         .ok_or_else(|| "Could not determine cache directory for Android audio.".to_string())?;
     fs::create_dir_all(&cache_dir).map_err(|e| format!("Could not create audio cache: {e}"))?;

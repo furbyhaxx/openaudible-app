@@ -27,12 +27,13 @@ mod shares;
 
 use hobel::{Color, Cursor, Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
 use hobel_kit::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, NavDestination, NavigationBar,
-    Navigator, Scaffold, SheetDetent, Spinner, Toast, ToastRegion, TopAppBar,
+    Button, ButtonVariant, EmptyState, IconButton, IconButtonVariant, Kit, NavDestination,
+    NavigationBar, Navigator, Scaffold, SheetDetent, Spinner, Toast, ToastRegion, TopAppBar,
 };
 
 use crate::State;
 use crate::model::{AppTab, Route};
+use crate::state::CatalogIssue;
 use crate::theme;
 use crate::theme::{Leading, Reflow, ts};
 
@@ -556,6 +557,294 @@ pub(super) fn scan_progress_banner(
         );
     }
     card
+}
+
+pub(super) fn catalog_status_banner(s: &State, k: &Kit, key: &str) -> Option<El> {
+    let status = s.catalog_status();
+    let issue = status.issue?;
+    let mut card = col()
+        .key(key)
+        .w_full()
+        .px(14.0)
+        .py(12.0)
+        .gap(8.0)
+        .radius(14.0)
+        .continuous_corners()
+        .role("status");
+
+    match issue {
+        CatalogIssue::AllPaused => {
+            let title = crate::t!("catalog.paused_title");
+            let desc = crate::t!("catalog.paused_desc");
+            card = card
+                .fill(k.c.layer_01)
+                .border(1.0, k.c.border_muted)
+                .label(format!("{title}. {desc}"))
+                .child(status_header_icon(
+                    &hobel_icons::EYE_OFF,
+                    k.c.icon_muted,
+                    title,
+                    k.c.text_base,
+                ))
+                .child(status_body(desc, k.c.text_muted))
+                .child(row().pt(2.0).child(action(
+                    &format!("{key}-manage"),
+                    crate::t!("catalog.manage_sources"),
+                    None,
+                    false,
+                    k,
+                    |s, _| s.select_tab(AppTab::Settings),
+                )));
+        }
+        CatalogIssue::Loading { names } => {
+            let title = crate::tf!("catalog.loading_partial", "names" => names.join(", "));
+            let count_line = (status.loaded_count > 0).then(
+                || crate::tf!("catalog.loading_partial_count", "loaded" => status.loaded_count),
+            );
+            let a11y = match &count_line {
+                Some(line) => format!("{title}. {line}"),
+                None => title.clone(),
+            };
+            card = card
+                .fill(k.c.layer_01)
+                .border(1.0, k.c.border_muted)
+                .label(a11y)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(10.0)
+                        .child(Spinner::new().build(k))
+                        .child(
+                            text(title)
+                                .font(ts(13.5, 650.0).leading(18.0))
+                                .color(k.c.text_base)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .wrap()
+                                .a11y_hidden(),
+                        ),
+                )
+                .children(count_line.map(|line| status_body(line, k.c.text_muted)));
+        }
+        CatalogIssue::Offline {
+            available,
+            total,
+            local,
+            downloaded,
+            servers,
+        } => {
+            let headline = match total {
+                Some(total) if total > available => {
+                    crate::tf!("catalog.offline_partial_of", "available" => available, "total" => total)
+                }
+                _ => {
+                    let count = crate::tp!("count.titles", available);
+                    crate::tf!("catalog.offline_partial_count", "count" => count)
+                }
+            };
+            let detail = if local > 0 && downloaded > 0 {
+                crate::tf!(
+                    "catalog.offline_partial_breakdown",
+                    "local" => local,
+                    "downloaded" => downloaded,
+                    "names" => servers.join(", "),
+                )
+            } else if total.is_some_and(|t| t > available) && status.loaded_count > available {
+                crate::t!("catalog.offline_partial_not_downloaded").to_owned()
+            } else {
+                crate::tf!("catalog.offline_partial_connect", "names" => servers.join(", "))
+            };
+            card = card
+                .fill(k.c.layer_01)
+                .border(1.0, k.c.border_muted)
+                .label(format!("{headline}. {detail}"))
+                .child(status_header_icon(
+                    &hobel_icons::WIFI_OFF,
+                    k.c.danger.fg,
+                    headline,
+                    k.c.text_base,
+                ))
+                .child(status_body(detail, k.c.text_muted));
+        }
+        CatalogIssue::NeedsSignIn { source_id, names } => {
+            let title = crate::tf!("catalog.reconnect_title", "names" => names.join(", "));
+            let desc = crate::t!("catalog.reconnect_partial_desc");
+            card = card
+                .fill(k.c.danger.bg)
+                .border(0.75, k.c.danger.fg.alpha(0.35))
+                .label(format!("{title}. {desc}"))
+                .child(status_header_icon(
+                    &hobel_icons::LOG_IN,
+                    k.c.danger.fg,
+                    title,
+                    k.c.danger.fg,
+                ))
+                .child(status_body(desc, k.c.text_base))
+                .child(row().pt(2.0).child(action(
+                    &format!("{key}-reconnect"),
+                    crate::t!("settings.sign_in_again"),
+                    Some(&hobel_icons::LOG_IN),
+                    false,
+                    k,
+                    move |s, _| {
+                        if let Some(id) = &source_id {
+                            s.begin_reconnect(id);
+                        } else {
+                            s.select_tab(AppTab::Settings);
+                        }
+                    },
+                )));
+        }
+        CatalogIssue::Error { names, detail } => {
+            let title = crate::tf!("catalog.error_partial_title", "names" => names.join(", "));
+            card = card
+                .fill(k.c.danger.bg)
+                .border(0.75, k.c.danger.fg.alpha(0.35))
+                .label(format!("{title}. {detail}"))
+                .child(status_header_icon(
+                    &hobel_icons::ALERT_CIRCLE,
+                    k.c.danger.fg,
+                    title,
+                    k.c.danger.fg,
+                ))
+                .child(status_body(detail, k.c.danger.fg))
+                .child(row().pt(2.0).child(action(
+                    &format!("{key}-retry"),
+                    crate::t!("download.retry"),
+                    Some(&hobel_icons::REFRESH_CW),
+                    false,
+                    k,
+                    State::refresh_library,
+                )));
+        }
+    }
+    Some(card)
+}
+
+fn status_header_icon(
+    symbol: &'static Icon,
+    icon_color: Color,
+    title: impl Into<String>,
+    title_color: Color,
+) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(icon(symbol, 16.0).color(icon_color).a11y_hidden())
+        .child(
+            text(title)
+                .font(ts(13.5, 650.0).leading(18.0))
+                .font_features([(*b"tnum", 1)])
+                .color(title_color)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap()
+                .a11y_hidden(),
+        )
+}
+
+fn status_body(copy: impl Into<String>, color: Color) -> El {
+    text(copy)
+        .font(ts(12.5, 450.0).leading(17.0))
+        .font_features([(*b"tnum", 1)])
+        .color(color)
+        .wrap()
+        .min_w(0.0)
+        .a11y_hidden()
+}
+
+pub(super) fn catalog_empty_state(s: &State, k: &Kit, key: &str) -> El {
+    let status = s.catalog_status();
+    match status.issue {
+        Some(CatalogIssue::AllPaused) => EmptyState::new(crate::t!("catalog.paused_title"))
+            .icon(&hobel_icons::EYE_OFF)
+            .description(crate::t!("catalog.paused_desc"))
+            .action(crate::t!("catalog.manage_sources"), |s: &mut State| {
+                s.select_tab(AppTab::Settings);
+            })
+            .build(k)
+            .key(key),
+        Some(CatalogIssue::Loading { names }) => {
+            EmptyState::new(crate::t!("catalog.loading_title"))
+                .icon(&hobel_icons::REFRESH_CW)
+                .description(crate::tf!("catalog.loading_desc", "names" => names.join(", ")))
+                .build(k)
+                .key(key)
+        }
+        Some(CatalogIssue::Offline { total, servers, .. }) => {
+            let title = match total {
+                Some(total) if total > 0 => {
+                    crate::tf!("catalog.offline_empty_of", "total" => total)
+                }
+                _ => crate::t!("catalog.offline_empty_title").to_owned(),
+            };
+            EmptyState::new(title)
+                .icon(&hobel_icons::WIFI_OFF)
+                .description(
+                    crate::tf!("catalog.offline_empty_desc", "names" => servers.join(", ")),
+                )
+                .action(crate::t!("catalog.manage_sources"), |s: &mut State| {
+                    s.select_tab(AppTab::Settings);
+                })
+                .build(k)
+                .key(key)
+        }
+        Some(CatalogIssue::NeedsSignIn { source_id, names }) => {
+            let joined = names.join(", ");
+            EmptyState::new(crate::tf!("catalog.reconnect_title", "names" => joined))
+                .icon(&hobel_icons::LOG_IN)
+                .description(crate::tf!("catalog.reconnect_desc", "names" => joined))
+                .action(crate::t!("settings.sign_in_again"), move |s: &mut State| {
+                    if let Some(id) = &source_id {
+                        s.begin_reconnect(id);
+                    } else {
+                        s.select_tab(AppTab::Settings);
+                    }
+                })
+                .build(k)
+                .key(key)
+        }
+        Some(CatalogIssue::Error { names, detail }) => col()
+            .key(key)
+            .w_full()
+            .center()
+            .gap(8.0)
+            .child(
+                EmptyState::new(crate::tf!("catalog.error_title", "names" => names.join(", ")))
+                    .icon(&hobel_icons::ALERT_CIRCLE)
+                    .description(detail)
+                    .build(k),
+            )
+            .child(action(
+                &format!("{key}-retry"),
+                crate::t!("download.retry"),
+                Some(&hobel_icons::REFRESH_CW),
+                true,
+                k,
+                State::refresh_library,
+            )),
+        None => {
+            let mut empty = col().key(key).w_full().center().gap(8.0).child(
+                EmptyState::new(crate::t!("home.no_books_title"))
+                    .icon(&hobel_icons::BOOK_OPEN)
+                    .description(crate::t!("home.no_books_desc"))
+                    .build(k),
+            );
+            if s.has_configured_sources() && !s.demo_mode {
+                empty = empty.child(action(
+                    &format!("{key}-refresh"),
+                    crate::t!("app.refresh"),
+                    Some(&hobel_icons::REFRESH_CW),
+                    false,
+                    k,
+                    State::refresh_library,
+                ));
+            }
+            empty
+        }
+    }
 }
 
 pub(super) fn frameless_icon(

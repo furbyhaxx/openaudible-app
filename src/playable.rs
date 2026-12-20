@@ -156,6 +156,85 @@ pub fn project(book: &ScannedBook, records: &HashMap<String, FileStamp>) -> Opti
     Some(out)
 }
 
+/// Snapshot of one track's identity and timeline span when positions were last mapped.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackSpan {
+    pub key: String,
+    #[serde(default)]
+    pub title: String,
+    pub start_offset: f64,
+    pub duration: f64,
+}
+
+impl TrackSpan {
+    pub fn from_track(track: &LocalTrack) -> Self {
+        Self {
+            key: file_key(&track.path, track.uri.as_deref()),
+            title: track.title.clone(),
+            start_offset: track.start_offset,
+            duration: track.duration.max(0.0),
+        }
+    }
+}
+
+/// Result of translating a saved position or clip from an earlier timeline onto a current one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RemapOutcome {
+    Mapped {
+        position: f64,
+    },
+    MissingTrack {
+        position: f64,
+        track_label: String,
+        previous_time: f64,
+    },
+}
+
+impl RemapOutcome {
+    pub fn position(&self) -> f64 {
+        match *self {
+            Self::Mapped { position } | Self::MissingTrack { position, .. } => position,
+        }
+    }
+}
+
+pub fn timeline_spans(tracks: &[LocalTrack]) -> Vec<TrackSpan> {
+    tracks.iter().map(TrackSpan::from_track).collect()
+}
+
+/// True when the timeline carries probed durations so track offsets can be mapped reliably.
+pub fn timeline_usable(tracks: &[TrackSpan]) -> bool {
+    !tracks.is_empty() && tracks.iter().any(|track| track.duration > 0.0)
+}
+
+/// True when two timelines have the same track keys in order with matching offsets and lengths.
+pub fn timelines_match(a: &[TrackSpan], b: &[TrackSpan]) -> bool {
+    const EPS: f64 = 1e-3;
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(lhs, rhs)| {
+            lhs.key == rhs.key
+                && (lhs.start_offset - rhs.start_offset).abs() <= EPS
+                && (lhs.duration - rhs.duration).abs() <= EPS
+        })
+}
+
+pub fn track_display_label(title: &str, key: &str) -> String {
+    let trimmed = title.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    let raw = key
+        .strip_prefix("path:")
+        .or_else(|| key.strip_prefix("uri:"))
+        .unwrap_or(key);
+    std::path::Path::new(raw)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(raw)
+        .to_owned()
+}
+
 /// Rebuilds offsets so a dropped file does not leave a hole in the timeline.
 pub fn retimeline(tracks: &[LocalTrack]) -> (Vec<LocalTrack>, Vec<LocalChapter>, f64) {
     let mut offset = 0.0;
@@ -177,42 +256,58 @@ pub fn retimeline(tracks: &[LocalTrack]) -> (Vec<LocalTrack>, Vec<LocalChapter>,
     (out, chapters, offset)
 }
 
-/// Maps a position on the full file list onto the visible timeline.
-pub fn map_position(original: &[LocalTrack], projected: &[LocalTrack], position: f64) -> f64 {
-    if projected.is_empty() {
-        return 0.0;
+/// Translates a point from `from` onto `to` through surviving track identities and offsets.
+pub fn map_timeline_point(from: &[TrackSpan], to: &[TrackSpan], position: f64) -> RemapOutcome {
+    if to.is_empty() {
+        return RemapOutcome::Mapped { position: 0.0 };
     }
-    let end = projected
+    let end = to
         .last()
         .map(|track| track.start_offset + track.duration.max(0.0))
         .unwrap_or(0.0);
-    if original.is_empty() {
-        return position.clamp(0.0, end);
+    let pos = if position.is_finite() {
+        position.max(0.0)
+    } else {
+        0.0
+    };
+    if from.is_empty() {
+        return RemapOutcome::Mapped {
+            position: pos.clamp(0.0, end),
+        };
     }
-    let index = original
+    let index = from
         .iter()
-        .rposition(|track| position >= track.start_offset)
+        .rposition(|track| pos >= track.start_offset)
         .unwrap_or(0);
-    let source = &original[index];
-    let into = (position - source.start_offset).max(0.0);
-    if let Some(kept) = projected
-        .iter()
-        .find(|track| track.path == source.path && track.uri == source.uri)
-    {
+    let source = &from[index];
+    let into = (pos - source.start_offset).max(0.0);
+    if let Some(kept) = to.iter().find(|track| track.key == source.key) {
         let within = into.min(kept.duration.max(0.0));
-        return (kept.start_offset + within).min(end);
+        return RemapOutcome::Mapped {
+            position: (kept.start_offset + within).min(end),
+        };
     }
-    projected
+    let recovery = from[index + 1..]
         .iter()
-        .find(|track| {
-            original
-                .iter()
-                .find(|source| source.path == track.path && source.uri == track.uri)
-                .is_some_and(|source| source.start_offset >= original[index].start_offset)
-        })
+        .find_map(|after| to.iter().find(|kept| kept.key == after.key))
         .map(|track| track.start_offset)
         .unwrap_or(end)
-        .clamp(0.0, end)
+        .clamp(0.0, end);
+    RemapOutcome::MissingTrack {
+        position: recovery,
+        track_label: track_display_label(&source.title, &source.key),
+        previous_time: pos,
+    }
+}
+
+/// Maps a position on the full file list onto the visible timeline.
+pub fn map_position(original: &[LocalTrack], projected: &[LocalTrack], position: f64) -> f64 {
+    map_timeline_point(
+        &timeline_spans(original),
+        &timeline_spans(projected),
+        position,
+    )
+    .position()
 }
 
 #[cfg(test)]
@@ -333,5 +428,65 @@ mod tests {
         assert!(!is_unplayable_reason("audio seek failed: reset"));
         assert!(!is_unplayable_reason("No such file or directory"));
         assert!(!is_unplayable_reason("couldn't open audio output"));
+    }
+
+    #[test]
+    fn timeline_point_maps_before_inside_and_after_removed_tracks_without_double_shift() {
+        let full = timeline_spans(&[
+            track("a.mp3", 0.0, 10.0, 1, 1),
+            track("b.mp3", 10.0, 5.0, 2, 1),
+            track("c.mp3", 15.0, 7.0, 3, 1),
+        ]);
+        let shortened = timeline_spans(&[
+            track("a.mp3", 0.0, 10.0, 1, 1),
+            track("c.mp3", 10.0, 7.0, 3, 1),
+        ]);
+        assert_eq!(
+            map_timeline_point(&full, &shortened, 4.0),
+            RemapOutcome::Mapped { position: 4.0 }
+        );
+        assert_eq!(
+            map_timeline_point(&full, &shortened, 12.0),
+            RemapOutcome::MissingTrack {
+                position: 10.0,
+                track_label: "b.mp3".into(),
+                previous_time: 12.0,
+            }
+        );
+        assert_eq!(
+            map_timeline_point(&full, &shortened, 18.0),
+            RemapOutcome::Mapped { position: 13.0 }
+        );
+
+        assert!(timelines_match(&shortened, &shortened));
+        assert!(!timelines_match(&full, &shortened));
+        assert_eq!(
+            map_timeline_point(&shortened, &full, 13.0),
+            RemapOutcome::Mapped { position: 18.0 }
+        );
+    }
+
+    #[test]
+    fn timeline_point_maps_removed_last_track_to_surviving_end() {
+        let full = timeline_spans(&[
+            track("a.mp3", 0.0, 10.0, 1, 1),
+            track("b.mp3", 10.0, 5.0, 2, 1),
+        ]);
+        let shortened = timeline_spans(&[track("a.mp3", 0.0, 10.0, 1, 1)]);
+        assert_eq!(
+            map_timeline_point(&full, &shortened, 12.5),
+            RemapOutcome::MissingTrack {
+                position: 10.0,
+                track_label: "b.mp3".into(),
+                previous_time: 12.5,
+            }
+        );
+        assert!(!timeline_usable(&timeline_spans(&[track(
+            "quick.mp3",
+            0.0,
+            0.0,
+            1,
+            1
+        )])));
     }
 }

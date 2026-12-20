@@ -425,7 +425,22 @@ impl super::PlaybackController {
     }
 
     pub(super) fn set_ducked(&mut self, ducked: bool) {
-        self.ducked = ducked;
+        if ducked {
+            if matches!(
+                self.focus,
+                super::media::FocusPhase::Idle
+                    | super::media::FocusPhase::Granted
+                    | super::media::FocusPhase::Ducked
+            ) {
+                self.focus = super::media::FocusPhase::Ducked;
+            }
+        } else if self.focus == super::media::FocusPhase::Ducked {
+            self.focus = if self.is_playing() {
+                super::media::FocusPhase::Granted
+            } else {
+                super::media::FocusPhase::Idle
+            };
+        }
         self.apply_volume();
     }
 
@@ -440,7 +455,7 @@ impl super::PlaybackController {
     }
 
     pub(super) fn apply_volume(&mut self) {
-        let base = if self.ducked { 0.2 } else { 1.0 };
+        let base = if self.is_ducked() { 0.2 } else { 1.0 };
         let target = base * self.fade_gain();
         if (self.volume - target).abs() > 0.001 {
             self.volume = target;

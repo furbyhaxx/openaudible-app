@@ -22,7 +22,9 @@ mod sleep;
 
 pub use local::{local_track_at, resolve_local_track_path};
 pub(crate) use media::listened_secs;
-use media::{PollOutcome, live_position, poll_player, track_at, track_at_list, track_position};
+use media::{
+    FocusPhase, PollOutcome, live_position, poll_player, track_at, track_at_list, track_position,
+};
 pub use sleep::{
     MotionCapability, SLEEP_EXTEND_OPTIONS, SLEEP_FADE_SECS, SLEEP_NEAR_EXPIRY_SECS, SleepSettings,
 };
@@ -165,7 +167,9 @@ pub struct PlaybackController {
     pub(crate) files: crate::downloads::Store,
     pub(super) sleep_settings: SleepSettings,
     motion: sleep::MotionController,
-    pub(super) ducked: bool,
+    focus: FocusPhase,
+    focus_epoch: u64,
+    pending_focus_play: bool,
     pub(super) volume: f32,
 }
 
@@ -184,7 +188,9 @@ impl Default for PlaybackController {
             files: crate::downloads::Store::default(),
             sleep_settings: SleepSettings::default(),
             motion: sleep::MotionController::default(),
-            ducked: false,
+            focus: FocusPhase::Idle,
+            focus_epoch: 0,
+            pending_focus_play: false,
             volume: 1.0,
         }
     }
@@ -480,6 +486,18 @@ impl PlaybackController {
         position: Option<f64>,
         now: f64,
     ) -> Result<(), crate::api::Error> {
+        self.play_book_with_auto(book, client, session, position, now, true)
+    }
+
+    pub(crate) fn play_book_with_auto(
+        &mut self,
+        book: Book,
+        client: Client,
+        session: PlaySession,
+        position: Option<f64>,
+        now: f64,
+        play: bool,
+    ) -> Result<(), crate::api::Error> {
         let position = position
             .unwrap_or_else(|| resume_position(&book))
             .clamp(0.0, book.duration);
@@ -495,7 +513,7 @@ impl PlaybackController {
             },
             position,
             now,
-            true,
+            play,
         );
         Ok(())
     }
@@ -543,6 +561,28 @@ impl PlaybackController {
         position: Option<f64>,
         now: f64,
     ) -> Result<(), String> {
+        self.play_local_book_with_auto(
+            book,
+            tracks,
+            resolved_path,
+            track_index,
+            position,
+            now,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn play_local_book_with_auto(
+        &mut self,
+        book: Book,
+        tracks: Vec<LocalTrack>,
+        resolved_path: String,
+        track_index: usize,
+        position: Option<f64>,
+        now: f64,
+        play: bool,
+    ) -> Result<(), String> {
         if tracks.is_empty() {
             return Err("This local audiobook has no playable audio files.".into());
         }
@@ -561,7 +601,7 @@ impl PlaybackController {
             },
             position,
             now,
-            true,
+            play,
         );
         Ok(())
     }
@@ -676,6 +716,8 @@ impl PlaybackController {
         self.active = None;
         self.error = None;
         self.watchdog = None;
+        self.focus = FocusPhase::Idle;
+        self.pending_focus_play = false;
         self.controls.stop();
         self.apply_volume();
         self.sync_motion_listener();
@@ -694,6 +736,9 @@ impl PlaybackController {
             return;
         }
         self.clock = now;
+        if !self.acquire_focus_for_play() {
+            return;
+        }
         if self
             .book()
             .is_some_and(|book| book.duration > 0.0 && self.position() >= book.duration)
@@ -721,6 +766,23 @@ impl PlaybackController {
     }
 
     pub fn pause(&mut self) {
+        self.pending_focus_play = false;
+        self.focus = match self.focus {
+            FocusPhase::TransientLoss { .. } => FocusPhase::TransientLoss {
+                resume_on_gain: false,
+            },
+            FocusPhase::Ducked => FocusPhase::Ducked,
+            FocusPhase::Denied => FocusPhase::Denied,
+            FocusPhase::Granted | FocusPhase::Idle => FocusPhase::Idle,
+        };
+        self.pause_transport_only();
+    }
+
+    pub(super) fn pause_preserving_transient(&mut self) {
+        self.pause_transport_only();
+    }
+
+    pub(super) fn pause_transport_only(&mut self) {
         let rate = self.rate;
         if let Some(active) = &mut self.active {
             if let Some(player) = active.source.player() {
@@ -1038,14 +1100,7 @@ impl PlaybackController {
         );
         let second = self.position().floor();
         let previous_error = self.error.is_some();
-        for action in self.controls.take_actions() {
-            self.action(action, now);
-            let playing = self.is_playing();
-            let rate = self.rate;
-            if let Some(active) = &mut self.active {
-                active.listen.commit(now, active.position, rate, playing);
-            }
-        }
+        self.apply_media_actions(now);
         if self.motion.poll_platform(now) {
             self.reset_sleep_timer_by_shake(now);
         }
@@ -1267,6 +1322,7 @@ impl PlaybackController {
             player.set_waker(wake.clone());
         }
         player.set_rate(self.rate);
+        player.set_volume(self.volume);
         if position > track.start_offset {
             player.seek(position - track.start_offset);
         }

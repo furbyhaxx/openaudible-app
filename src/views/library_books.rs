@@ -192,7 +192,31 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .gap(4.0)
             .flex_wrap()
             .child({
-                let count = crate::tp!("count.titles_cap", indexes.len());
+                let status = s.catalog_status();
+                let count = if active_filters == 0
+                    && let Some(total) = status.expected_online
+                    && total > indexes.len()
+                {
+                    crate::tf!("count.titles_of_total", "shown" => indexes.len(), "total" => total)
+                } else if active_filters == 0
+                    && !s.network_status.online()
+                    && s.server_sources.iter().any(|src| src.enabled)
+                {
+                    if status.offline_available < indexes.len() {
+                        crate::tf!(
+                            "count.titles_offline_of",
+                            "available" => status.offline_available,
+                            "total" => indexes.len(),
+                        )
+                    } else {
+                        crate::tf!(
+                            "count.titles_offline",
+                            "count" => crate::tp!("count.titles_cap", indexes.len()),
+                        )
+                    }
+                } else {
+                    crate::tp!("count.titles_cap", indexes.len())
+                };
                 let label = if active_filters > 0 {
                     format!("{count}, {}", crate::tp!("filter.active", active_filters))
                 } else {
@@ -246,19 +270,20 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
     };
 
     let list = if indexes.is_empty() {
-        let empty = if active_filters > 0 {
+        let empty = if s.books.is_empty() {
+            super::catalog_empty_state(s, k, "library-empty-state")
+        } else if active_filters > 0 {
             EmptyState::new(crate::t!("library.no_match_title"))
                 .icon(&hobel_icons::LIBRARY)
                 .description(crate::t!("library.no_match_desc"))
                 .action(crate::t!("filter.clear_all"), |s: &mut State| {
                     s.clear_filters()
                 })
+                .build(k)
         } else {
-            EmptyState::new(crate::t!("home.no_books_title"))
-                .icon(&hobel_icons::LIBRARY)
-                .description(crate::t!("home.no_books_desc"))
+            super::catalog_empty_state(s, k, "library-empty-state")
         };
-        col().w_full().grow(1.0).pb(extra_pad).child(empty.build(k))
+        col().w_full().grow(1.0).pb(extra_pad).child(empty)
     } else if s.grid_mode && !s.select_mode {
         let gap = if width < 540.0 { 14.0 } else { 18.0 };
         let usable = width - 2.0 * pad;

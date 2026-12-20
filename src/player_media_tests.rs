@@ -423,3 +423,223 @@ fn fade_extend_expiry_asleep_and_motion_access_restore_volume_without_restart() 
     assert!(!player.is_fading());
     assert!((player.current_volume() - 1.0).abs() < 0.001);
 }
+
+#[test]
+fn transient_focus_loss_resumes_on_gain_unless_paused_unplugged_or_denied() {
+    use hobel::AudioFocusEvent;
+
+    let mut player = PlaybackController::default();
+    player.setup(Arc::new(|| {}));
+    player.load_demo(book(), 0.0, true);
+    assert!(player.is_playing());
+
+    // Transient loss pauses and keeps resume intent even though Hobel saw Paused published.
+    player
+        .controls
+        .dispatch_focus(AudioFocusEvent::LostTransient);
+    player.poll_tick(1.0);
+    assert!(!player.is_playing());
+    assert_eq!(
+        player.controls.playback_status(),
+        MediaPlaybackStatus::Paused
+    );
+
+    player.controls.dispatch_focus(AudioFocusEvent::Gained);
+    player.poll_tick(2.0);
+    assert!(player.is_playing());
+    assert_eq!(
+        player.controls.playback_status(),
+        MediaPlaybackStatus::Playing
+    );
+
+    // Manual pause via media controls during transient loss suppresses resume on gain.
+    player
+        .controls
+        .dispatch_focus(AudioFocusEvent::LostTransient);
+    player.poll_tick(3.0);
+    assert!(!player.is_playing());
+    player.controls.dispatch_action(MediaAction::Pause);
+    player.poll_tick(4.0);
+    player.controls.dispatch_focus(AudioFocusEvent::Gained);
+    player.poll_tick(5.0);
+    assert!(!player.is_playing());
+
+    // Manual UI pause during transient loss also suppresses resume on gain.
+    player.play(6.0);
+    assert!(player.is_playing());
+    player
+        .controls
+        .dispatch_focus(AudioFocusEvent::LostTransient);
+    player.poll_tick(7.0);
+    assert!(!player.is_playing());
+    player.pause();
+    player.controls.dispatch_focus(AudioFocusEvent::Gained);
+    player.poll_tick(8.0);
+    assert!(!player.is_playing());
+
+    // Headphone disconnect during transient loss suppresses resume on gain.
+    player.play(9.0);
+    player
+        .controls
+        .dispatch_focus(AudioFocusEvent::LostTransient);
+    player.poll_tick(10.0);
+    player
+        .controls
+        .dispatch_focus(AudioFocusEvent::BecomingNoisy);
+    player.poll_tick(11.0);
+    player.controls.dispatch_focus(AudioFocusEvent::Gained);
+    player.poll_tick(12.0);
+    assert!(!player.is_playing());
+
+    // Permanent focus loss during transient loss suppresses resume on gain.
+    player.play(13.0);
+    player
+        .controls
+        .dispatch_focus(AudioFocusEvent::LostTransient);
+    player.poll_tick(14.0);
+    player.controls.dispatch_focus(AudioFocusEvent::Lost);
+    player.poll_tick(15.0);
+    player.controls.dispatch_focus(AudioFocusEvent::Gained);
+    player.poll_tick(16.0);
+    assert!(!player.is_playing());
+}
+
+#[test]
+fn denied_focus_gates_playback_across_start_and_async_load() {
+    use hobel::AudioFocusEvent;
+
+    let mut player = PlaybackController::default();
+    player.setup(Arc::new(|| {}));
+    player.load_demo(book(), 0.0, false);
+
+    // Synchronous denial queued on focus request prevents starting audio.
+    player.controls.dispatch_focus(AudioFocusEvent::Lost);
+    player.play(1.0);
+    assert!(!player.is_playing());
+    assert_eq!(
+        player.controls.playback_status(),
+        MediaPlaybackStatus::Paused
+    );
+
+    // Asynchronous denial shortly after start pauses playback and blocks FocusGained auto-start.
+    player.play(2.0);
+    assert!(player.is_playing());
+    player.controls.dispatch_focus(AudioFocusEvent::Lost);
+    player.poll_tick(2.1);
+    assert!(!player.is_playing());
+    player.controls.dispatch_focus(AudioFocusEvent::Gained);
+    player.poll_tick(3.0);
+    assert!(!player.is_playing());
+
+    // Async play load interrupted by transient loss loads paused, then resumes on gain.
+    let dir = TempAudioDir::new();
+    let f0 = dir.write_wav("01.wav", 4.0);
+    let tracks = vec![crate::local::LocalTrack::from_persisted(
+        f0.clone(),
+        None,
+        "Track 1".into(),
+        0.0,
+        4.0,
+        None,
+        None,
+        Some(true),
+    )];
+    let epoch = player.begin_play_focus();
+    player
+        .controls
+        .dispatch_focus(AudioFocusEvent::LostTransient);
+    player.poll_tick(4.0);
+    assert!(player.focus_blocked_since(epoch));
+    player
+        .play_local_book_with_auto(book(), tracks, f0, 0, Some(0.0), 4.5, false)
+        .unwrap();
+    assert!(!player.is_playing());
+    player.controls.dispatch_focus(AudioFocusEvent::Gained);
+    player.poll_tick(5.0);
+    assert!(player.is_playing());
+}
+
+#[test]
+fn ducking_persists_across_track_switch_and_book_switch_and_resets_on_stop() {
+    use hobel::AudioFocusEvent;
+
+    let dir = TempAudioDir::new();
+    let f0 = dir.write_wav("01.wav", 6.0);
+    let f1 = dir.write_wav("02.wav", 6.0);
+    let mut b = book();
+    b.duration = 12.0;
+    let tracks = vec![
+        crate::local::LocalTrack::from_persisted(
+            f0.clone(),
+            None,
+            "Track 1".into(),
+            0.0,
+            6.0,
+            None,
+            None,
+            Some(true),
+        ),
+        crate::local::LocalTrack::from_persisted(
+            f1,
+            None,
+            "Track 2".into(),
+            6.0,
+            6.0,
+            None,
+            None,
+            Some(true),
+        ),
+    ];
+    let mut player = PlaybackController::default();
+    player.setup(Arc::new(|| {}));
+    player
+        .play_local_book(b, tracks, f0, 0, Some(1.0), 0.0)
+        .unwrap();
+    player.controls.dispatch_focus(AudioFocusEvent::Duck);
+    player.poll_tick(0.5);
+    assert!(player.is_ducked());
+    assert!((player.current_volume() - 0.2).abs() < 0.001);
+
+    // Seeking into a replacement track keeps ducking.
+    player.seek(7.0);
+    assert!(player.is_ducked());
+    assert!((player.current_volume() - 0.2).abs() < 0.001);
+
+    // Switching books keeps ducking until FocusGained.
+    let mut next = book();
+    next.id = "next-book".into();
+    player.load_demo(next, 1.0, true);
+    assert!(player.is_playing());
+    assert!(player.is_ducked());
+    assert!((player.current_volume() - 0.2).abs() < 0.001);
+
+    player.controls.dispatch_focus(AudioFocusEvent::Gained);
+    player.poll_tick(1.5);
+    assert!(!player.is_ducked());
+    assert!((player.current_volume() - 1.0).abs() < 0.001);
+
+    // Stopping clears any leftover ducking.
+    player.controls.dispatch_focus(AudioFocusEvent::Duck);
+    player.poll_tick(2.0);
+    assert!(player.is_ducked());
+    player.stop();
+    assert!(!player.is_ducked());
+    assert!((player.current_volume() - 1.0).abs() < 0.001);
+}
+
+#[test]
+fn refresh_book_metadata_updates_title_and_chapters_for_active_book() {
+    let mut b = book();
+    b.title = "Offline Placeholder".into();
+    b.chapters.clear();
+    b.chapter_count = 0;
+    let mut player = PlaybackController::default();
+    player.load_demo(b, 0.0, false);
+    player.seek(65.0);
+    assert_eq!(player.chapter_index(), None);
+
+    let updated = book();
+    player.refresh_book_metadata(&updated);
+    assert_eq!(player.book().unwrap().title, "The Long Way");
+    assert_eq!(player.chapter_index(), Some(1));
+}

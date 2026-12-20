@@ -17,7 +17,7 @@ use crate::local::{LocalChapter, LocalTrack, ScannedBook};
 #[cfg(not(target_arch = "wasm32"))]
 const DB_VERSION: u32 = 1;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const APP_ID: &str = "dev.rune.openaudible";
+pub(crate) use crate::sources::STORAGE_APP_ID as APP_ID;
 /// Maximum total disk footprint of cached cover artwork (64 MiB).
 #[cfg(not(target_arch = "wasm32"))]
 const COVER_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -185,7 +185,7 @@ impl PersistedBook {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn db_path() -> Option<PathBuf> {
+pub(crate) fn db_path() -> Option<PathBuf> {
     let dirs = hobel::dirs::AppDirs::new(APP_ID)?;
     Some(dirs.data().join("library_index.json"))
 }
@@ -232,6 +232,24 @@ pub fn save_db(db: &LibraryDb, revision: u64) -> Result<(), String> {
         return Ok(());
     };
     save_newest(&WRITTEN, &path, db, revision)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_db_to_newest(
+    written: &std::sync::Mutex<u64>,
+    path: &std::path::Path,
+    db: &LibraryDb,
+    revision: u64,
+) -> Result<bool, String> {
+    let mut guard = written
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if revision <= *guard {
+        return Ok(false);
+    }
+    save_db_to(path, db)?;
+    *guard = revision;
+    Ok(true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -292,6 +310,11 @@ fn cover_cache_key(book_id: &str) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_cached_cover(book_id: &str) -> Option<Vec<u8>> {
     let dir = cover_cache_dir()?;
+    read_cached_cover_at(&dir, book_id)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_cached_cover_at(dir: &std::path::Path, book_id: &str) -> Option<Vec<u8>> {
     let path = dir.join(cover_cache_key(book_id));
     let bytes = std::fs::read(path).ok()?;
     (!bytes.is_empty()).then_some(bytes)
@@ -304,13 +327,17 @@ pub fn read_cached_cover(_book_id: &str) -> Option<Vec<u8>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_cached_cover(book_id: &str, bytes: &[u8]) {
+    if let Some(dir) = cover_cache_dir() {
+        write_cached_cover_at(&dir, book_id, bytes);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_cached_cover_at(dir: &std::path::Path, book_id: &str, bytes: &[u8]) {
     if bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 {
         return;
     }
-    let Some(dir) = cover_cache_dir() else {
-        return;
-    };
-    if std::fs::create_dir_all(&dir).is_err() {
+    if std::fs::create_dir_all(dir).is_err() {
         return;
     }
     let key = cover_cache_key(book_id);
@@ -318,13 +345,27 @@ pub fn write_cached_cover(book_id: &str, bytes: &[u8]) {
     let tmp = dir.join(format!("{key}.tmp"));
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, &target);
-        prune_cover_cache_if_needed(&dir);
+        prune_cover_cache_if_needed(dir);
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn write_cached_cover(_book_id: &str, _bytes: &[u8]) {}
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn remove_cached_cover(book_id: &str) {
+    if let Some(dir) = cover_cache_dir() {
+        remove_cached_cover_at(&dir, book_id);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn remove_cached_cover_at(dir: &std::path::Path, book_id: &str) {
+    let _ = std::fs::remove_file(dir.join(cover_cache_key(book_id)));
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn remove_cached_cover(_book_id: &str) {}
 #[cfg(not(target_arch = "wasm32"))]
 fn prune_cover_cache_if_needed(dir: &std::path::Path) {
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -33,40 +33,15 @@ impl State {
             let wake = handle.clone();
             self._net_sub = Some(hobel::connectivity::subscribe(move || {
                 let status = hobel::connectivity::current();
-                wake.update_if(move |state, tx| {
-                    if state.network_status != status {
-                        let reconnect = !state.network_status.online() && status.online();
-                        state.network_status = status;
-                        #[cfg(not(target_arch = "wasm32"))]
-                        state.enforce_download_policy();
-                        if reconnect {
-                            let ids: Vec<_> = state
-                                .server_sources
-                                .iter()
-                                .filter(|s| s.enabled)
-                                .map(|s| s.id.clone())
-                                .collect();
-                            for id in ids {
-                                state.refresh_server_source(&id, tx);
-                            }
-                        }
-                        if status.online() {
-                            state.flush_progress();
-                            state.flush_sessions();
-                            state.flush_bookmarks();
-                            state.check_current_position();
-                            state.sync_event_subscriptions(tx);
-                        } else {
-                            state.stop_all_events();
-                        }
-                        #[cfg(target_os = "android")]
-                        state.sync_android_auto();
-                        true
-                    } else {
-                        false
-                    }
-                });
+                wake.update_if(move |state, tx| state.apply_network_status(status, tx));
             }));
+        }
+        if !self.network_status.online() {
+            for srv in &self.server_sources {
+                if srv.enabled {
+                    self.stale_server_sources.insert(srv.id.clone());
+                }
+            }
         }
         if self.demo_scene || self.storage.has_backend() {
             return;
@@ -174,31 +149,66 @@ impl State {
         self.refresh_all_sources(tx);
     }
 
+    /// Applies a connectivity change, marking enabled server sources stale when offline and
+    /// refreshing them once when connectivity returns.
+    pub fn apply_network_status(
+        &mut self,
+        status: hobel::connectivity::NetworkStatus,
+        tx: &mut Tx,
+    ) -> bool {
+        if self.network_status == status {
+            return false;
+        }
+        let was_online = self.network_status.online();
+        let reconnect = !was_online && status.online();
+        self.network_status = status;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.enforce_download_policy();
+        if status.online() {
+            if reconnect {
+                let enabled_servers: Vec<String> = self
+                    .server_sources
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| s.id.clone())
+                    .collect();
+                for id in enabled_servers {
+                    self.stale_server_sources.insert(id);
+                }
+                self.refresh_stale_server_sources(tx);
+                self.clear_missing_server_covers(None);
+                self.attach_active_artwork();
+            }
+            self.clear_cover_failures();
+            self.queue_cover_loads();
+            self.flush_progress();
+            self.flush_sessions();
+            self.flush_bookmarks();
+            self.check_current_position();
+            self.sync_event_subscriptions(tx);
+        } else {
+            for srv in &self.server_sources {
+                if srv.enabled {
+                    self.stale_server_sources.insert(srv.id.clone());
+                }
+            }
+            self.stop_all_events();
+        }
+        #[cfg(target_os = "android")]
+        self.sync_android_auto();
+        true
+    }
+
     pub(super) fn request_detail(&mut self, id: String, tx: &mut Tx) {
         self.detail_seq += 1;
         self.detail_loading = None;
+        self.ensure_book_cover(&id);
         if self.detail_cache.contains_key(&id) {
             return;
         }
         let Some(book) = self.book(&id).cloned() else {
             return;
         };
-        if book.has_cover && !self.has_loaded_cover(&id) {
-            self.covers_missing.remove(&id);
-            match book.source_kind {
-                SourceKind::Local => self.fetch_local_covers(vec![id.clone()]),
-                SourceKind::Server => {
-                    if let Some(remote_id) = &book.remote_id {
-                        self.fetch_server_covers(vec![(
-                            id.clone(),
-                            book.source_id.clone(),
-                            remote_id.clone(),
-                        )]);
-                    }
-                }
-                SourceKind::Demo => {}
-            }
-        }
         if book.source_kind == SourceKind::Local {
             if let Some(scanned) = self.scanned_books.get(&id).cloned()
                 && !scanned.metadata_complete
@@ -206,11 +216,10 @@ impl State {
             {
                 let attempt = self.detail_seq;
                 let source_id = book.source_id.clone();
-                let source_name = book.source_name.clone();
                 self.detail_loading = Some(id.clone());
                 background("local-detail", async move {
                     let enriched = crate::local::probe_book_on_demand(&scanned);
-                    handle.update_if(move |state, _| {
+                    handle.update_if(move |state, tx| {
                         if state.detail_seq != attempt {
                             return false;
                         }
@@ -218,24 +227,28 @@ impl State {
                         if !state.local_sources.iter().any(|s| s.id == source_id) {
                             return false;
                         }
-                        let updated = crate::sources::book_from_scanned(
-                            &enriched,
-                            &source_name,
-                            state.local_progress.get(&enriched.id),
-                        );
-                        if updated.has_cover && !state.has_loaded_cover(&enriched.id) {
-                            state.covers_missing.remove(&enriched.id);
-                            state.fetch_local_covers(vec![enriched.id.clone()]);
+                        let old_sig = state
+                            .scanned_books
+                            .get(&enriched.id)
+                            .map(super::sources::CoverSig::from_scanned);
+                        let had_unplayable =
+                            enriched.tracks.iter().any(|t| t.playable == Some(false));
+                        let prefs_changed =
+                            crate::playable::reconcile(&mut state.unplayable_files, &enriched);
+                        state.sync_local_cover_state(old_sig.as_ref(), &enriched);
+                        let title = enriched.title.clone();
+                        let id = enriched.id.clone();
+                        state.scanned_books.insert(id.clone(), enriched);
+                        let summary = state.refresh_local_catalog_with_summary(&id);
+                        if prefs_changed {
+                            state.save_preferences();
                         }
-                        if let Some(list) = state.source_books.get_mut(&source_id)
-                            && let Some(slot) = list.iter_mut().find(|b| b.id == enriched.id)
-                        {
-                            *slot = updated.clone();
-                        }
-                        state.scanned_books.insert(enriched.id.clone(), enriched);
-                        state.cache_detail(updated);
-                        state.rebuild_merged_catalog();
+                        state.ensure_book_cover(&id);
                         state.save_library_db();
+                        let mut report = super::sources::LocalScanReport::default();
+                        report.all_unplayable = state.book(&id).is_none();
+                        report.record(&title, had_unplayable, report.all_unplayable, summary);
+                        report.emit_toast(state, tx);
                         true
                     });
                 });
@@ -292,6 +305,7 @@ impl State {
         }
         self.detail_order.push_back(detail.id.clone());
         self.detail_cache.insert(detail.id.clone(), detail);
+        self.sync_active_player_metadata(None);
     }
 
     pub fn play_book(&mut self, id: &str, at: Option<f64>, tx: &mut Tx) {
@@ -311,6 +325,7 @@ impl State {
         self.play_loading = None;
         self.queue_start = None;
         self.remote_lists.remote_queue_start = None;
+        self.player.cancel_pending_play_focus();
     }
 
     pub fn play_queued(&mut self, id: &str, automatic: bool, tx: &mut Tx) {
@@ -421,7 +436,11 @@ impl State {
         });
     }
 
-    fn hide_unplayable_file(&mut self, file: crate::playable::FileIdentity, tx: &mut Tx) {
+    pub(super) fn hide_unplayable_file(
+        &mut self,
+        file: crate::playable::FileIdentity,
+        tx: &mut Tx,
+    ) {
         let book_id = self.player.book().map(|book| book.id.clone());
         let position = self.player.position();
         let scanned = book_id
@@ -429,6 +448,12 @@ impl State {
             .and_then(|id| self.scanned_books.get(id).cloned());
         let mapped = scanned.as_ref().and_then(|scanned| {
             let before = crate::playable::project(scanned, &self.unplayable_files)?;
+            if !self.local_timelines.contains_key(&scanned.id) {
+                let spans = crate::playable::timeline_spans(&before.tracks);
+                if crate::playable::timeline_usable(&spans) {
+                    self.local_timelines.insert(scanned.id.clone(), spans);
+                }
+            }
             self.unplayable_files.insert(file.key.clone(), file.stamp());
             let after = crate::playable::project(scanned, &self.unplayable_files)?;
             Some(crate::playable::map_position(
@@ -441,12 +466,21 @@ impl State {
             let stamp = file.stamp();
             self.unplayable_files.insert(file.key, stamp);
         }
-        self.save_preferences();
-        if let Some(id) = &book_id {
-            self.refresh_local_catalog(id);
+        if let Some(id) = &book_id
+            && (self.local_progress.contains_key(id) || position > 0.0)
+        {
+            let finished = self.is_finished(id);
+            let entry = self.local_progress.entry(id.clone()).or_default();
+            entry.position = position;
+            entry.finished |= finished;
+            entry.updated_at = crate::model::now_ms();
         }
         self.close_active_session(tx.clock());
         self.player.stop();
+        if let Some(id) = &book_id {
+            self.refresh_local_catalog(id);
+        }
+        self.save_preferences();
         if let Some(id) = book_id {
             if self.book(&id).is_some() {
                 self.play_book(&id, mapped, tx);
@@ -469,7 +503,14 @@ impl State {
             self.toast(crate::t!("toast.local_files_missing"), tx);
             return;
         };
-        let Some(prepared) = prepare_local(&book, &scanned, &self.unplayable_files, at) else {
+        let old_timeline = self.local_timelines.get(&book.id).cloned();
+        let Some(prepared) = prepare_local(
+            &book,
+            &scanned,
+            &self.unplayable_files,
+            old_timeline.as_deref(),
+            at,
+        ) else {
             if self.play_server_copy(&book.id, at, tx) {
                 return;
             }
@@ -512,7 +553,9 @@ impl State {
         self.play_seq += 1;
         let attempt = self.play_seq;
         self.play_loading = Some(id.clone());
+        let focus_epoch = self.player.begin_play_focus();
         let records = self.unplayable_files.clone();
+        let old_timeline = self.local_timelines.get(&id).cloned();
         if !background("play-local", async move {
             let scanned = if scanned.metadata_complete {
                 scanned
@@ -521,7 +564,7 @@ impl State {
             };
             let mut records = records;
             crate::playable::reconcile(&mut records, &scanned);
-            let prepared = prepare_local(&book, &scanned, &records, at);
+            let prepared = prepare_local(&book, &scanned, &records, old_timeline.as_deref(), at);
             let resolved = prepared
                 .as_ref()
                 .map(|prepared| resolve_local_track_path(&prepared.tracks[prepared.track_idx]));
@@ -531,12 +574,17 @@ impl State {
                     return false;
                 }
                 state.play_loading = None;
+                let old_sig = state
+                    .scanned_books
+                    .get(&scanned.id)
+                    .map(super::sources::CoverSig::from_scanned);
                 crate::playable::reconcile(&mut state.unplayable_files, &scanned);
-                state.save_preferences();
+                state.sync_local_cover_state(old_sig.as_ref(), &scanned);
                 state
                     .scanned_books
                     .insert(scanned.id.clone(), scanned.clone());
                 state.refresh_local_catalog(&scanned.id);
+                state.save_preferences();
                 let Some(prepared) = prepared else {
                     if state.play_server_copy(&id, at, tx) {
                         return true;
@@ -550,13 +598,15 @@ impl State {
                     Some(Ok(path)) => {
                         state.sync_and_account_listening(tx.clock());
                         let session_book = prepared.book.clone();
-                        if let Err(err) = state.player.play_local_book(
+                        let allow_play = !state.player.focus_blocked_since(focus_epoch);
+                        if let Err(err) = state.player.play_local_book_with_auto(
                             prepared.book,
                             prepared.tracks,
                             path,
                             prepared.track_idx,
                             Some(prepared.position),
                             tx.clock(),
+                            allow_play,
                         ) {
                             if !state.play_server_copy(&id, at, tx) {
                                 #[cfg(target_os = "android")]
@@ -564,8 +614,10 @@ impl State {
                                 state.toast(err, tx);
                             }
                         } else {
-                            let pos = state.player.position();
-                            state.start_listening_session(&session_book, None, pos, tx.clock());
+                            if allow_play {
+                                let pos = state.player.position();
+                                state.start_listening_session(&session_book, None, pos, tx.clock());
+                            }
                             if let Some(bytes) = cover {
                                 state.store_cover(id.clone(), bytes);
                             } else {
@@ -615,9 +667,13 @@ impl State {
         true
     }
 
-    fn refresh_local_catalog(&mut self, id: &str) {
+    pub(super) fn refresh_local_catalog(&mut self, id: &str) {
+        let _ = self.refresh_local_catalog_with_summary(id);
+    }
+
+    fn refresh_local_catalog_with_summary(&mut self, id: &str) -> super::sources::RemapSummary {
         let Some(scanned) = self.scanned_books.get(id).cloned() else {
-            return;
+            return super::sources::RemapSummary::default();
         };
         let source_id = scanned.source_id.clone();
         let source_name = self
@@ -626,7 +682,17 @@ impl State {
             .find(|source| source.id == source_id)
             .map(|source| source.name.clone())
             .unwrap_or_else(|| "Local Folder".into());
-        let visible = crate::playable::project(&scanned, &self.unplayable_files)
+        let projected = crate::playable::project(&scanned, &self.unplayable_files);
+        let summary = self.reconcile_local_timeline(
+            id,
+            &scanned.tracks,
+            projected.as_ref().map(|item| item.tracks.as_slice()),
+            true,
+        );
+        if summary.changed_prefs {
+            self.save_preferences();
+        }
+        let visible = projected
             .map(|item| book_from_scanned(&item, &source_name, self.local_progress.get(id)));
         if let Some(list) = self.source_books.get_mut(&source_id) {
             if let Some(slot) = list.iter_mut().find(|book| book.id == id) {
@@ -643,6 +709,7 @@ impl State {
             self.cache_detail(visible);
         }
         self.rebuild_merged_catalog();
+        summary
     }
 
     fn play_server(&mut self, book: Book, at: Option<f64>, tx: &mut Tx) {
@@ -667,6 +734,7 @@ impl State {
         self.play_seq += 1;
         let attempt = self.play_seq;
         self.play_loading = Some(id.clone());
+        let focus_epoch = self.player.begin_play_focus();
         let device = self.device_info();
         if !background("play", async move {
             let result =
@@ -688,24 +756,30 @@ impl State {
                         state.reconcile_streaming_manifest(&book, &play.audio_tracks);
                         state.sync_and_account_listening(tx.clock());
                         let session_id = play.id.clone();
-                        if let Err(error) = state.player.play_book(
+                        let allow_play = !state.player.focus_blocked_since(focus_epoch);
+                        if let Err(error) = state.player.play_book_with_auto(
                             book.clone(),
                             client.clone(),
                             play,
                             at,
                             tx.clock(),
+                            allow_play,
                         ) {
                             super::sessions::close_orphaned_session(client, session_id);
                             #[cfg(target_os = "android")]
                             state.report_auto_play_failure(&error.to_string(), false);
                             state.toast(error.to_string(), tx);
                         } else {
-                            state.start_listening_session(
-                                &book,
-                                Some(session_id),
-                                state.player.position(),
-                                tx.clock(),
-                            );
+                            if allow_play {
+                                state.start_listening_session(
+                                    &book,
+                                    Some(session_id),
+                                    state.player.position(),
+                                    tx.clock(),
+                                );
+                            } else {
+                                super::sessions::close_orphaned_session(client, session_id);
+                            }
                             state.attach_cached_artwork(&id);
                             state.playback_changed(tx);
                         }
@@ -735,6 +809,7 @@ impl State {
         if let Some((_, _, bytes)) = self.covers.iter().find(|(key, _, _)| key == id) {
             self.player.set_artwork(id, bytes);
         }
+        self.attach_active_artwork();
     }
 
     pub fn sync_now(&mut self, tx: &mut Tx) {
@@ -814,16 +889,29 @@ fn prepare_local(
     book: &Book,
     scanned: &ScannedBook,
     records: &HashMap<String, FileStamp>,
+    old_timeline: Option<&[crate::playable::TrackSpan]>,
     at: Option<f64>,
 ) -> Option<PreparedLocal> {
     let projected = crate::playable::project(scanned, records)?;
-    let position = at
-        .unwrap_or(if crate::model::reached_end(book.position, book.duration) {
-            0.0
-        } else {
-            book.position
-        })
-        .clamp(0.0, projected.duration.max(0.0));
+    let base_pos = match at {
+        Some(explicit) => explicit,
+        None if crate::model::reached_end(book.position, book.duration) => 0.0,
+        None => {
+            let to_spans = crate::playable::timeline_spans(&projected.tracks);
+            match old_timeline {
+                Some(from_spans)
+                    if crate::playable::timeline_usable(from_spans)
+                        && crate::playable::timeline_usable(&to_spans)
+                        && !crate::playable::timelines_match(from_spans, &to_spans) =>
+                {
+                    crate::playable::map_timeline_point(from_spans, &to_spans, book.position)
+                        .position()
+                }
+                _ => book.position,
+            }
+        }
+    };
+    let position = base_pos.clamp(0.0, projected.duration.max(0.0));
     let track_idx = local_track_at(&projected.tracks, position);
     let finished = book.finished;
     let mut book = book_from_scanned(&projected, &book.source_name, None);

@@ -188,7 +188,7 @@ impl State {
                 self.sessions.pending.push_back(session);
             }
         }
-        if missing_id && self.storage.backend.is_some() {
+        if missing_id && self.storage.has_backend() {
             self.save_preferences();
         }
     }
@@ -320,9 +320,9 @@ impl State {
         self.start_listening_session(&book, None, pos, now);
     }
 
-    pub(super) fn record_session_listening(&mut self, delta_secs: f64, now: f64) {
+    pub(super) fn record_session_listening(&mut self, delta_secs: f64, now: f64) -> bool {
         let Some(book) = self.player.book() else {
-            return;
+            return false;
         };
         let pos = self.player.position();
         let finished = self.is_finished(&book.id);
@@ -331,10 +331,10 @@ impl State {
                 self.library_id(&active.book_id) == self.library_id(&book.id)
             });
         if !matches {
-            return;
+            return false;
         }
         let Some(active) = &mut self.sessions.active else {
-            return;
+            return false;
         };
         active.current_time = pos.clamp(0.0, active.duration.max(0.0));
         if finished && !crate::model::reached_end(pos, active.duration) {
@@ -342,11 +342,14 @@ impl State {
         } else if !finished {
             active.replay = false;
         }
+        let mut changed = false;
         if delta_secs.is_finite() && delta_secs > 0.0 && active.sync_enabled {
             active.total_elapsed += delta_secs;
             active.updated_at_ms = now_ms();
+            changed = true;
         }
         let _ = now;
+        changed
     }
 
     pub(super) fn sync_active_session(&mut self, now: f64, force: bool) {
@@ -519,7 +522,7 @@ impl State {
     pub(super) fn finish_sessions_on_close(&mut self) {
         let clock = self.player.last_clock();
         self.close_active_session_inner(clock, None, false);
-        self.flush_storage();
+        self.flush_storage_on_close();
         #[cfg(not(target_arch = "wasm32"))]
         if self.handle.is_some() && self.network_status.online() {
             self.close_sessions_blocking();
@@ -583,7 +586,8 @@ impl State {
                     self.acknowledge_session_progress(&book_id, reported_time);
                 }
             }
-            self.flush_storage();
+            self.mark_prefs_dirty();
+            self.flush_storage_on_close();
         }
     }
 

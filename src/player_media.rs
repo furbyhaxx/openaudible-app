@@ -94,25 +94,160 @@ pub(super) fn media_fields(book: &Book, chapter: Option<usize>) -> Fields {
     }
 }
 
+/// Audio focus lifecycle tracked by `PlaybackController`.
+///
+/// Hobel clears its resume intent on Paused. Track transient loss separately from a manual pause.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FocusPhase {
+    #[default]
+    Idle,
+    Granted,
+    Ducked,
+    TransientLoss {
+        resume_on_gain: bool,
+    },
+    Denied,
+}
+
 impl PlaybackController {
+    pub(super) fn is_ducked(&self) -> bool {
+        self.focus == FocusPhase::Ducked
+    }
+
+    pub fn focus_epoch(&self) -> u64 {
+        self.focus_epoch
+    }
+
+    /// Marks that playback is about to start asynchronously and requests audio focus up front.
+    /// Returns the focus epoch to check when the async load completes.
+    pub fn begin_play_focus(&mut self) -> u64 {
+        self.pending_focus_play = true;
+        if !matches!(self.focus, FocusPhase::Granted | FocusPhase::Ducked) {
+            self.controls.request_focus();
+            self.drain_focus_actions(false);
+            if !matches!(
+                self.focus,
+                FocusPhase::Ducked | FocusPhase::Denied | FocusPhase::TransientLoss { .. }
+            ) {
+                self.focus = FocusPhase::Granted;
+            }
+        }
+        self.focus_epoch
+    }
+
+    pub fn cancel_pending_play_focus(&mut self) {
+        self.pending_focus_play = false;
+    }
+
+    /// Whether focus was denied or interrupted since `epoch` was captured by `begin_play_focus`.
+    pub fn focus_blocked_since(&self, epoch: u64) -> bool {
+        self.focus == FocusPhase::Denied
+            || (self.focus_epoch != epoch && matches!(self.focus, FocusPhase::TransientLoss { .. }))
+    }
+
+    pub(super) fn acquire_focus_for_play(&mut self) -> bool {
+        self.pending_focus_play = false;
+        if !matches!(self.focus, FocusPhase::Granted | FocusPhase::Ducked) {
+            self.controls.request_focus();
+            self.focus = FocusPhase::Granted;
+        }
+        self.drain_focus_actions(true);
+        if matches!(self.focus, FocusPhase::Granted | FocusPhase::Ducked) {
+            true
+        } else {
+            self.publish_status();
+            false
+        }
+    }
+
+    fn drain_focus_actions(&mut self, from_play: bool) {
+        let actions = self.controls.take_actions();
+        if actions.is_empty() {
+            return;
+        }
+        let now = self.clock;
+        let mut transient_pause = false;
+        for action in actions {
+            match action {
+                MediaAction::Play | MediaAction::TogglePlayPause if from_play => {
+                    transient_pause = false;
+                }
+                _ => {
+                    transient_pause = self.step_media_action(action, now, transient_pause);
+                }
+            }
+        }
+    }
+
+    pub(super) fn apply_media_actions(&mut self, now: f64) {
+        let actions = self.controls.take_actions();
+        let mut transient_pause = false;
+        for action in actions {
+            transient_pause = self.step_media_action(action, now, transient_pause);
+            let playing = self.is_playing();
+            let rate = self.rate;
+            if let Some(active) = &mut self.active {
+                active.listen.commit(now, active.position, rate, playing);
+            }
+        }
+    }
+    #[cfg(test)]
     pub(super) fn action(&mut self, action: MediaAction, now: f64) {
+        self.step_media_action(action, now, false);
+    }
+
+    fn step_media_action(&mut self, action: MediaAction, now: f64, transient_pause: bool) -> bool {
         self.sync_clock();
         match action {
-            MediaAction::Play => self.play(now),
-            MediaAction::TogglePlayPause => self.toggle_play(now),
-            MediaAction::Pause
-            | MediaAction::Stop
-            | MediaAction::FocusLost
-            | MediaAction::FocusLostTransient
-            | MediaAction::BecomingNoisy => self.pause(),
-            MediaAction::SeekTo(position) => self.seek(position),
-            MediaAction::SeekBy(delta) => self.seek(self.position() + delta),
+            MediaAction::Play => {
+                self.play(now);
+                false
+            }
+            MediaAction::TogglePlayPause => {
+                self.toggle_play(now);
+                false
+            }
+            MediaAction::Pause => {
+                if transient_pause {
+                    // Hobel pairs `FocusLostTransient` with `Pause` in the same event batch;
+                    // preserve `resume_on_gain` so `FocusGained` still resumes.
+                    self.pause_preserving_transient();
+                } else {
+                    self.pause();
+                }
+                false
+            }
+            MediaAction::Stop => {
+                self.pause();
+                false
+            }
+            MediaAction::FocusLost => {
+                self.handle_focus_lost();
+                false
+            }
+            MediaAction::FocusLostTransient => {
+                self.handle_focus_lost_transient();
+                true
+            }
+            MediaAction::BecomingNoisy => {
+                self.handle_becoming_noisy();
+                false
+            }
+            MediaAction::SeekTo(position) => {
+                self.seek(position);
+                false
+            }
+            MediaAction::SeekBy(delta) => {
+                self.seek(self.position() + delta);
+                false
+            }
             MediaAction::Next => {
                 if self.chapter_count() > 0 {
                     self.next_chapter();
                 } else if self.track_count() > 1 {
                     self.next_track();
                 }
+                false
             }
             MediaAction::Previous => {
                 if self.chapter_count() > 0 {
@@ -120,10 +255,114 @@ impl PlaybackController {
                 } else if self.track_count() > 1 {
                     self.prev_track();
                 }
+                false
             }
-            MediaAction::FocusDuck(duck) => self.set_ducked(duck),
-            MediaAction::FocusGained => self.set_ducked(false),
+            MediaAction::FocusDuck(duck) => {
+                self.set_ducked(duck);
+                false
+            }
+            MediaAction::FocusGained => {
+                self.handle_focus_gained(now);
+                false
+            }
         }
+    }
+
+    fn handle_focus_lost(&mut self) {
+        self.pending_focus_play = false;
+        self.focus_epoch += 1;
+        self.focus = FocusPhase::Denied;
+        self.pause_transport_only();
+        self.apply_volume();
+    }
+
+    fn handle_focus_lost_transient(&mut self) {
+        let resume_on_gain = self.is_playing()
+            || self.pending_focus_play
+            || matches!(
+                self.focus,
+                FocusPhase::TransientLoss {
+                    resume_on_gain: true
+                }
+            );
+        self.pending_focus_play = false;
+        self.focus_epoch += 1;
+        self.focus = FocusPhase::TransientLoss { resume_on_gain };
+        self.pause_transport_only();
+        self.apply_volume();
+    }
+
+    fn handle_becoming_noisy(&mut self) {
+        self.pending_focus_play = false;
+        self.focus_epoch += 1;
+        self.focus = match self.focus {
+            FocusPhase::TransientLoss { .. } => FocusPhase::TransientLoss {
+                resume_on_gain: false,
+            },
+            _ => FocusPhase::Idle,
+        };
+        self.pause_transport_only();
+        self.apply_volume();
+    }
+
+    fn handle_focus_gained(&mut self, now: f64) {
+        let should_resume = matches!(
+            self.focus,
+            FocusPhase::TransientLoss {
+                resume_on_gain: true
+            }
+        );
+        self.focus = if should_resume || self.is_playing() {
+            FocusPhase::Granted
+        } else {
+            FocusPhase::Idle
+        };
+        self.apply_volume();
+        if should_resume {
+            self.play(now);
+        }
+    }
+
+    pub fn refresh_book_metadata(&mut self, updated: &Book) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        if active.book.id != updated.id {
+            return;
+        }
+        let chapters_changed = !updated.chapters.is_empty()
+            && (active.book.chapters.len() != updated.chapters.len()
+                || active
+                    .book
+                    .chapters
+                    .iter()
+                    .zip(&updated.chapters)
+                    .any(|(a, b)| {
+                        a.id != b.id || a.start != b.start || a.end != b.end || a.title != b.title
+                    }));
+        let duration_changed = updated.duration > 0.0
+            && (active.book.duration <= 0.0
+                || (active.book.duration - updated.duration).abs() > 0.5);
+        let changed = active.book.title != updated.title
+            || active.book.author != updated.author
+            || active.book.has_cover != updated.has_cover
+            || chapters_changed
+            || duration_changed;
+        if !changed {
+            return;
+        }
+        active.book.title.clone_from(&updated.title);
+        active.book.author.clone_from(&updated.author);
+        active.book.has_cover = updated.has_cover;
+        if chapters_changed {
+            active.book.chapters.clone_from(&updated.chapters);
+            active.book.chapter_count = updated.chapters.len();
+        }
+        if duration_changed {
+            active.book.duration = updated.duration;
+            active.position = active.position.clamp(0.0, active.book.duration.max(0.0));
+        }
+        self.publish_metadata();
     }
 
     pub(super) fn publish_status(&self) {
