@@ -1,0 +1,21 @@
+- B-0001 chore P2 — Bring all Hobel pins forward together → .project/backlog/B-0001-bring-all-hobel-pins-forward-together.md
+- B-0011 feature P1 — Choose libraries explicitly and preserve the selection → .project/backlog/B-0011-choose-libraries-explicitly-and-preserve-the-selection.md
+- B-0015 debt P2 — Define app and storage identity across upgrades → .project/backlog/B-0015-define-app-and-storage-identity-across-upgrades.md
+- B-0026 bug P1 — Recover from missing local or corrupt downloaded audio → .project/backlog/B-0026-recover-from-missing-local-or-corrupt-downloaded-audio.md
+- B-0040 feature P2 — Manage downloads separately from temporary cache → .project/backlog/B-0040-manage-downloads-separately-from-temporary-cache.md
+- B-0043 bug P1 — Respect denied focus, interruption and ducking → .project/backlog/B-0043-respect-denied-focus-interruption-and-ducking.md
+- B-0046 bug P3 — Guard packaged deep links and coalesce launcher updates → .project/backlog/B-0046-guard-packaged-deep-links-and-coalesce-launcher-updates.md
+- B-0054 bug P1 — Edit and delete the exact clip selected → .project/backlog/B-0054-edit-and-delete-the-exact-clip-selected.md
+- B-0055 feature P1 — Synchronize Audiobookshelf bookmarks in both directions → .project/backlog/B-0055-synchronize-audiobookshelf-bookmarks-in-both-directions.md
+- B-0059 bug P1 — Restore player keyboard shortcuts without stealing focus → .project/backlog/B-0059-restore-player-keyboard-shortcuts-without-stealing-focus.md
+- B-0071 bug P2 — Use legible color pairs and respect system contrast → .project/backlog/B-0071-use-legible-color-pairs-and-respect-system-contrast.md
+- B-0073 drift P3 — Localize errors, counts, semantics and queue language → .project/backlog/B-0073-localize-errors-counts-semantics-and-queue-language.md
+- B-0077 feature P2 — Search beyond loaded title strings → .project/backlog/B-0077-search-beyond-loaded-title-strings.md
+- B-0079 feature P2 — Browse individual authors, narrators and genres → .project/backlog/B-0079-browse-individual-authors-narrators-and-genres.md
+- B-0080 feature P2 — Measure actual listening time, streaks and sessions → .project/backlog/B-0080-measure-actual-listening-time-streaks-and-sessions.md
+- B-0081 bug P1 — Require explicit Android install and a compatible package → .project/backlog/B-0081-require-explicit-android-install-and-a-compatible-package.md
+- B-0082 bug P2 — Retain staged updates and explain manual versus automatic mode → .project/backlog/B-0082-retain-staged-updates-and-explain-manual-versus-automatic-mode.md
+- B-0083 drift P2 — Make setup and release promises reproducible → .project/backlog/B-0083-make-setup-and-release-promises-reproducible.md
+- B-0086 feature P2 — Browse and edit server collections and ordered playlists → .project/backlog/B-0086-browse-and-edit-server-collections-and-ordered-playlists.md
+- B-0089 feature P2 — Handle podcasts and ebooks as distinct media types → .project/backlog/B-0089-handle-podcasts-and-ebooks-as-distinct-media-types.md
+- B-0093 feature P3 — Evaluate and implement receiver and automotive playback → .project/backlog/B-0093-evaluate-and-implement-receiver-and-automotive-playback.md

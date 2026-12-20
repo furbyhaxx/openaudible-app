@@ -1,0 +1,1 @@
+- B-0045 chore P2 — Extend Android playback checks beyond pause and replay → .project/backlog/B-0045-extend-android-playback-checks-beyond-pause-and-replay.md

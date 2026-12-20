@@ -2,6 +2,12 @@
 
 Rust/Hobel audiobook player. `src/state*.rs` owns app state and sync, `src/player*.rs` playback, `src/views/` the UI. See `README.md` for builds and live tests.
 
+## Development artifacts
+
+- `.project/` — committed development artifacts, never in `docs/`. Load `dot-project` before writing, revising or deleting one. Keep only current or planned work. Delete superseded artifacts with `Artifact-*` trailers. Do not read deleted artifacts from history unless asked.
+- Open work: read root and applicable nested `BACKLOG.md` pointers before editing, then the matching `.project/backlog/` entries. Live claims: project-scope `tasks`. Keep drift and TODOs out of AGENTS.md.
+- Required before committing artifact or pointer changes: `just check-artifacts` (Python 3.11+).
+
 ## Owned dependencies on dev
 
 - At the start of work on `dev`, run `bash scripts/owned-deps.sh` even if Git printed nothing. Install the hooks once per clone with `bash scripts/owned-deps.sh --install`.

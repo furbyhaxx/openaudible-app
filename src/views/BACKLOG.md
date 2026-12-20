@@ -1,0 +1,10 @@
+- B-0047 bug P3 — Disambiguate active and default audio outputs → .project/backlog/B-0047-disambiguate-active-and-default-audio-outputs.md
+- B-0060 bug P1 — Align player hit targets and fit short landscape windows → .project/backlog/B-0060-align-player-hit-targets-and-fit-short-landscape-windows.md
+- B-0062 bug P2 — Identify the book and label chapter time clearly → .project/backlog/B-0062-identify-the-book-and-label-chapter-time-clearly.md
+- B-0063 feature P2 — Add the missing car controls and text → .project/backlog/B-0063-add-the-missing-car-controls-and-text.md
+- B-0065 bug P2 — Keep chips, sheets and bulk actions reachable at every width → .project/backlog/B-0065-keep-chips-sheets-and-bulk-actions-reachable-at-every-width.md
+- B-0066 bug P2 — Keep scrolling content and desktop chrome distinct → .project/backlog/B-0066-keep-scrolling-content-and-desktop-chrome-distinct.md
+- B-0067 bug P2 — Stabilize sign-in errors and readable Profile details → .project/backlog/B-0067-stabilize-sign-in-errors-and-readable-profile-details.md
+- B-0070 bug P2 — Expose only current controls with meaningful accessible values → .project/backlog/B-0070-expose-only-current-controls-with-meaningful-accessible-values.md
+- B-0072 bug P2 — Increase small targets and show editor focus → .project/backlog/B-0072-increase-small-targets-and-show-editor-focus.md
+- B-0074 bug P2 — Give Filter a real filter sheet → .project/backlog/B-0074-give-filter-a-real-filter-sheet.md

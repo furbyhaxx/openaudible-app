@@ -1,0 +1,1 @@
+- B-0049 bug P2 — Keep quick and full scan timelines and credits consistent → .project/backlog/B-0049-keep-quick-and-full-scan-timelines-and-credits-consistent.md

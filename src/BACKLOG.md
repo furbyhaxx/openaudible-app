@@ -1,0 +1,60 @@
+- B-0002 bug P1 — Restore the web build and gate native actions → .project/backlog/B-0002-restore-the-web-build-and-gate-native-actions.md
+- B-0003 bug P1 — Keep account tokens out of media URLs → .project/backlog/B-0003-keep-account-tokens-out-of-media-urls.md
+- B-0004 bug P1 — Keep chapters on cold downloaded and cached playback → .project/backlog/B-0004-keep-chapters-on-cold-downloaded-and-cached-playback.md
+- B-0005 bug P1 — Reject late work from removed or paused sources → .project/backlog/B-0005-reject-late-work-from-removed-or-paused-sources.md
+- B-0006 bug P1 — Isolate accounts and their retained files → .project/backlog/B-0006-isolate-accounts-and-their-retained-files.md
+- B-0007 bug P1 — Separate sign-out from permanent source removal → .project/backlog/B-0007-separate-sign-out-from-permanent-source-removal.md
+- B-0008 feature P1 — Reconnect an existing account without starting over → .project/backlog/B-0008-reconnect-an-existing-account-without-starting-over.md
+- B-0009 bug P1 — Protect credentials during migration and keyring failures → .project/backlog/B-0009-protect-credentials-during-migration-and-keyring-failures.md
+- B-0010 bug P1 — Cancel pending onboarding when leaving the wizard → .project/backlog/B-0010-cancel-pending-onboarding-when-leaving-the-wizard.md
+- B-0012 bug P1 — Make demo entry and exit reversible → .project/backlog/B-0012-make-demo-entry-and-exit-reversible.md
+- B-0013 bug P2 — Finish refresh exactly once for all eligible sources → .project/backlog/B-0013-finish-refresh-exactly-once-for-all-eligible-sources.md
+- B-0014 bug P2 — Explain partial catalogs and refresh on reconnect → .project/backlog/B-0014-explain-partial-catalogs-and-refresh-on-reconnect.md
+- B-0016 bug P1 — Make finished marks and position survive rebuilds → .project/backlog/B-0016-make-finished-marks-and-position-survive-rebuilds.md
+- B-0017 bug P1 — Resolve local and server twins through one identity → .project/backlog/B-0017-resolve-local-and-server-twins-through-one-identity.md
+- B-0018 bug P1 — Make Continue and Stay apply exactly what they show → .project/backlog/B-0018-make-continue-and-stay-apply-exactly-what-they-show.md
+- B-0019 bug P1 — Preserve unsent completion through replay → .project/backlog/B-0019-preserve-unsent-completion-through-replay.md
+- B-0020 bug P2 — Retry failed sync without blocking playback indefinitely → .project/backlog/B-0020-retry-failed-sync-without-blocking-playback-indefinitely.md
+- B-0021 bug P2 — Keep one book’s conflict from blocking another → .project/backlog/B-0021-keep-one-book-s-conflict-from-blocking-another.md
+- B-0022 bug P2 — Avoid rewriting the whole index on backgrounding → .project/backlog/B-0022-avoid-rewriting-the-whole-index-on-backgrounding.md
+- B-0023 feature P2 — Separate reset, hide and unfinished actions → .project/backlog/B-0023-separate-reset-hide-and-unfinished-actions.md
+- B-0024 bug P1 — Honor the most recent playback request → .project/backlog/B-0024-honor-the-most-recent-playback-request.md
+- B-0025 bug P1 — Consume queue entries only after playback starts → .project/backlog/B-0025-consume-queue-entries-only-after-playback-starts.md
+- B-0027 bug P1 — Distinguish Android documents across roots and revisions → .project/backlog/B-0027-distinguish-android-documents-across-roots-and-revisions.md
+- B-0028 bug P1 — Switch files without blocking controls or lying about playback → .project/backlog/B-0028-switch-files-without-blocking-controls-or-lying-about-playback.md
+- B-0029 bug P1 — Handle unknown durations and fractional chapter boundaries → .project/backlog/B-0029-handle-unknown-durations-and-fractional-chapter-boundaries.md
+- B-0030 bug P2 — Resume a partial replay consistently → .project/backlog/B-0030-resume-a-partial-replay-consistently.md
+- B-0031 bug P1 — Stop queued playback at an expired timer → .project/backlog/B-0031-stop-queued-playback-at-an-expired-timer.md
+- B-0032 bug P1 — Enforce the listening-cache budget and recover orphan files → .project/backlog/B-0032-enforce-the-listening-cache-budget-and-recover-orphan-files.md
+- B-0033 bug P1 — Reject stale manifests before opening cached tracks → .project/backlog/B-0033-reject-stale-manifests-before-opening-cached-tracks.md
+- B-0034 bug P1 — Cancel every phase of a download safely → .project/backlog/B-0034-cancel-every-phase-of-a-download-safely.md
+- B-0035 bug P1 — Recover interrupted and promoted transfers → .project/backlog/B-0035-recover-interrupted-and-promoted-transfers.md
+- B-0036 bug P1 — Verify resumed downloads byte for byte → .project/backlog/B-0036-verify-resumed-downloads-byte-for-byte.md
+- B-0037 bug P2 — Show actual transfer status and explicit cancellation → .project/backlog/B-0037-show-actual-transfer-status-and-explicit-cancellation.md
+- B-0038 bug P2 — Apply network policy during transfers → .project/backlog/B-0038-apply-network-policy-during-transfers.md
+- B-0039 bug P2 — Recreate a cleared streaming window → .project/backlog/B-0039-recreate-a-cleared-streaming-window.md
+- B-0041 bug P1 — Use a live media clock for skips and metadata changes → .project/backlog/B-0041-use-a-live-media-clock-for-skips-and-metadata-changes.md
+- B-0042 bug P1 — Checkpoint background listening without a timer → .project/backlog/B-0042-checkpoint-background-listening-without-a-timer.md
+- B-0044 bug P2 — Identify the book in media controls and restore artwork → .project/backlog/B-0044-identify-the-book-in-media-controls-and-restore-artwork.md
+- B-0048 bug P2 — Invalidate metadata and cover caches on change → .project/backlog/B-0048-invalidate-metadata-and-cover-caches-on-change.md
+- B-0050 bug P2 — Distinguish invalid audio from temporary probe failures → .project/backlog/B-0050-distinguish-invalid-audio-from-temporary-probe-failures.md
+- B-0051 bug P2 — Remap playback and bookmarks when a scan drops tracks → .project/backlog/B-0051-remap-playback-and-bookmarks-when-a-scan-drops-tracks.md
+- B-0052 bug P2 — Make folder selection failures and long paths understandable → .project/backlog/B-0052-make-folder-selection-failures-and-long-paths-understandable.md
+- B-0053 bug P1 — Restore saved and legacy clips before the first write → .project/backlog/B-0053-restore-saved-and-legacy-clips-before-the-first-write.md
+- B-0056 bug P1 — Prevent custom-list identity collisions → .project/backlog/B-0056-prevent-custom-list-identity-collisions.md
+- B-0057 bug P2 — Complete list creation, removal and favourite persistence → .project/backlog/B-0057-complete-list-creation-removal-and-favourite-persistence.md
+- B-0058 bug P2 — Keep queue order and collection counts meaningful → .project/backlog/B-0058-keep-queue-order-and-collection-counts-meaningful.md
+- B-0061 bug P2 — Keep feedback above the right layer without moving content → .project/backlog/B-0061-keep-feedback-above-the-right-layer-without-moving-content.md
+- B-0064 bug P2 — Make chapter navigation and sleep options truthful → .project/backlog/B-0064-make-chapter-navigation-and-sleep-options-truthful.md
+- B-0068 bug P1 — Match system bar icons to the effective theme → .project/backlog/B-0068-match-system-bar-icons-to-the-effective-theme.md
+- B-0069 bug P2 — Honor system text size across the interface → .project/backlog/B-0069-honor-system-text-size-across-the-interface.md
+- B-0075 bug P2 — Rank shelves by the event their labels describe → .project/backlog/B-0075-rank-shelves-by-the-event-their-labels-describe.md
+- B-0076 bug P2 — Make navigation reveal its actual destination → .project/backlog/B-0076-make-navigation-reveal-its-actual-destination.md
+- B-0078 feature P2 — Navigate series in reading order → .project/backlog/B-0078-navigate-series-in-reading-order.md
+- B-0084 feature P1 — Report real listening sessions and close them → .project/backlog/B-0084-report-real-listening-sessions-and-close-them.md
+- B-0085 feature P2 — Refresh from server events without overwriting local work → .project/backlog/B-0085-refresh-from-server-events-without-overwriting-local-work.md
+- B-0087 feature P2 — Support OIDC sign-in and scoped API keys → .project/backlog/B-0087-support-oidc-sign-in-and-scoped-api-keys.md
+- B-0088 feature P2 — Provide real offline downloads on capable browsers → .project/backlog/B-0088-provide-real-offline-downloads-on-capable-browsers.md
+- B-0090 feature P3 — Separate private item links from public shares and RSS → .project/backlog/B-0090-separate-private-item-links-from-public-shares-and-rss.md
+- B-0091 feature P3 — Plan permission-aware server management and uploads → .project/backlog/B-0091-plan-permission-aware-server-management-and-uploads.md
+- B-0092 feature P3 — Extend sleep controls and distinguish file jumps → .project/backlog/B-0092-extend-sleep-controls-and-distinguish-file-jumps.md
