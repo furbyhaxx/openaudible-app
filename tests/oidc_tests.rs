@@ -477,6 +477,21 @@ fn loopback_listener_handles_favicon_non_get_callback_cancel_and_timeout() {
         format!("http://127.0.0.1:{port}/oauth/callback?code=auth-code-ok&state=st-1")
     );
 
+    let err_listener = LoopbackListener::bind().unwrap();
+    let err_port = err_listener.port();
+    let err_handle = thread::spawn(move || err_listener.wait(Duration::from_secs(3)));
+    let err_cb = agent
+        .get(&format!(
+            "http://127.0.0.1:{err_port}/oauth/callback?error=access_denied&state=st-2"
+        ))
+        .call()
+        .unwrap();
+    assert_eq!(err_cb.status().as_u16(), 400);
+    assert_eq!(
+        err_handle.join().unwrap().unwrap(),
+        format!("http://127.0.0.1:{err_port}/oauth/callback?error=access_denied&state=st-2")
+    );
+
     let listener = LoopbackListener::bind().unwrap();
     let cancel = listener.cancel_handle();
     let cancelled = thread::spawn(move || listener.wait(Duration::from_secs(3)));
@@ -726,4 +741,13 @@ fn password_login_still_creates_password_source() {
         ServerAuthKind::Password
     );
     assert_eq!(app.state().books.len(), 1);
+}
+
+#[test]
+fn web_oidc_url_targets_auth_openid_with_callback_query() {
+    let client = Client::new("https://books.example.com/abs").unwrap();
+    assert_eq!(
+        client.web_oidc_url("https://books.example.com/oidc-callback.html"),
+        "https://books.example.com/abs/auth/openid?callback=https%3A%2F%2Fbooks.example.com%2Foidc-callback.html"
+    );
 }

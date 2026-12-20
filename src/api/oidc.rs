@@ -426,7 +426,9 @@ impl LoopbackListener {
                         continue;
                     }
                     let full_url = format!("http://127.0.0.1:{}{}", self.port, target);
-                    let ok = path_only == "/oauth/callback" && !target.contains("error=");
+                    let has_error = Url::parse(&full_url)
+                        .is_ok_and(|url| url.query_pairs().any(|(k, _)| k == "error"));
+                    let ok = path_only == "/oauth/callback" && !has_error;
                     let (status, msg) = if ok {
                         (
                             "200 OK",
@@ -607,6 +609,46 @@ mod tests {
                 50.0,
             ),
             Err(OidcCallbackError::WrongContext)
+        );
+        assert_eq!(
+            validate_callback(
+                &web,
+                "https://books.example.com/oidc-callback.html?error=access_denied",
+                50.0,
+            ),
+            Err(OidcCallbackError::Cancelled)
+        );
+        assert_eq!(
+            validate_callback(
+                &web,
+                "https://books.example.com/oidc-callback.html?error=invalid_client",
+                50.0,
+            ),
+            Err(OidcCallbackError::ProviderError("invalid_client".into()))
+        );
+        assert_eq!(
+            validate_callback(
+                &web,
+                "https://books.example.com/oidc-callback.html?accessToken=",
+                50.0,
+            ),
+            Err(OidcCallbackError::MissingToken)
+        );
+        assert_eq!(
+            validate_callback(
+                &web,
+                "https://books.example.com/oidc-callback.html?accessToken=jwt123#frag",
+                50.0,
+            ),
+            Err(OidcCallbackError::WrongContext)
+        );
+        assert_eq!(
+            validate_callback(
+                &web,
+                "https://books.example.com/oidc-callback.html?accessToken=jwt123",
+                101.0,
+            ),
+            Err(OidcCallbackError::Expired)
         );
     }
 

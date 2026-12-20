@@ -20,6 +20,8 @@ extern "C" {
     async fn open_book_files(id: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn forget(id: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = forgetSource)]
+    async fn forget_source(prefix: &str) -> Result<JsValue, JsValue>;
     fn release(id: &str);
 }
 
@@ -120,6 +122,7 @@ impl State {
         else {
             return;
         };
+        let source_id = book.source_id.clone();
         self.browser_storage.generation += 1;
         let generation = self.browser_storage.generation;
         self.browser_storage.pending.insert(id.clone(), generation);
@@ -131,27 +134,56 @@ impl State {
                 if s.browser_storage.pending.get(&id) != Some(&generation) {
                     return false;
                 }
-                let Ok(item) = result else {
-                    s.browser_storage.pending.remove(&id);
-                    s.toast(crate::t!("download.browser_failed"), tx);
-                    return true;
+                let item = match result {
+                    Ok(item) => item,
+                    Err(err) => {
+                        s.browser_storage.pending.remove(&id);
+                        match err {
+                            crate::api::Error::Http(401) => {
+                                s.expire_server_session(&source_id);
+                                s.toast(err.to_string(), tx);
+                            }
+                            crate::api::Error::Http(403) => {
+                                s.toast(crate::t!("toast.download_forbidden"), tx);
+                            }
+                            _ => s.toast(crate::t!("download.browser_failed"), tx),
+                        }
+                        return true;
+                    }
                 };
                 let handle = s.handle.clone().expect("running app");
                 background("browser-files", async move {
-                    let ok = match serde_json::to_string(&item) {
-                        Ok(data) => pin(&id, &data, client.media_token()).await.is_ok(),
-                        Err(_) => false,
+                    let pin_result = match serde_json::to_string(&item) {
+                        Ok(data) => pin(&id, &data, client.media_token())
+                            .await
+                            .map(|_| ())
+                            .map_err(|e| classify_js_error(&e)),
+                        Err(_) => Err(BrowserErrorKind::Other),
                     };
                     handle.update_if(move |s, tx| {
                         if s.browser_storage.pending.get(&id) != Some(&generation) {
                             return false;
                         }
                         s.browser_storage.pending.remove(&id);
-                        if ok {
-                            s.browser_storage.pins.insert(id, item);
-                            s.toast(crate::t!("download.downloaded"), tx);
-                        } else {
-                            s.toast(crate::t!("download.browser_failed"), tx);
+                        match pin_result {
+                            Ok(()) => {
+                                s.browser_storage.pins.insert(id, item);
+                                s.toast(crate::t!("download.downloaded"), tx);
+                            }
+                            Err(BrowserErrorKind::Unauthorized) => {
+                                s.expire_server_session(&source_id);
+                                s.toast(crate::t!("error.credentials"), tx);
+                            }
+                            Err(BrowserErrorKind::Forbidden) => {
+                                s.toast(crate::t!("toast.download_forbidden"), tx);
+                            }
+                            Err(BrowserErrorKind::StorageUnavailable) => {
+                                s.browser_storage.available = false;
+                                s.toast(crate::t!("download.browser_unavailable"), tx);
+                            }
+                            Err(BrowserErrorKind::Other) => {
+                                s.toast(crate::t!("download.browser_failed"), tx);
+                            }
                         }
                         true
                     });
@@ -200,8 +232,27 @@ impl State {
             )
             .cloned()
             .collect();
-        for id in ids {
-            self.forget_browser_book(id);
+        if remove {
+            for id in ids {
+                self.browser_storage.pending.remove(&id);
+                self.browser_storage.removed.insert(id.clone());
+                self.browser_storage.pins.remove(&id);
+            }
+            if let Some(handle) = self.handle.clone() {
+                background("unpin-source", async move {
+                    if forget_source(&prefix).await.is_err() {
+                        handle.update_if(move |s, tx| {
+                            s.toast(crate::t!("download.browser_remove_failed"), tx);
+                            s.load_browser_downloads();
+                            true
+                        });
+                    }
+                });
+            }
+        } else {
+            for id in ids {
+                self.forget_browser_book(id);
+            }
         }
     }
 
@@ -231,24 +282,42 @@ impl State {
         let generation = self.play_seq;
         self.play_loading = Some(id.clone());
         background("browser-open", async move {
-            let urls = open_book_files(&id)
+            let open_res = open_book_files(&id)
                 .await
-                .ok()
-                .and_then(|v| v.as_string())
-                .and_then(|data| serde_json::from_str::<Vec<String>>(&data).ok());
+                .map_err(|e| classify_js_error(&e))
+                .map(|v| {
+                    v.as_string()
+                        .and_then(|data| serde_json::from_str::<Vec<String>>(&data).ok())
+                });
             handle.update_if(move |s, tx| {
                 if s.play_seq != generation || s.queue_expired(tx.clock()) {
+                    release(&id);
+                    if s.browser_storage.playing.as_deref() == Some(id.as_str()) {
+                        s.browser_storage.playing = None;
+                    }
                     return false;
                 }
                 s.play_loading = None;
                 let Some(item) = s.browser_storage.pins.get(&id) else {
+                    release(&id);
+                    if s.browser_storage.playing.as_deref() == Some(id.as_str()) {
+                        s.browser_storage.playing = None;
+                    }
                     return true;
                 };
-                let Some(urls) = urls.filter(|v| !v.is_empty() && v.len() == item.tracks.len())
-                else {
-                    s.browser_storage.pins.remove(&id);
-                    s.toast(crate::t!("download.browser_failed"), tx);
-                    return true;
+                let urls = match open_res {
+                    Ok(Some(v)) if !v.is_empty() && v.len() == item.tracks.len() => v,
+                    Err(BrowserErrorKind::StorageUnavailable) => {
+                        s.browser_storage.available = false;
+                        s.browser_storage.pins.remove(&id);
+                        s.toast(crate::t!("download.browser_unavailable"), tx);
+                        return true;
+                    }
+                    _ => {
+                        s.browser_storage.pins.remove(&id);
+                        s.toast(crate::t!("download.browser_failed"), tx);
+                        return true;
+                    }
                 };
                 let audio_tracks = item
                     .tracks
@@ -295,4 +364,34 @@ async fn prepare(mut book: Book, client: &Client) -> Result<Pin, crate::api::Err
         track.content_url = client.media_url(&track.content_url)?.into();
     }
     Ok(Pin { book, tracks })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowserErrorKind {
+    Unauthorized,
+    Forbidden,
+    StorageUnavailable,
+    Other,
+}
+
+fn classify_js_error(err: &JsValue) -> BrowserErrorKind {
+    if let Some(js_err) = err.dyn_ref::<js_sys::Error>() {
+        let name = String::from(js_err.name());
+        let msg = String::from(js_err.message());
+        return match name.as_str() {
+            "UnauthorizedError" => BrowserErrorKind::Unauthorized,
+            "ForbiddenError" => BrowserErrorKind::Forbidden,
+            "SecurityError" | "NotAllowedError" => BrowserErrorKind::StorageUnavailable,
+            _ if msg.contains("Storage unavailable") => BrowserErrorKind::StorageUnavailable,
+            _ => BrowserErrorKind::Other,
+        };
+    }
+    if let Some(text) = err.as_string()
+        && (text.contains("Storage unavailable")
+            || text.contains("SecurityError")
+            || text.contains("NotAllowedError"))
+    {
+        return BrowserErrorKind::StorageUnavailable;
+    }
+    BrowserErrorKind::Other
 }

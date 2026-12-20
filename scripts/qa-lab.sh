@@ -272,6 +272,7 @@ EOF
         -p "127.0.0.1:$abs_port:80" \
         -e TZ=UTC \
         -e "SSRF_REQUEST_FILTER_WHITELIST=$feed_gateway" \
+        -e ROUTER_BASE_PATH= \
         -v "$RUN_DIR/library:/audiobooks" \
         -v "$RUN_DIR/config:/config" \
         -v "$RUN_DIR/metadata:/metadata" \
