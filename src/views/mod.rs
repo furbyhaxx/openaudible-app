@@ -145,6 +145,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     dialogs::mount(s, &k, cx);
     now_playing::mount(s, &k, cx, compact);
+    dialogs::mount_position_prompt(s, &k, cx);
 
     let shell = Scaffold::new(body).top_app_bar(bar).navigation(tabs);
     if has_player {

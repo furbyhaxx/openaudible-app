@@ -19,7 +19,7 @@ mod transport;
 const JSON_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const COVER_LIMIT: usize = 2 * 1024 * 1024;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Error(String);
 
 impl fmt::Display for Error {
@@ -52,11 +52,7 @@ pub fn dev_server() -> &'static str {
 
 /// The dev server account debug builds suggest; empty in release builds.
 pub fn dev_username() -> &'static str {
-    if cfg!(debug_assertions) {
-        "dev"
-    } else {
-        ""
-    }
+    if cfg!(debug_assertions) { "dev" } else { "" }
 }
 
 #[derive(Clone)]
@@ -107,6 +103,51 @@ pub(crate) struct Stream {
 }
 
 impl Client {
+    pub(crate) async fn read_position(&self, id: &str) -> Result<(f64, bool, u64)> {
+        let url = self.url(&["api", "me", "progress", id]);
+        match self.json::<Progress>("GET", url, None).await {
+            Ok(p) => Ok((p.current_time, p.is_finished, p.last_update)),
+            Err(error) if error == status_error(404) => Ok((0.0, false, 0)),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) async fn listening_device(
+        &self,
+        id: &str,
+        position: f64,
+        updated: u64,
+    ) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Sessions {
+            sessions: Vec<Session>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Session {
+            updated_at: u64,
+            current_time: f64,
+            device_info: Option<Device>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Device {
+            device_name: Option<String>,
+        }
+        let url = self.url(&["api", "me", "item", "listening-sessions", id]);
+        let result: Sessions = self.json("GET", url, None).await.ok()?;
+        result
+            .sessions
+            .into_iter()
+            .filter(|s| {
+                s.updated_at.abs_diff(updated) <= 5_000 && (s.current_time - position).abs() < 1.0
+            })
+            .min_by_key(|s| s.updated_at.abs_diff(updated))?
+            .device_info?
+            .device_name
+            .filter(|name| !name.trim().is_empty())
+    }
+
     pub fn new(server: &str) -> Result<Self> {
         let mut base = Url::parse(server.trim()).map_err(|_| invalid_server())?;
         if !matches!(base.scheme(), "http" | "https")
@@ -450,6 +491,8 @@ struct Progress {
     current_time: f64,
     #[serde(default)]
     is_finished: bool,
+    #[serde(default)]
+    last_update: u64,
 }
 
 #[derive(Deserialize)]

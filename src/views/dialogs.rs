@@ -1,7 +1,8 @@
 use hobel::{col, el, icon, row, text, text_input, Color, Cursor, Cx, El, Icon, TextStyle, Tx};
 use hobel_kit::{Dialog, Kit};
 
-use crate::model::{CollectionKind, Route, SortBy};
+use super::action;
+use crate::model::{fmt_hms, CollectionKind, Route, SortBy};
 use crate::state::download_manager::DownloadStatus;
 use crate::state::ActiveDialog;
 use crate::theme::{body, cover_art, hairline};
@@ -21,6 +22,82 @@ pub fn mount(s: &State, k: &Kit, cx: &mut Cx<State>) {
             build_list_name_dialog(s, Some(list_id), k, &mut layer)
         }
     }
+    for overlay in layer {
+        cx.push_overlay(overlay);
+    }
+}
+
+/// The resume prompt: the saved position of another device differs from this one. Mounted
+/// after the player so it stays above both the player and the home screen.
+pub fn mount_position_prompt(s: &State, k: &Kit, cx: &mut Cx<State>) {
+    let Some(prompt) = s.position_prompt() else {
+        return;
+    };
+    let remote = fmt_hms(prompt.remote);
+    let local = fmt_hms(prompt.local);
+    let (title, message) = match prompt.device.as_deref().filter(|device| !device.is_empty()) {
+        Some(device) => (
+            crate::tf!("dialog.position_title_device", "device" => device),
+            crate::tf!(
+                "dialog.position_body_device",
+                "title" => prompt.title,
+                "device" => device,
+                "remote" => remote,
+                "local" => local,
+            ),
+        ),
+        None => (
+            crate::t!("dialog.position_title_other").to_owned(),
+            crate::tf!(
+                "dialog.position_body_other",
+                "title" => prompt.title,
+                "remote" => remote,
+                "local" => local,
+            ),
+        ),
+    };
+
+    let content = col()
+        .w_full()
+        .padding(16.0)
+        .gap(14.0)
+        .child(body(message, k))
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    action(
+                        "position-use-remote",
+                        &crate::tf!("dialog.position_continue", "time" => remote),
+                        Some(&super::glyphs::PLAY),
+                        true,
+                        k,
+                        |s, tx| s.resolve_position(true, tx),
+                    )
+                    .w_full(),
+                )
+                .child(
+                    action(
+                        "position-use-local",
+                        &crate::tf!("dialog.position_stay", "time" => local),
+                        None,
+                        false,
+                        k,
+                        |s, tx| s.resolve_position(false, tx),
+                    )
+                    .w_full(),
+                ),
+        );
+
+    let mut layer = Vec::new();
+    Dialog::new("position-dialog", title)
+        .open(true)
+        .fit()
+        .width(420.0)
+        .on_close(|s: &mut State| s.dismiss_position())
+        .child(content)
+        .build(k, &mut layer);
     for overlay in layer {
         cx.push_overlay(overlay);
     }

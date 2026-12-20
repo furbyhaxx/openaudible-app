@@ -58,6 +58,7 @@ pub(super) struct Settings {
     pub wallpaper_colors: bool,
     #[serde(default)]
     pub mobile_downloads: bool,
+    pub positions: super::progress::SavedPositions,
     pub language: LanguageMode,
     #[serde(default = "default_true")]
     pub auto_update: bool,
@@ -96,6 +97,7 @@ impl Default for Settings {
             theme: ThemeMode::default(),
             wallpaper_colors: false,
             mobile_downloads: false,
+            positions: super::progress::SavedPositions::default(),
             language: LanguageMode::default(),
             auto_update: true,
             skipped_update: None,
@@ -212,6 +214,7 @@ impl State {
         self.theme_mode = settings.theme;
         self.wallpaper_colors = settings.wallpaper_colors;
         self.downloads.allow_mobile = settings.mobile_downloads;
+        self.progress.saved = settings.positions;
         self.language_mode = settings.language;
         self.updater.enabled = settings.auto_update;
         self.updater.skipped_version = settings.skipped_update;
@@ -308,23 +311,7 @@ impl State {
 
     pub(super) fn flush_storage(&mut self) {
         self.update_book_position();
-        if let Some(book) = self.player.book().cloned()
-            && book.source_kind == crate::sources::SourceKind::Local
-        {
-            let position = self.player.position();
-            let finished = self.is_finished(&book.id);
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            self.local_progress.insert(
-                book.id,
-                LocalProgress {
-                    position,
-                    finished,
-                    updated_at: now_ms,
-                },
-            );
-        }
+        self.sync_progress(f64::NEG_INFINITY, true);
         if self.demo_mode {
             self.storage.demo_bookmarks.clone_from(&self.bookmarks);
         } else {
@@ -354,6 +341,7 @@ impl State {
             theme: self.theme_mode,
             wallpaper_colors: self.wallpaper_colors,
             mobile_downloads: self.downloads.allow_mobile,
+            positions: self.progress.saved.clone(),
             language: self.language_mode,
             auto_update: self.updater.enabled,
             skipped_update: self.updater.skipped_version.clone(),

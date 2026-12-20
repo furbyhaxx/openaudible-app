@@ -115,13 +115,17 @@ impl State {
 
     pub fn mark_finished(&mut self, ids: Vec<String>, finished: bool, tx: &mut Tx) {
         let mut count = 0usize;
-        let mut sync_jobs = Vec::new();
+        for id in &ids {
+            if let Some(book) = self.book(id) {
+                let position = if finished { book.duration } else { 0.0 };
+                self.sync_explicit_progress(id.clone(), position, finished);
+            }
+        }
         let books = Arc::make_mut(&mut self.books);
         for id in &ids {
             if let Some(book) = books.iter_mut().find(|b| b.id == *id) {
                 book.finished = finished;
                 book.position = if finished { book.duration } else { 0.0 };
-                sync_jobs.push((book.id.clone(), book.position, book.duration));
                 count += 1;
             }
             if let Some(detail) = self.detail_cache.get_mut(id) {
@@ -144,9 +148,6 @@ impl State {
         self.active_dialog = None;
         self.select_mode = false;
         self.selected_books.clear();
-        for (id, pos, dur) in sync_jobs {
-            self.sync_explicit_progress(id, pos, dur, Some(finished));
-        }
         if count > 0 {
             let msg = match (count, finished) {
                 (1, true) => crate::t!("toast.marked_finished").into(),

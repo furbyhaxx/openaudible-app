@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use hobel::{AppHandle, TextEdit, Tx};
@@ -14,22 +14,6 @@ use crate::sources::book_from_scanned;
 use crate::sources::{SourceKind, tag_server_book};
 
 const MAX_DETAILS: usize = 24;
-
-#[derive(Default)]
-pub(super) struct ProgressSync {
-    pending: VecDeque<ProgressJob>,
-    inflight: bool,
-    last: Option<(String, i64, f64)>,
-}
-
-struct ProgressJob {
-    client: Client,
-    connection: u64,
-    remote_id: String,
-    position: f64,
-    duration: f64,
-    finished: Option<bool>,
-}
 
 impl State {
     pub fn on_ready(&mut self, handle: AppHandle<Self>, _tx: &mut Tx) {
@@ -49,6 +33,7 @@ impl State {
                         state.network_status = status;
                         if status.online() {
                             state.flush_progress();
+                            state.check_current_position();
                             state.pump_downloads();
                         }
                         true
@@ -91,6 +76,7 @@ impl State {
                     }
                     return true;
                 }
+                state.flush_progress();
                 if state.has_configured_sources() {
                     state.onboarding.open = false;
                     // Hydrate persisted local library entries immediately so the full library
@@ -152,6 +138,7 @@ impl State {
     }
 
     pub fn refresh_library(&mut self, tx: &mut Tx) {
+        self.check_current_position();
         self.refresh_all_sources(tx);
     }
 
@@ -271,6 +258,12 @@ impl State {
     }
 
     pub fn play_book(&mut self, id: &str, at: Option<f64>, tx: &mut Tx) {
+        if !self.check_before_play(id, at) {
+            self.play_checked(id, at, tx);
+        }
+    }
+
+    pub(super) fn play_checked(&mut self, id: &str, at: Option<f64>, tx: &mut Tx) {
         if self.play_loading.as_deref() == Some(id) {
             return;
         }
@@ -607,151 +600,6 @@ impl State {
         );
     }
 
-    pub(super) fn sync_explicit_progress(
-        &mut self,
-        id: String,
-        position: f64,
-        duration: f64,
-        finished: Option<bool>,
-    ) {
-        let Some(mut book) = self.book(&id).cloned() else {
-            return;
-        };
-        if book.source_kind == SourceKind::Local {
-            self.record_local_progress(
-                &id,
-                position,
-                finished.unwrap_or_else(|| {
-                    self.is_finished(&id) || crate::model::reached_end(position, duration)
-                }),
-            );
-            // A mark the user sets on a merged book also goes to its server copy.
-            match (finished, self.server_copies.get(&id)) {
-                (Some(_), Some(copy)) => book = copy.clone(),
-                _ => return,
-            }
-        }
-        if book.source_kind != SourceKind::Server {
-            return;
-        }
-        let (position, duration) = (position.min(book.duration), book.duration);
-        let (Some(client), Some(remote_id)) = (self.client_for(&book.source_id), book.remote_id)
-        else {
-            return;
-        };
-        let connection = self.connection_seq;
-        self.enqueue_progress(ProgressJob {
-            client,
-            connection,
-            remote_id,
-            position,
-            duration,
-            finished,
-        });
-    }
-
-    pub(super) fn sync_progress(&mut self, now: f64, force: bool) {
-        let Some(book) = self.player.book().cloned() else {
-            return;
-        };
-        let position = self.player.position();
-        let reached = crate::model::reached_end(position, book.duration);
-        if reached && !self.is_finished(&book.id) {
-            self.update_book_position();
-        }
-        let finished = self.is_finished(&book.id);
-        if book.source_kind == SourceKind::Local {
-            if force
-                || self
-                    .progress
-                    .last
-                    .as_ref()
-                    .is_none_or(|(last_id, sec, time)| {
-                        *last_id != book.id
-                            || (*sec != position.floor() as i64 && now - time >= 5.0)
-                    })
-            {
-                self.progress.last = Some((book.id.clone(), position.floor() as i64, now));
-                self.record_local_progress(&book.id, position, finished);
-            }
-            return;
-        }
-        if book.source_kind != SourceKind::Server {
-            return;
-        }
-        let (Some(client), Some(remote_id)) = (self.client_for(&book.source_id), book.remote_id)
-        else {
-            return;
-        };
-        // Audiobookshelf clears "finished" when the position moves away from the end, so a
-        // replay of a finished book stays on this device.
-        if finished && !reached {
-            return;
-        }
-        if self
-            .progress
-            .last
-            .as_ref()
-            .is_some_and(|(last_id, second, time)| {
-                *last_id == book.id
-                    && (*second == position.floor() as i64 || (!force && now - time < 15.0))
-            })
-        {
-            return;
-        }
-        let connection = self.connection_seq;
-        self.progress.last = Some((book.id.clone(), position.floor() as i64, now));
-        self.enqueue_progress(ProgressJob {
-            client,
-            connection,
-            remote_id,
-            position,
-            duration: book.duration,
-            finished: None,
-        });
-    }
-
-    fn enqueue_progress(&mut self, job: ProgressJob) {
-        if let Some(queued) = self.progress.pending.iter_mut().find(|queued| {
-            queued.connection == job.connection && queued.remote_id == job.remote_id
-        }) {
-            *queued = job;
-        } else {
-            self.progress.pending.push_back(job);
-        }
-        self.flush_progress();
-    }
-
-    pub(super) fn flush_progress(&mut self) {
-        // Offline, saves wait in the queue; reconnecting flushes them.
-        if self.progress.inflight || !self.network_status.online() {
-            return;
-        }
-        let (Some(handle), Some(job)) = (self.handle.clone(), self.progress.pending.pop_front())
-        else {
-            return;
-        };
-        self.progress.inflight = background("progress", async move {
-            let result = job
-                .client
-                .sync_progress(&job.remote_id, job.position, job.duration, job.finished)
-                .await;
-            handle.update_if(move |state, tx| {
-                state.progress.inflight = false;
-                if result.is_err() && !state.network_status.online() {
-                    state.progress.pending.push_front(job);
-                    return false;
-                }
-                state.flush_progress();
-                if result.is_err() && state.connection_seq == job.connection {
-                    state.progress.last = None;
-                    state.toast(crate::t!("toast.progress_save_failed"), tx);
-                    return true;
-                }
-                false
-            });
-        });
-    }
 }
 
 fn request_playback_notification_permission() {

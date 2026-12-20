@@ -219,6 +219,7 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
     let id_share = id.clone();
 
     let header = panel_header(book, s, crate::t!("player.more_options"), k);
+    let sync_enabled = s.progress_sync_enabled();
     let menu = col()
         .w_full()
         .padding(8.0)
@@ -261,17 +262,21 @@ fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
             },
         ))
         .child(hairline(k))
-        .child(menu_row(
-            "ov-sync",
-            crate::t!("player.sync_now"),
-            &hobel_icons::REFRESH_CW,
-            k,
-            |s, tx| {
-                s.sync_now(tx);
-                s.set_player_panel(PlayerPanel::Main, tx);
-            },
-        ))
-        .child(hairline(k))
+        .children(sync_enabled.then(|| {
+            col()
+                .w_full()
+                .child(menu_row(
+                    "ov-sync",
+                    crate::t!("player.sync_now"),
+                    &hobel_icons::REFRESH_CW,
+                    k,
+                    |s, tx| {
+                        s.sync_now(tx);
+                        s.set_player_panel(PlayerPanel::Main, tx);
+                    },
+                ))
+                .child(hairline(k))
+        }))
         .child(menu_row(
             "ov-share",
             crate::t!("player.share_book"),

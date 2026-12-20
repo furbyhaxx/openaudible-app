@@ -24,6 +24,8 @@ mod covers;
 mod library;
 #[path = "state_network.rs"]
 mod network;
+#[path = "state_progress.rs"]
+mod progress;
 #[path = "state_onboarding.rs"]
 mod onboarding;
 #[path = "state_sources.rs"]
@@ -177,7 +179,7 @@ pub struct State {
     last_listen_clock: Option<f64>,
     demo_scene: bool,
     storage: storage::Storage,
-    progress: network::ProgressSync,
+    progress: progress::ProgressSync,
     _net_sub: Option<NetSub>,
     pending_link: Option<shortcuts::PendingLink>,
     shortcuts_dirty: bool,
@@ -280,7 +282,7 @@ impl Default for State {
             last_listen_clock: None,
             demo_scene: false,
             storage: storage::Storage::default(),
-            progress: network::ProgressSync::default(),
+            progress: progress::ProgressSync::default(),
             _net_sub: None,
             pending_link: None,
             shortcuts_dirty: true,
@@ -302,7 +304,9 @@ impl State {
     }
 
     pub fn on_visibility(&mut self, visible: bool) {
-        if !visible {
+        if visible {
+            self.check_current_position();
+        } else {
             self.flush_storage();
         }
     }
@@ -606,7 +610,26 @@ impl State {
             self.play_book(&id, Some(self.player.position()), tx);
             return;
         }
-        self.player.toggle_play(tx.clock());
+        if !self.player.is_playing() {
+            self.resume_playback(tx);
+            return;
+        }
+        self.player.pause();
+        self.last_listen_clock = None;
+        self.playback_changed(tx);
+    }
+
+    pub fn resume_playback(&mut self, tx: &mut Tx) {
+        if let Some(book) = self.player.book()
+            && self.check_before_play(&book.id.clone(), None)
+        {
+            return;
+        }
+        self.resume_checked(tx);
+    }
+
+    fn resume_checked(&mut self, tx: &mut Tx) {
+        self.player.play(tx.clock());
         if self.player.is_playing() {
             self.last_listen_clock = Some(tx.clock());
             self.stats.sessions = self.stats.sessions.saturating_add(1);
@@ -725,6 +748,13 @@ impl State {
         let was_playing = self.player.is_playing();
         let had_error = self.player.error.is_some();
         let tick = self.player.poll_tick(now);
+        if !was_playing && self.player.is_playing()
+            && let Some(id) = self.player.book().map(|book| book.id.clone())
+            && self.check_before_play(&id, None)
+        {
+            self.player.pause();
+            return true;
+        }
         let mut changed = tick.status;
         if !had_error
             && let Some(err) = self.player.error.clone()

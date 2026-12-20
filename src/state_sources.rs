@@ -253,7 +253,10 @@ impl State {
         let mut books = Vec::with_capacity(raw_books.len());
         for raw in raw_books {
             let mut book = tag_server_book(raw, source_id, &source_name);
-            account.apply_progress(&mut book);
+            if self.progress_sync_enabled() {
+                account.apply_progress(&mut book);
+            }
+            self.restore_position(&mut book);
             books.push(book);
         }
         let count = books.len();
@@ -698,6 +701,7 @@ impl State {
         } else if let Some(pos) = self.server_sources.iter().position(|s| s.id == source_id) {
             removed_name = Some(self.server_sources.remove(pos).name);
             self.server_sessions.remove(source_id);
+            self.forget_positions(source_id);
             self.save_server_credential(source_id, None);
         }
         let Some(name) = removed_name else { return };

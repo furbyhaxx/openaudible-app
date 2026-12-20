@@ -12,6 +12,10 @@ On Android, you can pause and resume from the lock screen. The player advances t
 
 Tap **Download** on a book from an Audiobookshelf server to listen without internet. While a book streams, OpenAudible keeps the playing and the next track on the device (up to 1 GB); Profile › Downloads shows the space used and can clear it. A book that is both in a local folder and on a server shows once and plays from the local files.
 
+For server books, OpenAudible checks your place when you return to the player and before playback. If another device changed it, choose **Continue** for its position or **Stay** for yours. The app saves your place when you leave or close it. Offline saves survive a restart and sync when you reconnect.
+
+Turn off **Profile › Progress sync › Sync listening progress** to keep positions and finished marks on this device. This also cancels pending uploads. You can still stream and download books.
+
 Long-press the app icon to resume the playing book or another book in progress. These shortcuts open `openaudible://play?book=<id>` links. On Android 12 and newer, **Wallpaper colors** under Profile › Appearance colors the app from your wallpaper.
 
 ## Build and run

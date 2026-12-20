@@ -37,7 +37,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
             crate::t!("settings.wallpaper_colors_desc"),
             s.wallpaper_colors,
             k,
-            |s| s.set_wallpaper_colors(!s.wallpaper_colors),
+            |s, _| s.set_wallpaper_colors(!s.wallpaper_colors),
         ));
     }
 
@@ -85,6 +85,17 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
                     )
                 }),
             ));
+
+    let progress_sync = section(crate::t!("settings.progress_sync"), k)
+        .child(body(crate::t!("settings.progress_sync_desc"), k))
+        .child(switch_row(
+            "settings-progress-sync",
+            crate::t!("settings.progress_sync_toggle"),
+            crate::t!("settings.progress_sync_toggle_desc"),
+            s.progress_sync_enabled(),
+            k,
+            |s, tx| s.set_progress_sync(!s.progress_sync_enabled(), tx),
+        ));
 
     let updates_card = render_updates_section(s, k);
     let downloads_card = render_downloads_section(s, k);
@@ -134,6 +145,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
             .child(appearance)
             .child(rate)
             .child(intervals)
+            .child(progress_sync)
             .child(about)
     } else {
         row()
@@ -159,7 +171,8 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
                     .child(language)
                     .child(appearance)
                     .child(rate)
-                    .child(intervals),
+                    .child(intervals)
+                    .child(progress_sync),
             )
     };
 
@@ -572,7 +585,7 @@ fn switch_row(
     description: &str,
     checked: bool,
     k: &Kit,
-    toggle: impl Fn(&mut State) + 'static,
+    toggle: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     row()
         .w_full()
@@ -597,7 +610,7 @@ fn switch_row(
             Switch::new(checked)
                 .label(label)
                 .hide_label()
-                .on_toggle(toggle)
+                .on_toggle_tx(toggle)
                 .build(k)
                 .description(description)
                 .min_h(44.0)
@@ -628,7 +641,7 @@ fn render_downloads_section(s: &State, k: &Kit) -> El {
             crate::t!("settings.mobile_downloads_desc"),
             s.downloads.allow_mobile,
             k,
-            |s| s.set_mobile_downloads(!s.downloads.allow_mobile),
+            |s, _| s.set_mobile_downloads(!s.downloads.allow_mobile),
         ))
         .child(row().pt(4.0).child(action(
             "settings-clear-cache",

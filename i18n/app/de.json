@@ -444,7 +444,7 @@
   "toast.could_not_start_local": "Lokale Wiedergabe konnte nicht gestartet werden",
   "toast.sign_in_to_play": "Zum Abspielen bei diesem Server anmelden",
   "toast.could_not_start_play": "Wiedergabe konnte nicht gestartet werden",
-  "toast.progress_synced": "Fortschritt synchronisiert",
+  "toast.progress_synced": "Fortschritt zur Synchronisierung vorgemerkt",
   "toast.local_progress_saved": "Lokaler Fortschritt gespeichert",
   "toast.progress_save_failed": "Hörfortschritt konnte nicht auf dem Server gespeichert werden",
   "shortcut.resume": "{{title}} fortsetzen",
@@ -468,5 +468,15 @@
   "settings.downloads_usage": "Downloads: {{downloads}} · Hör-Cache: {{cache}} von {{limit}}",
   "settings.mobile_downloads": "Über mobile Daten herunterladen",
   "settings.mobile_downloads_desc": "Sonst warten Downloads auf WLAN. Streamen geht in jedem Netz.",
-  "settings.clear_cache": "Hör-Cache leeren"
+  "settings.clear_cache": "Hör-Cache leeren",
+  "dialog.position_title_device": "Dort weitermachen, wo du auf {{device}} aufgehört hast?",
+  "dialog.position_title_other": "Dort weitermachen, wo du auf einem anderen Gerät aufgehört hast?",
+  "dialog.position_body_device": "{{title}} wurde zuletzt auf {{device}} bei {{remote}} gehört. Auf diesem Gerät bist du bei {{local}}.",
+  "dialog.position_body_other": "{{title}} wurde zuletzt auf einem anderen Gerät bei {{remote}} gehört. Auf diesem Gerät bist du bei {{local}}.",
+  "dialog.position_continue": "Bei {{time}} weitermachen",
+  "dialog.position_stay": "Bei {{time}} bleiben",
+  "settings.progress_sync": "Fortschritt abgleichen",
+  "settings.progress_sync_desc": "Speichert deine Hörposition auf dem Server, damit du auf einem anderen Gerät weitermachen kannst.",
+  "settings.progress_sync_toggle": "Hörfortschritt synchronisieren",
+  "settings.progress_sync_toggle_desc": "Schalte die Synchronisierung aus, um Hörpositionen und „Beendet“-Markierungen nur hier zu speichern und ausstehende Übertragungen abzubrechen."
 }

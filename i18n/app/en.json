@@ -444,7 +444,7 @@
   "toast.could_not_start_local": "Could not start local playback",
   "toast.sign_in_to_play": "Sign in to this server to play",
   "toast.could_not_start_play": "Could not start playback",
-  "toast.progress_synced": "Progress synced",
+  "toast.progress_synced": "Progress queued for sync",
   "toast.local_progress_saved": "Local progress saved",
   "toast.progress_save_failed": "Could not save listening progress to the server",
   "shortcut.resume": "Resume {{title}}",
@@ -468,5 +468,15 @@
   "settings.downloads_usage": "Downloads: {{downloads}} · Listening cache: {{cache}} of {{limit}}",
   "settings.mobile_downloads": "Download over mobile data",
   "settings.mobile_downloads_desc": "Otherwise downloads wait for Wi-Fi. Streaming works on any network.",
-  "settings.clear_cache": "Clear listening cache"
+  "settings.clear_cache": "Clear listening cache",
+  "dialog.position_title_device": "Continue where you left off on {{device}}?",
+  "dialog.position_title_other": "Continue where you left off on another device?",
+  "dialog.position_body_device": "{{title}} was last played on {{device}} at {{remote}}. On this device you are at {{local}}.",
+  "dialog.position_body_other": "{{title}} was last played on another device at {{remote}}. On this device you are at {{local}}.",
+  "dialog.position_continue": "Continue at {{time}}",
+  "dialog.position_stay": "Stay at {{time}}",
+  "settings.progress_sync": "Progress sync",
+  "settings.progress_sync_desc": "Keeps your listening position on the server so you can pick up on another device.",
+  "settings.progress_sync_toggle": "Sync listening progress",
+  "settings.progress_sync_toggle_desc": "Turn off to keep your place and finished marks on this device and cancel pending uploads."
 }

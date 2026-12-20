@@ -415,9 +415,11 @@ impl State {
             {
                 continue;
             }
-            let books = self.source_books.entry(manifest.book.source_id.clone()).or_default();
+            let mut book = manifest.book;
+            self.restore_position(&mut book);
+            let books = self.source_books.entry(book.source_id.clone()).or_default();
             if !books.iter().any(|b| b.id == id) {
-                books.push(manifest.book);
+                books.push(book);
                 added = true;
             }
         }
