@@ -5,15 +5,15 @@ document:
   title: "OpenAudible audit repair and verification"
   description: "Work order, evidence, expected behavior and Linux, Android and web checks for the complete 0.1.15 audit."
   status: "published"
-  revision: 4
+  revision: 5
   created_at: "2026-12-20T12:44:10+01:00"
-  updated_at: "2026-12-20T18:31:03+01:00"
+  updated_at: "2026-12-20T20:42:06+01:00"
   created_by: "orchestrator"
   updated_by: "orchestrator"
   changelog:
-    - revision: 4
-      reason: "Record the combined candidate and correct a selector that ran zero tests."
-      changes: ["Added handoff, update, offline and emulator evidence with outstanding checks."]
+    - revision: 5
+      reason: "Separate container service checks from physical output checks."
+      changes: ["Recorded desktop setup, measured playback and outstanding framework items."]
 ---
 
 # OpenAudible · audit repair and verification
@@ -43,7 +43,7 @@ The table maps 221 numbered observations: S01–S42 state, P01–P49 playback, U
 
 Start these checks during 00. A missing facility blocks that evidence row and its dependent exit, not unrelated work. Do not install software or change device security on a shared host to bypass a missing prerequisite.
 
-- **Linux:** devsrv01 can cover headless input, layout, missing-service errors and builds. Reserve an authorized desktop with working audio, Secret Service, a file portal and screen reader for the positive cases. Confirm those services with actual playback, credential readback after restart, folder selection and spoken navigation. Record the host and output device. Until available, mark those results blocked; a demo clock or silent sink does not count.
+- **Linux:** run the disposable Docker desktop in `README.md` for virtual audio capture, Secret Service, file selection and Orca. Run without these services separately. Use an authorized physical output for listening and routing tests. Record the device and verify credential readback after restart and spoken navigation before closing the relevant items.
 - **Android:** reserve a dedicated test-signed arm64 handset with an existing secure lock, wired and Bluetooth outputs at the start. Use a disposable emulator for the scripted noisy event. The script requires an emulator serial and privileged broadcast, so never run it on the phone. Manually lock the handset, wake to the still-locked keyguard, record the visible media title and position, operate pause, seek and resume, wait through a track transition, then disconnect each route separately. Compare output and position after unlock; never capture an unlock secret. Record physical-device rows as blocked until the equipment is assigned.
 - **Isolated test harness to implement in 00:** add `scripts/qa-lab.sh` with `up`, `web`, `updates` and `down` operations. Run them from the checkout. Use `OPENAUDIBLE_TEST_SERVER_LIBRARY` for the ABS name and `OPENAUDIBLE_TEST_LIBRARY` for the local path. Use per-run leased loopback ports and a unique directory under `/mnt/cache/user/$USER/`. Pin a tested ABS image digest, mount only generated writable fixtures plus fresh config and metadata, wait for `/status`, seed the accounts below and verify expected IDs and item counts. Generate labelled tones with FFmpeg, including a 10-second single-track book, two distinguishable short tracks, chaptered audio with art and longer credits fixtures. Keep credentials in a private session environment; print only non-secret endpoints. `down` must remove only that run’s container, proxy, test data and leases, including after failure.
 - **Browser:** implement `bash scripts/qa-lab.sh web <bundle-dir>` to serve the release output with correct wasm MIME type on a leased secure loopback origin. Serve the UI and its assets locally and proxy ABS routes including login, authorization, media ranges and event upgrades to that run’s container. Preserve query and range semantics without logging secrets. Check `window.isSecureContext`, real login, a cover and a seek against the same origin before taking browser evidence. Use the same frontend port for restart tests.

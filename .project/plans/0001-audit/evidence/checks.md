@@ -30,5 +30,17 @@ Isolated ABS 2.38.0, QA Audiobooks, English, light theme. Android was an API 37 
 | B-0045 | Android arm64, locked and routed | Verify output on wired and Bluetooth devices | **blocked**: no authorized handset attached. | ADB device inventory |
 | B-0093 | Physical receiver and car | Verify controls, routing and return | **blocked**: no assigned equipment. | No physical result |
 
-**Not run on this build:** the released 0.1.15 upgrade with interrupted migration, reverse and merged handoffs, sync-off circuit, live identity provider, full installer flow and remaining combinations of device, layout, language, theme, failure and assistive technology. Desktop sound, Secret Service, portal and screen reader require a provisioned desktop. Unlisted scenarios remain open.
+**Not run on this build:** the released 0.1.15 upgrade with interrupted migration, reverse and merged handoffs, sync-off circuit, live identity provider, full installer flow and remaining combinations of device, layout, language, theme, failure and assistive technology. Unlisted scenarios remain open.
 
+## Disposable desktop · 2026-12-20 · `e850284c`
+
+Linux x86_64 debug build on devsrv01, Docker `open-audible-desktop:trixie`, 1280×800 Xvfb display, English, light. Reproduce with the Linux desktop instructions in `README.md`.
+
+| Scope | Check | Observed |
+|---|---|---|
+| B-0052 | Browse from onboarding using the GTK portal | **pass**: [Books returned](desktop-finalfolder.webp), one generated WAV scanned. |
+| B-0047 | Mute the speech stream, play a 440 Hz WAV and pause | **pass** for virtual output: [Play changed to Pause](desktop-finalplay.webp). PulseAudio `auto_null.monitor`, signed 16-bit mono at 16 kHz: 439 Hz estimate, RMS 0.141427 playing and 0 paused. No speaker or hardware route tested. |
+| B-0009 | Separate `secret-tool` processes store, look up and clear a disposable value | **pass** for Secret Service availability. Account restoration after app restart still needs a connected lab. |
+| B-0070 | Tab twice with Orca active, before playing any book | **pass** for service activation: AT-SPI listed the app and Orca. Speech Dispatcher used eSpeak NG. Four seconds of monitor capture had RMS 0.058369. Exact spoken labels and order remain unverified. |
+
+Hobel backlog at `58ee4e6cc`: B-0042 focus result, B-0043 interruption acknowledgement, B-0044 metadata clock and B-0045 system bar icon contrast. These are framework IDs, separate from this plan’s numbering.

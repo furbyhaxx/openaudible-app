@@ -77,3 +77,27 @@ bash scripts/qa-lab.sh down "$OA_QA_RUN"
 Use `OPENAUDIBLE_TEST_LIBRARY` for a local directory and `OPENAUDIBLE_TEST_SERVER_LIBRARY` for the server library name. Local and server copies that match appear once. For example, six matching local titles plus 54 server titles give 54 rows.
 
 Debug builds only check for updates against a local fixture endpoint. Run `bash scripts/qa-lab.sh updates "$OA_QA_RUN_DIR/updates"` and set `OPENAUDIBLE_UPDATE_API_URL="$OPENAUDIBLE_UPDATE_API_URL_BASE/good/latest"` before launching. The generated packages are for download tests only. Release builds use GitHub. Android opens the installer only when you tap **Update**. On desktop, automatic mode applies a staged update on close.
+
+## Linux desktop in Docker
+
+Build the image once. Run a Linux binary in a disposable X11 session with its own PulseAudio monitor, GNOME Keyring, GTK file portal and Orca screen reader. The container has no network, host sound device or host session bus. Closing the app deletes the session, including its keyring.
+
+```sh
+bash scripts/qa-desktop.sh build
+DESKTOP_NAME=oa-test HOST_GLIBC=1 bash scripts/qa-desktop.sh run target/debug/open-audible
+```
+
+Use `HOST_GLIBC=1` on x86_64 Arch when the executable needs a newer glibc than Debian 13 provides. It mounts the host loader and glibc libraries read-only for the app only. Omit it for binaries compatible with the image. On a managed target, keep the run under a target lease. Set `SIZE=1920x1080` to change the default 1280×800 display.
+
+After **Desktop ready**, use another terminal to generate a book, inspect the window and move focus. Choose **Local Audiobook Folder → Browse Folder → Home → Books** to scan the tone.
+
+```sh
+docker exec oa-test mkdir -p Books/Example
+docker exec oa-test sox -n -r 44100 -c 1 Books/Example/test.wav synth 60 sine 440 vol 0.2
+docker exec oa-test sh -c 'scrot -o shot.png && cat shot.png' > desktop.png
+docker exec oa-test xdotool key Tab
+docker exec oa-test pactl list short sink-inputs
+docker exec oa-test xdotool key alt+F4
+```
+
+Record the sink with `parec -d auto_null.monitor` inside the container. Mute the speech stream before measuring the test tone. The monitor proves decoded output, not physical speaker routing.
