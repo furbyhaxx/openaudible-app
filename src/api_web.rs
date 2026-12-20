@@ -84,16 +84,11 @@ async fn send(
         .as_ref()
         .is_some_and(|flag| flag.load(Ordering::Acquire))
     {
-        return Err(Error("Request cancelled.".into()));
+        return Err(Error::Message("Request cancelled.".into()));
     }
-    let unavailable = |_| {
-        Error(
-            "Could not reach Audiobookshelf. Check the connection and browser CORS settings."
-                .into(),
-        )
-    };
-    let window =
-        web_sys::window().ok_or_else(|| Error("No browser window is available.".into()))?;
+    let unavailable = |_| Error::Offline;
+    let window = web_sys::window()
+        .ok_or_else(|| Error::Message("No browser window is available.".into()))?;
     let init = RequestInit::new();
     init.set_method(method);
     init.set_signal(signal);
@@ -122,10 +117,10 @@ async fn send(
         .as_ref()
         .is_some_and(|flag| flag.load(Ordering::Acquire))
     {
-        return Err(Error("Request cancelled.".into()));
+        return Err(Error::Message("Request cancelled.".into()));
     }
     let status = response.status();
-    let too_large = || Error("The Audiobookshelf response is too large.".into());
+    let too_large = || Error::InvalidResponse;
     if response
         .headers()
         .get("content-length")
@@ -143,7 +138,7 @@ async fn send(
         .as_ref()
         .is_some_and(|flag| flag.load(Ordering::Acquire))
     {
-        return Err(Error("Request cancelled.".into()));
+        return Err(Error::Message("Request cancelled.".into()));
     }
     let bytes = Uint8Array::new(&buffer);
     if bytes.length() as usize > limit {
@@ -178,7 +173,7 @@ pub(super) async fn enable_media() -> Result<()> {
             || "it could not start".to_owned(),
             |error| String::from(error.message()),
         );
-        Error(format!(
+        Error::Message(format!(
             "Audio playback is unavailable in this browser session: {reason}"
         ))
     })
@@ -187,7 +182,7 @@ pub(super) async fn enable_media() -> Result<()> {
 /// Lets the media worker use `token` for audio requests to the server at `base`.
 pub(super) fn authorize_media(base: &Url, token: &str, url: &Url) -> Result<String> {
     if !ready() {
-        return Err(Error(
+        return Err(Error::Message(
             "Audio playback is unavailable until the browser media worker runs. Reload the page."
                 .into(),
         ));

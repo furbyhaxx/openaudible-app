@@ -69,7 +69,7 @@ fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
         .center_y()
         .justify_between()
         .child(heading(crate::t!("player.playback_speed_title"), 20.0, k))
-        .child(numbers(format!("{rate:.2}"), k.c.text_base, 17.0));
+        .child(numbers(crate::i18n::decimal(rate, 2), k.c.text_base, 17.0));
 
     let slider_row = row()
         .w_full()
@@ -110,7 +110,7 @@ fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
                     .control_size(ControlSize::Regular)
                     .label(crate::t!("player.playback_speed"))
                     .hide_label()
-                    .value_text(format!("{rate:.2}×"))
+                    .value_text(super::player_controls::format_rate(rate))
                     .on_change_tx(|s: &mut State, value, done, tx| {
                         s.player.set_rate(normalize_rate(value));
                         if done {
@@ -155,7 +155,7 @@ fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
         .children(RATES.into_iter().map(|preset| {
             let selected = (rate - preset).abs() < 0.025;
             let is_default = (preset - 1.0).abs() < 0.001;
-            let label = format!("{preset:.1}");
+            let label = crate::i18n::decimal(preset, 1);
             col()
                 .grow(1.0)
                 .min_w(0.0)

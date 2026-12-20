@@ -230,8 +230,7 @@ async fn poll_get(
         let _ = timeout_ms;
         let bytes =
             transport::poll_request("GET", url.clone(), None, None, JSON_LIMIT, true).await?;
-        String::from_utf8(bytes)
-            .map_err(|_| Error("Could not read the Audiobookshelf response.".into()))
+        String::from_utf8(bytes).map_err(|_| Error::InvalidResponse)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -254,10 +253,10 @@ async fn poll_get(
         }
 
         if control.is_closed() {
-            return Err(Error("Event subscription closed.".into()));
+            return Err(Error::Message("Event subscription closed.".into()));
         }
         let controller = web_sys::AbortController::new()
-            .map_err(|_| Error("Could not start Audiobookshelf events.".into()))?;
+            .map_err(|_| Error::Message("Could not start Audiobookshelf events.".into()))?;
         let signal = controller.signal();
         let abort_ref = controller.clone();
         *control.abort.borrow_mut() = Some(controller);
@@ -283,8 +282,7 @@ async fn poll_get(
         let bytes =
             transport::poll_request("GET", url.clone(), None, None, JSON_LIMIT, Some(&signal))
                 .await?;
-        String::from_utf8(bytes)
-            .map_err(|_| Error("Could not read the Audiobookshelf response.".into()))
+        String::from_utf8(bytes).map_err(|_| Error::InvalidResponse)
     }
 }
 
@@ -398,9 +396,8 @@ async fn run_event_loop(
                             Ok(()) => auth_sent = true,
                             Err(err) => {
                                 if !control.is_closed() {
-                                    let msg = err.to_string();
-                                    if msg.contains("rejected these credentials") {
-                                        emit(EventNotice::AuthFailed(msg));
+                                    if matches!(err, Error::Http(401 | 403)) {
+                                        emit(EventNotice::AuthFailed(err.to_string()));
                                     } else {
                                         emit(EventNotice::Disconnected);
                                     }
@@ -511,7 +508,7 @@ pub(crate) fn parse_socket_event(json_array: &str) -> Option<EnginePacket> {
             let msg = data
                 .get("message")
                 .and_then(Value::as_str)
-                .unwrap_or("Audiobookshelf rejected these credentials or the session has expired.")
+                .unwrap_or(crate::t!("error.credentials"))
                 .to_owned();
             Some(EnginePacket::SocketAuthFailed(msg))
         }

@@ -11,12 +11,7 @@ use crate::player::{MotionCapability, SLEEP_EXTEND_OPTIONS};
 pub(super) const PLAYER_STROKE: f32 = 0.75;
 
 pub(super) fn format_rate(rate: f32) -> String {
-    let rounded = (rate * 100.0).round() as i32;
-    if rounded % 100 == 0 {
-        format!("{}.00×", rounded / 100)
-    } else {
-        format!("{:.2}×", rate)
-    }
+    format!("{}×", crate::i18n::decimal(rate, 2))
 }
 
 /// Whole minutes left on a sleep timer, never below one, in the compact chip form.

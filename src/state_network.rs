@@ -715,7 +715,7 @@ impl State {
                         #[cfg(target_os = "android")]
                         state.report_auto_play_failure(
                             &msg,
-                            msg.contains("rejected these credentials") || msg.contains("401"),
+                            matches!(error, crate::api::Error::Http(401 | 403)),
                         );
                         state.toast(msg, tx);
                     }

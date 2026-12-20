@@ -97,7 +97,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                             text(crate::tf!(
                                 "library.stats_summary",
                                 "total" => total_label,
-                                "sessions" => s.stats.sessions,
+                                "sessions" => crate::tp!("settings.stats_sessions",s.stats.sessions as usize),
                             ))
                             .font(ts(13.5, 400.0).leading(19.0))
                             .color(k.c.text_muted)

@@ -122,18 +122,11 @@ enum FailureKind {
 }
 
 fn classify(error: &Error) -> FailureKind {
-    let message = error.to_string();
-    if message.starts_with("Could not reach") {
-        FailureKind::Offline
-    } else if message.contains("rejected these credentials") {
-        FailureKind::Unauthorized
-    } else if message.starts_with("Unexpected Audiobookshelf response")
-        || message.contains("too large")
-        || message.starts_with("Could not read")
-    {
-        FailureKind::Invalid
-    } else {
-        FailureKind::Transient
+    match error {
+        Error::Offline => FailureKind::Offline,
+        Error::Http(401 | 403) => FailureKind::Unauthorized,
+        Error::InvalidResponse | Error::InvalidAddress => FailureKind::Invalid,
+        _ => FailureKind::Transient,
     }
 }
 

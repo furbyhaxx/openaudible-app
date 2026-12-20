@@ -390,7 +390,7 @@ impl Client {
         draft: &MetadataSnapshot,
     ) -> Result<MetadataPatchOutcome> {
         if draft.title.trim().is_empty() {
-            return Err(Error("Title cannot be empty.".into()));
+            return Err(Error::Message("Title cannot be empty.".into()));
         }
         if let Some(expected) = expected_updated_at {
             let current = self.fetch_item_metadata_snapshot(id).await?;
@@ -407,14 +407,14 @@ impl Client {
         let raw_bytes = self
             .bytes("PATCH", url, Some(metadata_patch_body(draft)), JSON_LIMIT)
             .await?;
-        let response: PatchResponse = serde_json::from_slice(&raw_bytes)
-            .map_err(|error| Error(format!("Unexpected Audiobookshelf response: {error}")))?;
+        let response: PatchResponse =
+            serde_json::from_slice(&raw_bytes).map_err(|_| Error::InvalidResponse)?;
         let snapshot_item: ExpandedAdminItem = serde_json::from_slice(&raw_bytes)
             .ok()
             .and_then(|v: serde_json::Value| {
                 serde_json::from_value(v.get("libraryItem")?.clone()).ok()
             })
-            .ok_or_else(|| Error("Unexpected Audiobookshelf response: missing item".into()))?;
+            .ok_or_else(|| Error::InvalidResponse)?;
         Ok(MetadataPatchOutcome::Updated {
             book: response.library_item.into_book(),
             snapshot: snapshot_item.into_snapshot(),
@@ -459,7 +459,7 @@ impl Client {
         let name = name.trim();
         let folder_path = folder_path.trim();
         if name.is_empty() || folder_path.is_empty() {
-            return Err(Error(
+            return Err(Error::Message(
                 "Library name and server folder path are required.".into(),
             ));
         }
@@ -485,7 +485,7 @@ impl Client {
     pub async fn rename_library(&self, library_id: &str, name: &str) -> Result<AdminLibrary> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(Error("Library name cannot be empty.".into()));
+            return Err(Error::Message("Library name cannot be empty.".into()));
         }
         self.json(
             "PATCH",
@@ -532,10 +532,12 @@ impl Client {
         cancel: Option<Arc<AtomicBool>>,
     ) -> Result<()> {
         if payload.title.trim().is_empty() {
-            return Err(Error("Title is required before uploading.".into()));
+            return Err(Error::Message("Title is required before uploading.".into()));
         }
         if payload.files.is_empty() {
-            return Err(Error("Choose at least one audio file to upload.".into()));
+            return Err(Error::Message(
+                "Choose at least one audio file to upload.".into(),
+            ));
         }
         let boundary = format!("----OpenAudibleUpload{}", uuid::Uuid::new_v4().simple());
         let body = build_multipart_upload(&boundary, payload);

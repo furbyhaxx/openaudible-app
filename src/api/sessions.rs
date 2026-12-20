@@ -168,7 +168,9 @@ impl Client {
         });
         let mut play: PlaySession = self.json("POST", url, Some(body)).await?;
         if play.audio_tracks.is_empty() {
-            return Err(Error("This audiobook has no playable audio tracks.".into()));
+            return Err(Error::Message(
+                "This audiobook has no playable audio tracks.".into(),
+            ));
         }
         for track in &play.audio_tracks {
             self.stream(&track.content_url)?;
@@ -186,7 +188,7 @@ impl Client {
     ) -> Result<()> {
         let url = self.url(&["api", "session", session_id, "sync"]);
         let body = serde_json::to_value(payload)
-            .map_err(|error| Error(format!("Invalid session payload: {error}")))?;
+            .map_err(|error| Error::Message(format!("Invalid session payload: {error}")))?;
         self.bytes("POST", url, Some(body), JSON_LIMIT).await?;
         Ok(())
     }
@@ -201,7 +203,7 @@ impl Client {
         let body: Option<Value> = payload
             .map(serde_json::to_value)
             .transpose()
-            .map_err(|error| Error(format!("Invalid session payload: {error}")))?;
+            .map_err(|error| Error::Message(format!("Invalid session payload: {error}")))?;
         self.bytes("POST", url, body, JSON_LIMIT).await?;
         Ok(())
     }
@@ -210,7 +212,7 @@ impl Client {
     pub(crate) async fn sync_local_session(&self, session: &LocalSessionPayload) -> Result<()> {
         let url = self.url(&["api", "session", "local"]);
         let body = serde_json::to_value(session)
-            .map_err(|error| Error(format!("Invalid local session payload: {error}")))?;
+            .map_err(|error| Error::Message(format!("Invalid local session payload: {error}")))?;
         self.bytes("POST", url, Some(body), JSON_LIMIT).await?;
         Ok(())
     }

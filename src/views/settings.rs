@@ -47,7 +47,11 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
         .child(body(crate::t!("settings.language_desc"), k))
         .child(
             SegmentedControl::new(
-                &[crate::t!("settings.language_system"), "English", "Deutsch"],
+                &[
+                    crate::t!("settings.language_system"),
+                    crate::t!("settings.language_en"),
+                    crate::t!("settings.language_de"),
+                ],
                 Some(s.language_mode.index()),
             )
             .label(crate::t!("settings.language"))
@@ -67,9 +71,12 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
                 .gap(6.0)
                 .flex_wrap()
                 .children(RATES.map(|rate| {
-                    chip(format!("{rate}×"), s.default_rate == rate, k, move |s| {
-                        s.set_default_rate(rate)
-                    })
+                    chip(
+                        super::player_controls::format_rate(rate),
+                        s.default_rate == rate,
+                        k,
+                        move |s| s.set_default_rate(rate),
+                    )
                 })),
         );
 

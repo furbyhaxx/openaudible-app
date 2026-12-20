@@ -452,9 +452,9 @@ pub fn format_timer_short(minutes: u32) -> String {
     let h = minutes / 60;
     let m = minutes % 60;
     match (h, m) {
-        (0, m) => format!("{m}m"),
-        (h, 0) => format!("{h}h"),
-        (h, m) => format!("{h}h{m:02}m"),
+        (0, m) => crate::tf!("time.short_m","m"=>m),
+        (h, 0) => crate::tf!("time.short_h","h"=>h),
+        (h, m) => crate::tf!("time.short_hm","h"=>h,"m"=>format_args!("{m:02}")),
     }
 }
 

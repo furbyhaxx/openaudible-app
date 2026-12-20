@@ -277,7 +277,9 @@ impl Client {
                 return Ok(shows);
             }
         }
-        Err(Error("This library exceeds the 10,000-item limit.".into()))
+        Err(Error::Message(
+            "This library exceeds the 10,000-item limit.".into(),
+        ))
     }
 
     pub async fn fetch_podcast_detail(&self, item_id: &str) -> Result<PodcastShow> {
@@ -511,10 +513,10 @@ impl Client {
 fn parse_feed_preview(resp: &Value, fallback_url: &str) -> Result<RssFeedPreview> {
     let podcast = resp
         .get("podcast")
-        .ok_or_else(|| Error("Unexpected Audiobookshelf podcast feed response.".into()))?;
+        .ok_or_else(|| Error::Message("Unexpected Audiobookshelf podcast feed response.".into()))?;
     let meta = podcast
         .get("metadata")
-        .ok_or_else(|| Error("Podcast feed is missing metadata.".into()))?;
+        .ok_or_else(|| Error::Message("Podcast feed is missing metadata.".into()))?;
     let str_field = |obj: &Value, key: &str| -> String {
         obj.get(key)
             .and_then(Value::as_str)

@@ -540,12 +540,7 @@ fn apply_detached_command(guard: &mut SharedAutoState, cmd: AutoCommand) {
 }
 
 fn format_rate_label(rate: f32) -> String {
-    let rounded = (rate * 100.0).round() / 100.0;
-    let formatted = if (rounded * 10.0).fract().abs() < 0.01 {
-        format!("{rounded:.1}")
-    } else {
-        format!("{rounded:.2}")
-    };
+    let formatted = crate::i18n::decimal(rate, 2);
     crate::tf!("auto.speed_label", "rate" => formatted)
 }
 

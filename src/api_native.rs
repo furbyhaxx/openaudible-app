@@ -81,7 +81,7 @@ pub(super) async fn request_raw(
         .as_ref()
         .is_some_and(|flag| flag.load(Ordering::Acquire))
     {
-        return Err(Error("Request cancelled.".into()));
+        return Err(Error::Message("Request cancelled.".into()));
     }
     let agent = if timeout_secs == 12 {
         AGENT
@@ -125,26 +125,24 @@ pub(super) async fn request_raw(
     };
     let request = request
         .body(send_body)
-        .map_err(|_| Error("Invalid Audiobookshelf request.".into()))?;
+        .map_err(|_| Error::Message("Invalid Audiobookshelf request.".into()))?;
     let mut response = agent.run(request).map_err(|err| {
         if cancel
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire))
         {
-            return Error("Request cancelled.".into());
+            return Error::Message("Request cancelled.".into());
         }
         match err {
             ureq::Error::StatusCode(status) => status_error(status),
-            _ => Error(
-                "Could not reach Audiobookshelf. Check the server address and connection.".into(),
-            ),
+            _ => Error::Offline,
         }
     })?;
     if cancel
         .as_ref()
         .is_some_and(|flag| flag.load(Ordering::Acquire))
     {
-        return Err(Error("Request cancelled.".into()));
+        return Err(Error::Message("Request cancelled.".into()));
     }
     let status = response.status().as_u16();
     let share_cookie = response
@@ -160,7 +158,7 @@ pub(super) async fn request_raw(
         .with_config()
         .limit(limit as u64)
         .read_to_vec()
-        .map_err(|_| Error("Could not read the Audiobookshelf response.".into()))?;
+        .map_err(|_| Error::InvalidResponse)?;
     Ok(super::RawResponse {
         status,
         share_cookie,

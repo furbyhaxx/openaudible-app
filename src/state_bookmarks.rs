@@ -71,25 +71,14 @@ enum FailureKind {
 }
 
 fn classify(error: &Error) -> FailureKind {
-    if *error == crate::api::status_error(404) {
-        return FailureKind::NotFound;
-    }
-    if *error == crate::api::status_error(400) {
-        return FailureKind::BadRequest;
-    }
-    let message = error.to_string();
-    if message.starts_with("Could not reach") {
-        FailureKind::Offline
-    } else if message.contains("rejected these credentials") {
-        FailureKind::Unauthorized
-    } else if message.starts_with("Unexpected Audiobookshelf response")
-        || message.contains("too large")
-        || message.starts_with("Could not read")
-        || message.starts_with("Bookmark ")
-    {
-        FailureKind::BadRequest
-    } else {
-        FailureKind::Transient
+    match error {
+        Error::Offline => FailureKind::Offline,
+        Error::Http(401 | 403) => FailureKind::Unauthorized,
+        Error::Http(404) => FailureKind::NotFound,
+        Error::Http(400) | Error::InvalidResponse | Error::InvalidAddress | Error::Message(_) => {
+            FailureKind::BadRequest
+        }
+        _ => FailureKind::Transient,
     }
 }
 

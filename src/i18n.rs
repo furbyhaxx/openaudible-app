@@ -36,6 +36,17 @@ impl LanguageMode {
     }
 }
 
+/// Formats a display value without changing storage or control identifiers.
+pub(crate) fn decimal(value: f32, places: usize) -> String {
+    let mut value = format!("{value:.places$}");
+    if I18N.find_locale("de") == Some(I18N.locale())
+        && let Some(i) = value.find('.')
+    {
+        value.replace_range(i..=i, ",");
+    }
+    value
+}
+
 /// Applies the user's language setting (or negotiates against OS/browser preferred languages).
 pub fn sync_locale(mode: LanguageMode, system_languages: &[String]) {
     let idx = match mode {

@@ -151,18 +151,11 @@ enum FailureKind {
 }
 
 fn classify(error: &Error) -> FailureKind {
-    let message = error.to_string();
-    if message.starts_with("Could not reach") {
-        FailureKind::Offline
-    } else if message.contains("rejected these credentials") {
-        FailureKind::Unauthorized
-    } else if message.starts_with("Unexpected Audiobookshelf response")
-        || message.contains("too large")
-        || message.starts_with("Could not read")
-    {
-        FailureKind::Invalid
-    } else {
-        FailureKind::Transient
+    match error {
+        Error::Offline => FailureKind::Offline,
+        Error::Http(401 | 403) => FailureKind::Unauthorized,
+        Error::InvalidResponse | Error::InvalidAddress => FailureKind::Invalid,
+        _ => FailureKind::Transient,
     }
 }
 
@@ -1446,22 +1439,12 @@ mod tests {
     #[test]
     fn failures_are_classified_from_the_real_errors() {
         use crate::api::status_error;
-        let parse = serde_json::from_slice::<u8>(b"{").unwrap_err();
         let cases = [
-            (
-                Error::from(
-                    "Could not reach Audiobookshelf. Check the server address and connection."
-                        .to_owned(),
-                ),
-                FailureKind::Offline,
-            ),
+            (Error::Offline, FailureKind::Offline),
             (status_error(401), FailureKind::Unauthorized),
             (status_error(403), FailureKind::Unauthorized),
             (status_error(503), FailureKind::Transient),
-            (
-                Error::from(format!("Unexpected Audiobookshelf response: {parse}")),
-                FailureKind::Invalid,
-            ),
+            (Error::InvalidResponse, FailureKind::Invalid),
         ];
         for (error, kind) in cases {
             assert_eq!(classify(&error), kind, "{error}");
@@ -1538,10 +1521,7 @@ mod tests {
         let id = book.id.clone();
         app.runtime_mut().update(move |s, tx| {
             s.progress.play = Some((id.clone(), None));
-            let offline = Error::from(
-                "Could not reach Audiobookshelf. Check the server address and connection."
-                    .to_owned(),
-            );
+            let offline = Error::Offline;
             s.checked(id, Err(offline), tx);
         });
         assert!(app.state().progress.failed[&book.id].is_some());

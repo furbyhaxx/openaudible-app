@@ -58,7 +58,7 @@ impl Client {
     /// Deletes the server bookmark at `(item_id, time)`. Returns HTTP 404 when absent.
     pub async fn delete_bookmark(&self, item_id: &str, time: f64) -> Result<()> {
         if !time.is_finite() || time < 0.0 {
-            return Err(Error(
+            return Err(Error::Message(
                 "Bookmark position must be a non-negative finite time.".into(),
             ));
         }
@@ -71,13 +71,13 @@ impl Client {
 
 fn validate_bookmark_args(time: f64, title: &str) -> Result<(f64, &str)> {
     if !time.is_finite() || time < 0.0 {
-        return Err(Error(
+        return Err(Error::Message(
             "Bookmark position must be a non-negative finite time.".into(),
         ));
     }
     let trimmed = title.trim();
     if trimmed.is_empty() {
-        return Err(Error("Bookmark title cannot be empty.".into()));
+        return Err(Error::Message("Bookmark title cannot be empty.".into()));
     }
     Ok((if time == 0.0 { 0.0 } else { time }, trimmed))
 }

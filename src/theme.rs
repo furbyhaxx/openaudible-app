@@ -8,6 +8,7 @@ use hobel_kit::Kit;
 
 use crate::State;
 use crate::model::Book;
+#[cfg(not(target_os = "android"))]
 use crate::state::ThemeMode;
 
 const MAX_TINT_CACHE: usize = 24;

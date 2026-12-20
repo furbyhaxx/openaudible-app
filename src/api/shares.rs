@@ -282,14 +282,14 @@ fn slug_from_feed_url(feed_url: &str) -> String {
 fn map_share_status_error(status: u16, conflict_msg: Option<&str>) -> Error {
     match status {
         401 => status_error(401),
-        403 => Error(crate::t!("shares.admin_required").into()),
+        403 => Error::Message(crate::t!("shares.admin_required").into()),
         404 => status_error(404),
-        409 => Error(
+        409 => Error::Message(
             conflict_msg
                 .unwrap_or_else(|| crate::t!("shares.slug_or_item_exists"))
                 .into(),
         ),
-        400 => Error(crate::t!("shares.invalid_request").into()),
+        400 => Error::Message(crate::t!("shares.invalid_request").into()),
         _ => status_error(status),
     }
 }
@@ -308,8 +308,7 @@ impl Client {
         if !(200..300).contains(&me_resp.status) {
             return Err(status_error(me_resp.status));
         }
-        let me: Me = serde_json::from_slice(&me_resp.bytes)
-            .map_err(|err| Error(format!("Unexpected Audiobookshelf response: {err}")))?;
+        let me: Me = serde_json::from_slice(&me_resp.bytes).map_err(|_| Error::InvalidResponse)?;
         let is_admin = matches!(me.user_type.as_str(), "root" | "admin");
 
         let mut url = self.url(&["api", "items", item_id]);
@@ -320,8 +319,8 @@ impl Client {
         if !(200..300).contains(&item_resp.status) {
             return Err(status_error(item_resp.status));
         }
-        let raw: ItemShareEnvelope = serde_json::from_slice(&item_resp.bytes)
-            .map_err(|err| Error(format!("Unexpected Audiobookshelf response: {err}")))?;
+        let raw: ItemShareEnvelope =
+            serde_json::from_slice(&item_resp.bytes).map_err(|_| Error::InvalidResponse)?;
         let mut info = ItemShareInfo {
             media_item_id: raw.media.id,
             public_share: raw
@@ -344,7 +343,7 @@ impl Client {
     ) -> Result<PublicShare> {
         let clean = sanitize_slug(slug);
         if clean.is_empty() {
-            return Err(Error(crate::t!("shares.invalid_slug").into()));
+            return Err(Error::Message(crate::t!("shares.invalid_slug").into()));
         }
         let body = json!({
             "slug": clean,
@@ -365,8 +364,8 @@ impl Client {
             let msg = std::str::from_utf8(&resp.bytes).ok().map(str::trim);
             return Err(map_share_status_error(resp.status, msg));
         }
-        let raw: RawShare = serde_json::from_slice(&resp.bytes)
-            .map_err(|err| Error(format!("Unexpected Audiobookshelf response: {err}")))?;
+        let raw: RawShare =
+            serde_json::from_slice(&resp.bytes).map_err(|_| Error::InvalidResponse)?;
         Ok(raw.into_public(&self.base))
     }
 
@@ -395,7 +394,7 @@ impl Client {
     ) -> Result<ItemRssFeed> {
         let clean = sanitize_slug(slug);
         if clean.is_empty() {
-            return Err(Error(crate::t!("shares.invalid_slug").into()));
+            return Err(Error::Message(crate::t!("shares.invalid_slug").into()));
         }
         let server_address = self.base.as_str().trim_end_matches('/');
         let body = json!({
@@ -421,8 +420,8 @@ impl Client {
         struct Envelope {
             feed: RawFeed,
         }
-        let parsed: Envelope = serde_json::from_slice(&resp.bytes)
-            .map_err(|err| Error(format!("Unexpected Audiobookshelf response: {err}")))?;
+        let parsed: Envelope =
+            serde_json::from_slice(&resp.bytes).map_err(|_| Error::InvalidResponse)?;
         Ok(parsed.feed.into_item_feed(&self.base))
     }
 
@@ -452,18 +451,18 @@ pub(crate) async fn fetch_public_share(
     {
         let mut segs = url
             .path_segments_mut()
-            .map_err(|_| Error("Invalid public share URL.".into()))?;
+            .map_err(|_| Error::Message("Invalid public share URL.".into()))?;
         segs.pop_if_empty().extend(["public", "share", slug]);
     }
     let resp = Client::public_request("GET", url, None, None, JSON_LIMIT).await?;
     if resp.status == 404 {
-        return Err(Error(crate::t!("shares.share_unavailable").into()));
+        return Err(Error::Message(crate::t!("shares.share_unavailable").into()));
     }
     if !(200..300).contains(&resp.status) {
         return Err(status_error(resp.status));
     }
-    let raw: RawPublicShareResponse = serde_json::from_slice(&resp.bytes)
-        .map_err(|err| Error(format!("Unexpected Audiobookshelf response: {err}")))?;
+    let raw: RawPublicShareResponse =
+        serde_json::from_slice(&resp.bytes).map_err(|_| Error::InvalidResponse)?;
     let share = PublicShare {
         id: raw.id,
         media_item_id: raw.media_item_id,
@@ -473,16 +472,18 @@ pub(crate) async fn fetch_public_share(
         is_downloadable: raw.is_downloadable,
     };
     if share.is_expired(now_ms()) {
-        return Err(Error(crate::t!("shares.share_unavailable").into()));
+        return Err(Error::Message(crate::t!("shares.share_unavailable").into()));
     }
     let session = raw
         .playback_session
-        .ok_or_else(|| Error(crate::t!("shares.share_unavailable").into()))?;
+        .ok_or_else(|| Error::Message(crate::t!("shares.share_unavailable").into()))?;
     let mut tracks = Vec::with_capacity(session.audio_tracks.len());
     for tr in session.audio_tracks {
         let track_url = join_base(server_base, &tr.content_url)
             .filter(|u| url_has_no_secret(u.as_str()))
-            .ok_or_else(|| Error("Audiobookshelf returned an invalid public stream URL.".into()))?;
+            .ok_or_else(|| {
+                Error::Message("Audiobookshelf returned an invalid public stream URL.".into())
+            })?;
         tracks.push(AudioTrack {
             content_url: track_url.into(),
             duration: tr.duration,
@@ -491,7 +492,7 @@ pub(crate) async fn fetch_public_share(
         });
     }
     if tracks.is_empty() {
-        return Err(Error(crate::t!("shares.no_audio").into()));
+        return Err(Error::Message(crate::t!("shares.no_audio").into()));
     }
     tracks.sort_by(|a, b| a.start_offset.total_cmp(&b.start_offset));
     let total_duration = tracks.last().map_or(session.duration, |t| {
@@ -555,13 +556,13 @@ pub(crate) async fn fetch_public_share(
 pub(crate) async fn fetch_rss_feed(feed_url: &Url) -> Result<RssFeedPlayback> {
     let resp = Client::public_request("GET", feed_url.clone(), None, None, JSON_LIMIT).await?;
     if resp.status == 404 {
-        return Err(Error(crate::t!("shares.rss_unavailable").into()));
+        return Err(Error::Message(crate::t!("shares.rss_unavailable").into()));
     }
     if !(200..300).contains(&resp.status) {
         return Err(status_error(resp.status));
     }
     let xml = std::str::from_utf8(&resp.bytes)
-        .map_err(|_| Error(crate::t!("shares.rss_invalid").into()))?;
+        .map_err(|_| Error::Message(crate::t!("shares.rss_invalid").into()))?;
     parse_rss_feed_xml(xml, feed_url.as_str())
 }
 
@@ -581,7 +582,7 @@ pub(crate) async fn fetch_public_bytes(
 /// Parses an RSS 2.0 XML feed into playable audio tracks and book metadata without auth.
 pub fn parse_rss_feed_xml(xml: &str, feed_url: &str) -> Result<RssFeedPlayback> {
     let channel = extract_tag_inner(xml, "channel")
-        .ok_or_else(|| Error(crate::t!("shares.rss_invalid").into()))?;
+        .ok_or_else(|| Error::Message(crate::t!("shares.rss_invalid").into()))?;
     let first_item_idx = channel.find("<item").unwrap_or(channel.len());
     let channel_head = &channel[..first_item_idx];
 
@@ -664,7 +665,7 @@ pub fn parse_rss_feed_xml(xml: &str, feed_url: &str) -> Result<RssFeedPlayback> 
         idx += 1;
     }
     if tracks.is_empty() {
-        return Err(Error(crate::t!("shares.no_audio").into()));
+        return Err(Error::Message(crate::t!("shares.no_audio").into()));
     }
     if chapters.len() == 1 {
         chapters.clear();

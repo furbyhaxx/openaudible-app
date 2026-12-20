@@ -83,11 +83,28 @@ const JSON_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const COVER_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
-pub struct Error(String);
+pub enum Error {
+    Http(u16),
+    Offline,
+    InvalidAddress,
+    InvalidResponse,
+    Message(String),
+}
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(match self {
+            Self::Http(401 | 403) => crate::t!("error.credentials"),
+            Self::Http(404) => crate::t!("error.not_found"),
+            Self::Http(status) => {
+                return f.write_str(&crate::tf!("error.http", "status" => status));
+            }
+            Self::Offline if cfg!(target_arch = "wasm32") => crate::t!("error.cors"),
+            Self::Offline => crate::t!("error.connection"),
+            Self::InvalidAddress => crate::t!("error.address"),
+            Self::InvalidResponse => crate::t!("error.response"),
+            Self::Message(message) => message,
+        })
     }
 }
 
@@ -95,7 +112,7 @@ impl std::error::Error for Error {}
 
 impl From<String> for Error {
     fn from(message: String) -> Self {
-        Self(message)
+        Self::Message(message)
     }
 }
 
@@ -248,24 +265,21 @@ impl Client {
             .token
             .clone()
             .filter(|t| !t.is_empty())
-            .ok_or_else(|| Error("Audiobookshelf did not return a login token.".into()))?;
+            .ok_or_else(|| Error::Message("Audiobookshelf did not return a login token.".into()))?;
         Ok(self.account(response.user, token))
     }
 
     /// Verifies an API key against the configured server and uses its owner as the account.
     pub async fn login_with_key(mut self, key: String) -> Result<Account> {
         if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(Error(crate::t!("onboarding.invalid_key").into()));
+            return Err(Error::Message(crate::t!("onboarding.invalid_key").into()));
         }
         self.token = Some(key);
         self.authorize().await
     }
 
     pub async fn authorize(&self) -> Result<Account> {
-        let token = self
-            .token
-            .clone()
-            .ok_or_else(|| Error("Sign in first.".into()))?;
+        let token = self.token.clone().ok_or_else(|| Error::Http(401))?;
         let response: UserResponse = self
             .json("POST", self.url(&["api", "authorize"]), None)
             .await?;
@@ -304,7 +318,9 @@ impl Client {
                 return Ok(books);
             }
         }
-        Err(Error("This library exceeds the 10,000-item limit.".into()))
+        Err(Error::Message(
+            "This library exceeds the 10,000-item limit.".into(),
+        ))
     }
 
     async fn enrich_library_facets(&self, library_id: &str, books: &mut [Book]) {
@@ -560,14 +576,14 @@ impl Client {
     pub(crate) fn media_url(&self, path: &str) -> Result<Url> {
         let path = path.strip_prefix('/').unwrap_or(path);
         if !path.starts_with("api/") {
-            return Err(Error(
+            return Err(Error::Message(
                 "Audiobookshelf returned an invalid stream URL.".into(),
             ));
         }
         let url = self
             .base
             .join(path)
-            .map_err(|_| Error("Audiobookshelf returned an invalid stream URL.".into()))?;
+            .map_err(|_| Error::Message(crate::t!("error.stream_url").into()))?;
         if url.origin() != self.base.origin()
             || !url
                 .path()
@@ -576,7 +592,7 @@ impl Client {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(Error(
+            return Err(Error::Message(
                 "Audiobookshelf returned an invalid stream URL.".into(),
             ));
         }
@@ -598,10 +614,7 @@ impl Client {
         let url = self.media_url(path)?;
         #[cfg(target_arch = "wasm32")]
         {
-            let token = self
-                .token
-                .as_deref()
-                .ok_or_else(|| Error("Sign in first.".into()))?;
+            let token = self.token.as_deref().ok_or_else(|| Error::Http(401))?;
             Ok(Stream {
                 url: transport::authorize_media(&self.base, token, &url)?,
             })
@@ -611,9 +624,7 @@ impl Client {
             url: url.into(),
             authorization: format!(
                 "Bearer {}",
-                self.token
-                    .as_deref()
-                    .ok_or_else(|| Error("Sign in first.".into()))?
+                self.token.as_deref().ok_or_else(|| Error::Http(401))?
             ),
         })
     }
@@ -649,8 +660,7 @@ impl Client {
         body: Option<Value>,
     ) -> Result<T> {
         let bytes = self.bytes(method, url, body, JSON_LIMIT).await?;
-        serde_json::from_slice(&bytes)
-            .map_err(|error| Error(format!("Unexpected Audiobookshelf response: {error}")))
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
     }
 
     async fn bytes(
@@ -730,21 +740,15 @@ impl Client {
 }
 
 fn invalid_server() -> Error {
-    Error("Enter a full HTTP or HTTPS server address without a username, password or query.".into())
+    Error::InvalidAddress
 }
 
 pub(crate) fn no_libraries() -> Error {
-    Error(crate::t!("onboarding.no_supported_libraries").into())
+    Error::Message(crate::t!("onboarding.no_supported_libraries").into())
 }
 
 pub(crate) fn status_error(status: u16) -> Error {
-    match status {
-        401 | 403 => {
-            Error("Audiobookshelf rejected these credentials or the session has expired.".into())
-        }
-        404 => Error("This resource was not found on the Audiobookshelf server.".into()),
-        _ => Error(format!("Audiobookshelf returned HTTP {status}.")),
-    }
+    Error::Http(status)
 }
 
 #[derive(Deserialize)]
