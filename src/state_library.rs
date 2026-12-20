@@ -94,6 +94,9 @@ impl State {
     }
 
     pub fn play_next(&mut self, id: String, tx: &mut Tx) {
+        if self.book(&id).is_some_and(|b| b.ebook_only) {
+            return;
+        }
         self.queue.retain(|q| q != &id);
         self.queue.insert(0, id);
         self.active_dialog = None;
@@ -104,6 +107,9 @@ impl State {
     pub fn add_to_queue(&mut self, ids: Vec<String>, tx: &mut Tx) {
         let mut added = 0usize;
         for id in ids {
+            if self.book(&id).is_some_and(|b| b.ebook_only) {
+                continue;
+            }
             if !self.queue.contains(&id) {
                 self.queue.push(id);
                 added += 1;

@@ -18,6 +18,9 @@ pub struct Book {
     pub year: String,
     /// Book language from explicit metadata, or empty when unknown.
     pub language: String,
+    /// Server item with text but no playable audio tracks.
+    #[serde(default)]
+    pub ebook_only: bool,
     pub duration: f64,
     pub has_cover: bool,
     pub chapter_count: usize,

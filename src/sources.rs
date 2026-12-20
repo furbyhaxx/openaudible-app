@@ -176,6 +176,7 @@ pub fn book_from_scanned(
         position,
         finished,
         added_at: scanned.added_at,
+        ebook_only: false,
         last_listened_at: progress.map_or(0, |p| p.updated_at),
     }
 }

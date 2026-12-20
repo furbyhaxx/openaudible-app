@@ -111,12 +111,19 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
     let actions_stack = col()
         .w_full()
         .gap(10.0)
-        .child(play_btn)
+        .children((!book.ebook_only).then_some(play_btn))
         .children(download_btn)
         .child(library_btn);
 
     let mut sub_meta = Vec::new();
-    sub_meta.push(crate::t!("book.audiobook").to_string());
+    sub_meta.push(
+        if book.ebook_only {
+            crate::t!("book.ebook_only")
+        } else {
+            crate::t!("book.audiobook")
+        }
+        .to_string(),
+    );
     if book.duration > 0.0 {
         sub_meta.push(fmt_duration_short(book.duration));
     }

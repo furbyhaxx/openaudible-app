@@ -238,32 +238,35 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
             move |s, _| s.open_author(author_nav.clone()),
         ));
     }
-    items = items
-        .child(menu_row(
-            "bm-play-next",
-            crate::t!("dialog.play_next"),
-            &hobel_icons::LIST_ORDERED,
-            k,
-            move |s, tx| s.play_next(id_next.clone(), tx),
-        ))
-        .child(menu_row(
-            "bm-queue",
-            if in_queue {
-                crate::t!("dialog.remove_up_next")
-            } else {
-                crate::t!("dialog.add_to_queue")
-            },
-            &hobel_icons::LIST_MUSIC,
-            k,
-            move |s, tx| {
+    if !book.ebook_only {
+        items = items
+            .child(menu_row(
+                "bm-play-next",
+                crate::t!("dialog.play_next"),
+                &hobel_icons::LIST_ORDERED,
+                k,
+                move |s, tx| s.play_next(id_next.clone(), tx),
+            ))
+            .child(menu_row(
+                "bm-queue",
                 if in_queue {
-                    s.remove_from_queue(&id_queue, tx);
-                    s.active_dialog = None;
+                    crate::t!("dialog.remove_up_next")
                 } else {
-                    s.add_to_queue(vec![id_queue.clone()], tx);
-                }
-            },
-        ))
+                    crate::t!("dialog.add_to_queue")
+                },
+                &hobel_icons::LIST_MUSIC,
+                k,
+                move |s, tx| {
+                    if in_queue {
+                        s.remove_from_queue(&id_queue, tx);
+                        s.active_dialog = None;
+                    } else {
+                        s.add_to_queue(vec![id_queue.clone()], tx);
+                    }
+                },
+            ));
+    }
+    items = items
         .child(menu_row(
             "bm-fav",
             if fav {

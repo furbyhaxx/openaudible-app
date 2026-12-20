@@ -110,6 +110,7 @@ pub struct OnboardingState {
     pub server_url: TextEdit,
     pub username: TextEdit,
     pub password: TextEdit,
+    pub use_key: bool,
     pub seq: u64,
     /// The server source being signed in again, when the form edits an existing connection.
     pub reconnect: Option<String>,
@@ -133,6 +134,7 @@ impl Default for OnboardingState {
             server_name: TextEdit::new(""),
             server_url: TextEdit::new(crate::api::dev_server()),
             username: TextEdit::new(crate::api::dev_username()),
+            use_key: false,
             password: TextEdit::new("").secure(),
             seq: 0,
             reconnect: None,
@@ -334,6 +336,8 @@ impl State {
         o.status_msg = None;
         o.error = None;
         o.picked_folder = None;
+        o.use_key = false;
+        o.password = TextEdit::new("").secure();
         o.libraries = None;
     }
 
@@ -638,15 +642,28 @@ impl State {
         }
     }
 
+    pub fn switch_login_method(&mut self) {
+        if self.onboarding.busy {
+            return;
+        }
+        self.onboarding.use_key = !self.onboarding.use_key;
+        self.onboarding.password = TextEdit::new("").secure();
+        self.onboarding.error = None;
+    }
+
     pub fn submit_server_source(&mut self, tx: &mut Tx) {
         if self.onboarding.busy {
             return;
         }
         let server = self.onboarding.server_url.text.trim().to_owned();
-        let username = self.onboarding.username.text.trim().to_owned();
+        let username =
+            (!self.onboarding.use_key).then(|| self.onboarding.username.text.trim().to_owned());
         let password = self.onboarding.password.text.clone();
         let typed_name = self.onboarding.server_name.text.trim().to_owned();
-        if server.is_empty() || username.is_empty() || password.is_empty() {
+        if server.is_empty()
+            || username.as_ref().is_some_and(String::is_empty)
+            || password.is_empty()
+        {
             self.onboarding.error = Some(crate::t!("toast.enter_server_fields").into());
             return;
         }
@@ -782,7 +799,10 @@ impl State {
         };
         let taken: Vec<bool> = libraries
             .iter()
-            .map(|library| self.library_taken(&session, &library.id, existing.as_deref()))
+            .map(|library| {
+                library.media_type != "book"
+                    || self.library_taken(&session, &library.id, existing.as_deref())
+            })
             .collect();
         if existing.is_none() && taken.iter().all(|t| *t) {
             self.onboarding.error = Some(crate::t!("settings.libraries_all_taken").into());
@@ -1118,13 +1138,15 @@ enum SignIn {
 /// `remembered` is `Some` when an existing source signs in again; it holds that source's library.
 async fn sign_in(
     server: String,
-    username: String,
+    username: Option<String>,
     password: String,
     remembered: Option<Option<String>>,
 ) -> Result<SignIn, Error> {
     let (account, mut libraries) = login_and_list_libraries(server, username, password).await?;
     let decided = match remembered {
-        Some(Some(id)) => libraries.iter().position(|library| library.id == id),
+        Some(Some(id)) => libraries
+            .iter()
+            .position(|library| library.id == id && library.media_type == "book"),
         _ => (libraries.len() == 1).then_some(0),
     };
     match decided {
@@ -1181,6 +1203,30 @@ mod tests {
             name: name.into(),
             media_type: "book".into(),
         }
+    }
+
+    #[test]
+    fn switching_credentials_drops_the_secret_and_podcasts_cannot_be_selected() {
+        let mut s = State::default();
+        s.open_add_server_wizard(false);
+        s.onboarding.password = TextEdit::new("private").secure();
+        s.switch_login_method();
+        assert!(s.onboarding.use_key && s.onboarding.password.text.is_empty());
+        let mut podcast = library("p", "Podcasts");
+        podcast.media_type = "podcast".into();
+        s.offer_libraries(
+            LibraryPurpose::NewServer,
+            "QA".into(),
+            session("https://example.org", "listener"),
+            vec![podcast, library("a", "Books")],
+        );
+        s.toggle_library(0);
+        s.toggle_library(1);
+        let picked = s.onboarding.libraries.as_ref().unwrap().picked();
+        assert_eq!(
+            picked.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+            ["a"]
+        );
     }
 
     fn server_source(id: &str, library_id: &str) -> ServerSourceConfig {

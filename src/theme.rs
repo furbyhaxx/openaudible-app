@@ -186,6 +186,7 @@ fn solid_surfaces() -> bool {
     SOLID_SURFACES.get()
 }
 
+#[cfg(not(target_os = "android"))]
 /// The native window scheme for a theme choice.
 pub fn window_scheme(mode: ThemeMode) -> hobel::ColorScheme {
     match mode {

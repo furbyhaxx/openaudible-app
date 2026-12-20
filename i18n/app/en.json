@@ -1,4 +1,12 @@
 {
+  "book.ebook_only": "Ebook only · reading unavailable",
+  "onboarding.web_subtitle": "Connect to an Audiobookshelf server to stream your library.",
+  "onboarding.api_key": "API key",
+  "onboarding.use_key": "Use an API key",
+  "onboarding.use_password": "Use a password",
+  "onboarding.invalid_key": "Enter a valid API key.",
+  "onboarding.no_audio": "No audiobook libraries are available. Podcast libraries are not supported.",
+  "onboarding.no_podcast": "Podcast library · not supported",
   "app.name": "OpenAudible",
   "app.navigation": "OpenAudible navigation",
   "app.demo": "Demo",

@@ -51,7 +51,11 @@ fn render_welcome(s: &State, k: &Kit, compact: bool) -> El {
     form = form
         .child(hero_header(
             crate::t!("app.name"),
-            crate::t!("onboarding.welcome_subtitle"),
+            if web {
+                crate::t!("onboarding.web_subtitle")
+            } else {
+                crate::t!("onboarding.welcome_subtitle")
+            },
             k,
             compact,
         ))
@@ -267,6 +271,12 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
 
 fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
     let reconnecting = s.onboarding.reconnect.is_some();
+    let key = s.onboarding.use_key;
+    let secret = if key {
+        crate::t!("onboarding.api_key")
+    } else {
+        crate::t!("onboarding.password")
+    };
     let busy = s.onboarding.busy;
     let locked = busy || reconnecting;
     let gap = if compact { 8.0 } else { 12.0 };
@@ -320,23 +330,25 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     |s| &mut s.onboarding.server_url,
                     None,
                 ))
-                .child(form_field(
-                    &s.onboarding.username,
-                    crate::t!("onboarding.username"),
-                    crate::t!("onboarding.username"),
-                    "username",
-                    Some(Autofill::Username),
-                    locked,
-                    k,
-                    |s| &mut s.onboarding.username,
-                    None,
-                ))
+                .children((!key).then(|| {
+                    form_field(
+                        &s.onboarding.username,
+                        crate::t!("onboarding.username"),
+                        crate::t!("onboarding.username"),
+                        "username",
+                        Some(Autofill::Username),
+                        locked,
+                        k,
+                        |s| &mut s.onboarding.username,
+                        None,
+                    )
+                }))
                 .child(form_field(
                     &s.onboarding.password,
-                    crate::t!("onboarding.password"),
-                    crate::t!("onboarding.password"),
-                    "password",
-                    Some(Autofill::CurrentPassword),
+                    secret,
+                    secret,
+                    if key { "api-key" } else { "password" },
+                    (!key).then_some(Autofill::CurrentPassword),
                     busy,
                     k,
                     |s| &mut s.onboarding.password,
@@ -360,6 +372,19 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     k,
                     State::submit_server_source,
                 ))
+                .children((!busy).then(|| {
+                    secondary_btn(
+                        "login-method",
+                        if key {
+                            crate::t!("onboarding.use_password")
+                        } else {
+                            crate::t!("onboarding.use_key")
+                        },
+                        &hobel_icons::USER,
+                        k,
+                        State::switch_login_method,
+                    )
+                }))
                 .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k))),
         )
 }
@@ -406,7 +431,13 @@ fn render_libraries(s: &State, k: &Kit, compact: bool) -> El {
     let offered = choice.libraries.iter().enumerate().map(|(index, library)| {
         let taken = choice.taken[index];
         let selected = choice.selected[index];
-        let note = taken.then(|| crate::t!("onboarding.library_taken").to_owned());
+        let note = taken.then(|| {
+            if library.media_type == "book" {
+                crate::t!("onboarding.library_taken").to_owned()
+            } else {
+                crate::t!("onboarding.no_podcast").to_owned()
+            }
+        });
         (
             index,
             library.id.as_str(),

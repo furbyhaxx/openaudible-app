@@ -17,6 +17,40 @@ use open_audible::state::shortcuts::play_link;
 use open_audible::state::{ActiveDialog, OnboardingStep, PlayerPanel};
 use open_audible::{State, spec};
 
+#[test]
+fn scoped_api_key_uses_the_server_identity_and_rejects_invalid_credentials() {
+    let Ok(key) = std::env::var("OPENAUDIBLE_TEST_API_KEY") else {
+        return;
+    };
+    let server = std::env::var("OPENAUDIBLE_TEST_SERVER").unwrap();
+    pollster::block_on(async {
+        let account = Client::new(&server)
+            .unwrap()
+            .login_with_key(key)
+            .await
+            .unwrap();
+        assert_eq!(
+            account.session.username,
+            std::env::var("OPENAUDIBLE_TEST_KEY_OWNER").unwrap()
+        );
+        assert!(
+            !Client::authorized(&account.session)
+                .unwrap()
+                .fetch_libraries()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            Client::new(&server)
+                .unwrap()
+                .login_with_key("invalid".into())
+                .await
+                .is_err()
+        );
+    });
+}
+
 fn phone(scene: &str) -> TestApp<State> {
     let mut state = State::default();
     state.scene(scene);
@@ -1108,6 +1142,7 @@ fn large_series_collection_virtualizes_and_never_evicts_visible_covers() {
             position: 0.0,
             finished: false,
             added_at: 1000 - i as u64,
+            ebook_only: false,
             last_listened_at: 0,
         });
     }

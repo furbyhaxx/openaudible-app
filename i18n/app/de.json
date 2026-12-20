@@ -1,4 +1,12 @@
 {
+  "book.ebook_only": "Nur E-Book · Lesen nicht verfügbar",
+  "onboarding.web_subtitle": "Verbinde dich mit Audiobookshelf, um deine Hörbücher zu streamen.",
+  "onboarding.api_key": "API-Schlüssel",
+  "onboarding.use_key": "API-Schlüssel verwenden",
+  "onboarding.use_password": "Passwort verwenden",
+  "onboarding.invalid_key": "Gib einen gültigen API-Schlüssel ein.",
+  "onboarding.no_audio": "Keine Hörbuchbibliotheken verfügbar. Podcasts werden nicht unterstützt.",
+  "onboarding.no_podcast": "Podcast-Bibliothek · nicht unterstützt",
   "app.name": "OpenAudible",
   "app.navigation": "OpenAudible-Navigation",
   "app.demo": "Demo",

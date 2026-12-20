@@ -849,10 +849,14 @@ impl State {
 /// Signs in and lists the audiobook libraries the account can use.
 pub(crate) async fn login_and_list_libraries(
     server: String,
-    username: String,
+    username: Option<String>,
     password: String,
 ) -> Result<(Account, Vec<Library>), Error> {
-    let account = Client::new(&server)?.login(&username, &password).await?;
+    let client = Client::new(&server)?;
+    let account = match username {
+        Some(username) => client.login(&username, &password).await?,
+        None => client.login_with_key(password).await?,
+    };
     let libraries = book_libraries(&Client::authorized(&account.session)?).await?;
     Ok((account, libraries))
 }
@@ -879,6 +883,7 @@ pub(crate) async fn fetch_server_catalog(
     let client = Client::authorized(&session)?;
     let account = client.authorize().await?;
     let mut libraries = book_libraries(&client).await?;
+    libraries.retain(|l| l.media_type == "book");
     let library = match library_id {
         Some(wanted) => libraries
             .iter()
@@ -895,13 +900,8 @@ pub(crate) async fn fetch_server_catalog(
 }
 
 async fn book_libraries(client: &Client) -> Result<Vec<Library>, Error> {
-    let libraries: Vec<Library> = client
-        .fetch_libraries()
-        .await?
-        .into_iter()
-        .filter(|library| library.media_type == "book")
-        .collect();
-    if libraries.is_empty() {
+    let libraries = client.fetch_libraries().await?;
+    if !libraries.iter().any(|l| l.media_type == "book") {
         return Err(crate::api::no_libraries());
     }
     Ok(libraries)

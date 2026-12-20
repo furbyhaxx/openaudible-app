@@ -321,6 +321,10 @@ impl State {
     }
 
     pub(super) fn play_checked(&mut self, id: &str, at: Option<f64>, tx: &mut Tx) {
+        if self.book(id).is_some_and(|b| b.ebook_only) {
+            self.toast(crate::t!("book.ebook_only"), tx);
+            return;
+        }
         if self.queue_expired(tx.clock()) {
             return;
         }

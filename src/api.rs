@@ -193,6 +193,15 @@ impl Client {
         Ok(self.account(response.user, token))
     }
 
+    /// Verifies an API key against the configured server and uses its owner as the account.
+    pub async fn login_with_key(mut self, key: String) -> Result<Account> {
+        if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(Error(crate::t!("onboarding.invalid_key").into()));
+        }
+        self.token = Some(key);
+        self.authorize().await
+    }
+
     pub async fn authorize(&self) -> Result<Account> {
         let token = self
             .token
@@ -466,7 +475,7 @@ fn invalid_server() -> Error {
 }
 
 pub(crate) fn no_libraries() -> Error {
-    Error("This account has no audiobook libraries.".into())
+    Error(crate::t!("onboarding.no_audio").into())
 }
 
 pub(crate) fn status_error(status: u16) -> Error {
@@ -530,6 +539,9 @@ impl Item {
             duration,
             cover_path,
             num_chapters,
+            num_audio_files,
+            num_tracks,
+            ebook_file,
             mut chapters,
         } = self.media;
         let duration = duration.unwrap_or(0.0).max(0.0);
@@ -558,6 +570,10 @@ impl Item {
             genres: metadata.genres,
             year: metadata.published_year.unwrap_or_default(),
             language: metadata.language.unwrap_or_default(),
+            ebook_only: num_tracks.or(num_audio_files) == Some(0)
+                || (ebook_file.is_some()
+                    && num_tracks.or(num_audio_files).unwrap_or(0) == 0
+                    && duration == 0.0),
             duration,
             has_cover: cover_path.is_some_and(|path| !path.is_empty()),
             chapter_count: num_chapters.unwrap_or(chapters.len()),
@@ -574,11 +590,25 @@ impl Item {
 #[serde(rename_all = "camelCase")]
 struct Media {
     metadata: Metadata,
+    num_audio_files: Option<usize>,
+    num_tracks: Option<usize>,
+    ebook_file: Option<serde::de::IgnoredAny>,
     duration: Option<f64>,
     cover_path: Option<String>,
     num_chapters: Option<usize>,
     #[serde(default)]
     chapters: Vec<Chapter>,
+}
+#[cfg(test)]
+#[test]
+fn ebook_only_and_companion_text_are_distinct_even_without_duration() {
+    for (tracks, ebook_only) in [(0, true), (1, false)] {
+        let item: Item = serde_json::from_value(json!({"id":"text", "media": {
+            "metadata": {}, "ebookFile": {"format": "epub"}, "numTracks": tracks
+        }}))
+        .unwrap();
+        assert_eq!(item.into_book().ebook_only, ebook_only);
+    }
 }
 
 #[derive(Deserialize)]

@@ -8,6 +8,8 @@ cargo run -- --scene home
 
 Run `cargo run` to sign in to a server. Open a book to read its synopsis or jump to a chapter. Select the mini-player to change playback speed, set a sleep timer, or bookmark your place. With a keyboard, Space plays or pauses and the Left and Right arrows skip back and forward.
 
+To connect with an Audiobookshelf API key, choose **Use an API key** on the server form. Enter the server address and the key. The server identifies the account. Switching back to a password clears the key.
+
 Use an audiobook library. Podcast playback and ebook reading are not supported yet. Demo playback uses a simulated clock, without audio. Choose **Leave demo** in Profile to return to your library.
 
 On Android, use the media notification to pause or resume. The app pauses when Android reports an audio route disconnect. Secure-lock playback and physical headset disconnects still need device verification.

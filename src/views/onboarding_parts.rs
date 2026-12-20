@@ -231,6 +231,9 @@ pub(super) fn form_field(
         .label(label)
         .reveal_caret_on_focus(true)
         .disabled(disabled);
+    if key == "api-key" {
+        editor = editor.secure();
+    }
     if let Some(hint) = autofill {
         editor = match hint {
             Autofill::CurrentPassword => editor.secure(),

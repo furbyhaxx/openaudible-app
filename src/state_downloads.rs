@@ -79,7 +79,7 @@ impl State {
         let downloads = &self.downloads;
         let server = self
             .book(id)
-            .is_some_and(|b| b.source_kind == SourceKind::Server);
+            .is_some_and(|b| b.source_kind == SourceKind::Server && !b.ebook_only);
         if !server || !downloads.store.enabled() {
             return DownloadStatus::Unavailable;
         }
@@ -115,6 +115,9 @@ impl State {
         let Some(mut book) = self.book(&id).cloned() else {
             return;
         };
+        if book.ebook_only {
+            return;
+        }
         let (Some(remote_id), Some(client), Some(handle)) = (
             book.remote_id.clone(),
             self.client_for(&book.source_id),
