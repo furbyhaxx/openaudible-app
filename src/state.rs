@@ -20,6 +20,15 @@ use crate::sources::{LocalProgress, ServerSourceConfig, SourceStatus};
 
 #[path = "state_admin.rs"]
 pub mod admin;
+#[cfg(any(test, target_os = "android"))]
+#[path = "state_android_auto.rs"]
+pub mod android_auto;
+#[cfg(target_os = "android")]
+#[path = "state_android_auto_jni.rs"]
+mod android_auto_jni;
+#[path = "state_podcasts.rs"]
+mod podcasts;
+pub use podcasts::{PodcastState, SubscribePodcastState};
 #[path = "state_bookmarks.rs"]
 mod bookmarks;
 #[path = "state_browse.rs"]
@@ -38,8 +47,15 @@ mod network;
 mod onboarding;
 #[path = "state_progress.rs"]
 mod progress;
+#[path = "state_remote_lists.rs"]
+mod remote_lists;
 #[path = "state_sessions.rs"]
 mod sessions;
+pub use remote_lists::{
+    RemoteList, RemoteListConflict, RemoteListDialog, RemoteListItem, RemoteListKind,
+    RemoteListsState,
+};
+
 pub use events::EventStatus;
 #[path = "state_shares.rs"]
 mod shares;
@@ -142,6 +158,7 @@ pub struct State {
     before_demo: Option<Box<storage::Settings>>,
     pub favorites: Vec<String>,
     pub custom_lists: Vec<CustomList>,
+    pub remote_lists: RemoteListsState,
     pub stats: ListeningStats,
     pub active_dialog: Option<ActiveDialog>,
     pub list_name_input: TextEdit,
@@ -219,6 +236,7 @@ pub struct State {
     demo_scene: bool,
     storage: storage::Storage,
     progress: progress::ProgressSync,
+    pub podcasts: podcasts::PodcastState,
     sessions: sessions::SessionSync,
     events: events::EventSync,
     bookmark_sync: bookmarks::BookmarkSync,
@@ -270,6 +288,7 @@ impl Default for State {
             before_demo: None,
             favorites: Vec::new(),
             custom_lists: Vec::new(),
+            remote_lists: RemoteListsState::default(),
             stats: ListeningStats::default(),
             active_dialog: None,
             list_name_input: TextEdit::new(""),
@@ -344,6 +363,7 @@ impl Default for State {
             demo_scene: false,
             storage: storage::Storage::default(),
             progress: progress::ProgressSync::default(),
+            podcasts: podcasts::PodcastState::default(),
             sessions: sessions::SessionSync::default(),
             events: events::EventSync::default(),
             bookmark_sync: bookmarks::BookmarkSync::default(),
@@ -388,6 +408,8 @@ impl State {
         self.player.sync_clock();
         self.finish_sessions_on_close();
         self.apply_update_on_close();
+        #[cfg(target_os = "android")]
+        android_auto::detach_app();
     }
 
     pub fn is_library_ready(&self) -> bool {
@@ -460,6 +482,7 @@ impl State {
         self.queue.clear();
         self.favorites.clear();
         self.custom_lists.clear();
+        self.remote_lists.clear_runtime();
         self.stats = ListeningStats::default();
         self.listen_tracker.reset();
         self.reset_library();
@@ -599,7 +622,8 @@ impl State {
         // without eagerly thrashing or evicting currently displayed covers.
         if !self.covers_inflight.contains(id)
             && !self.covers_missing.contains(id)
-            && self.book(id).is_some_and(|b| b.has_cover)
+            && (self.book(id).is_some_and(|b| b.has_cover)
+                || self.podcasts.cover_target(id).is_some())
         {
             let mut demand = self.cover_demand.borrow_mut();
             let was_empty = demand.is_empty();
@@ -784,12 +808,15 @@ impl State {
         self.sync_active_session(tx.clock(), true);
         self.attach_active_artwork();
         self.commit_queue_start(tx);
+        self.commit_remote_queue_start();
         self.shortcuts_dirty = true;
         #[cfg(not(target_arch = "wasm32"))]
         self.cache_around_playback();
         if let Some(due) = self.player.next_wake(tx.clock(), tx.window_visible()) {
             tx.wake_at(due);
         }
+        #[cfg(target_os = "android")]
+        self.sync_android_auto();
     }
 
     /// Hands the active book the cover the library already holds, whichever source started
@@ -889,6 +916,7 @@ impl State {
         let had_error = self.player.error.is_some();
         let tick = self.player.poll_tick(now);
         self.commit_queue_start(tx);
+        self.commit_remote_queue_start();
         if !was_playing
             && self.player.is_playing()
             && let Some(id) = self.player.book().map(|book| book.id.clone())
@@ -922,7 +950,10 @@ impl State {
                 self.sync_active_session(now, paused_now);
             }
             if was_playing && !tick.slept && self.player.just_finished() {
-                if let Some(next_id) = self.queue.first().cloned()
+                if let Some(next_id) = self.next_remote_queued_id() {
+                    self.play_remote_queued(&next_id, tx);
+                    changed = true;
+                } else if let Some(next_id) = self.queue.first().cloned()
                     && self.book(&next_id).is_some()
                 {
                     self.play_queued(&next_id, true, tx);
@@ -954,6 +985,10 @@ impl State {
         self.cache_around_playback();
         if let Some(due) = self.player.next_wake(now, tx.window_visible()) {
             tx.wake_at(due);
+        }
+        #[cfg(target_os = "android")]
+        if changed || tick.second {
+            self.sync_android_auto();
         }
         changed
     }
@@ -1021,6 +1056,7 @@ impl State {
             self.queue = saved.queue;
             self.favorites = saved.favorites;
             self.custom_lists = saved.custom_lists;
+            self.remote_lists.apply_persisted(saved.remote_lists);
             self.stats = saved.stats;
             self.bookmarks = saved.local_bookmarks;
             self.apply_saved_bookmarks(saved.bookmark_sync);
@@ -1063,6 +1099,7 @@ impl State {
         self.select_mode = false;
         self.selected_books.clear();
         self.active_dialog = None;
+        self.remote_lists.clear_ui();
         self.close_active_session(self.player.last_clock());
         self.player.stop();
         self.panel_sheet.close();

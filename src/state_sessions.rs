@@ -32,6 +32,7 @@ pub(super) struct TrackedSession {
     pub source_id: String,
     pub book_id: String,
     pub remote_id: String,
+    pub episode_id: Option<String>,
     pub mode: SessionMode,
     pub duration: f64,
     pub start_time: f64,
@@ -55,6 +56,7 @@ impl Default for TrackedSession {
             source_id: String::new(),
             book_id: String::new(),
             remote_id: String::new(),
+            episode_id: None,
             mode: SessionMode::Offline,
             duration: 0.0,
             start_time: 0.0,
@@ -284,6 +286,7 @@ impl State {
             source_id,
             book_id: server_book_id,
             remote_id,
+            episode_id: book.episode_id.clone(),
             mode,
             duration,
             start_time: start,
@@ -722,7 +725,12 @@ impl State {
         let local_payload = || LocalSessionPayload {
             id: session.id.clone(),
             library_item_id: session.remote_id.clone(),
-            media_type: "book",
+            episode_id: session.episode_id.clone(),
+            media_type: if session.episode_id.is_some() {
+                "podcast"
+            } else {
+                "book"
+            },
             duration: session.duration,
             play_method: if session.mode == SessionMode::Live {
                 PLAY_METHOD_DIRECT_PLAY

@@ -532,6 +532,9 @@ impl State {
         let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
         let mut slots: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (idx, book) in self.books.iter().enumerate() {
+            if book.is_episode() {
+                continue;
+            }
             for entry in book.series_entries_resolved() {
                 let key = fold_text(&entry.name);
                 let slot = *slots.entry(key).or_insert_with(|| {
@@ -736,7 +739,9 @@ impl State {
             .books
             .iter()
             .enumerate()
-            .filter_map(|(idx, book)| self.book_passes(book, None).then_some(idx))
+            .filter_map(|(idx, book)| {
+                (!book.is_episode() && self.book_passes(book, None)).then_some(idx)
+            })
             .collect();
         self.sort_by.sort_indices(&self.books, &mut indexes);
         indexes
@@ -760,7 +765,7 @@ impl State {
     }
 
     /// A local-folder title or a finished download: playable without the server.
-    fn on_device(&self, book: &Book) -> bool {
+    pub(crate) fn on_device(&self, book: &Book) -> bool {
         book.source_kind == SourceKind::Local
             || self.download_status(&book.id) == super::download_manager::DownloadStatus::Downloaded
     }

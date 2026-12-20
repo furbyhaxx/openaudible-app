@@ -172,6 +172,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
             move |s| s.open_route(Route::Collection(CollectionKind::CustomList(id.clone()))),
         ));
     }
+    rows = rows.child(super::remote_lists::render_lists_section(s, k));
 
     viewport("library-lists", rows)
 }

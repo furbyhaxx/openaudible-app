@@ -38,6 +38,21 @@
         </activity>
         <service android:name="dev.hobel.HobelMediaService" android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <service
+            android:name="dev.rune.app_open_audible.AutoMediaService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+        <provider
+            android:name="dev.rune.app_open_audible.AutoArtworkProvider"
+            android:authorities="${applicationId}.auto.artwork"
+            android:exported="true" />
         <provider android:name="dev.hobel.HobelClipboardProvider"
             android:authorities="${applicationId}.hobel.clipboard"
             android:exported="false" android:grantUriPermissions="true" />

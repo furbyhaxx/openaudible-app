@@ -107,6 +107,8 @@ pub(super) struct Settings {
     pub favorites: Vec<String>,
     pub custom_lists: Vec<CustomList>,
     #[serde(default)]
+    pub remote_lists: super::remote_lists::RemoteListsPersisted,
+    #[serde(default)]
     pub item_counter: u64,
     pub stats: ListeningStats,
     pub demo_bookmarks: Vec<Bookmark>,
@@ -150,6 +152,7 @@ impl Default for Settings {
             queue: Vec::new(),
             favorites: Vec::new(),
             custom_lists: Vec::new(),
+            remote_lists: super::remote_lists::RemoteListsPersisted::default(),
             item_counter: 0,
             stats: ListeningStats::default(),
             demo_bookmarks: Vec::new(),
@@ -214,6 +217,7 @@ pub(super) fn load() -> LoadedStorage {
             username: legacy.username.clone(),
             library_id: None,
             library_name: None,
+            media_type: "book".into(),
             enabled: true,
         };
         let key = server_credential_key(&id);
@@ -309,6 +313,7 @@ impl State {
         self.queue = settings.queue;
         self.favorites = settings.favorites;
         self.custom_lists = settings.custom_lists;
+        self.remote_lists.apply_persisted(settings.remote_lists);
         let item_counter = settings.item_counter;
         self.stats = settings.stats;
         self.stats
@@ -475,6 +480,10 @@ impl State {
                 .as_ref()
                 .map_or(&self.custom_lists, |s| &s.custom_lists)
                 .clone(),
+            remote_lists: self
+                .before_demo
+                .as_ref()
+                .map_or_else(|| self.remote_lists.snapshot(), |s| s.remote_lists.clone()),
             item_counter: self.next_item_id,
             stats: self
                 .before_demo
@@ -588,6 +597,8 @@ impl State {
     }
 
     pub(super) fn save_preferences(&mut self) {
+        #[cfg(target_os = "android")]
+        self.sync_android_auto();
         if self.demo_mode {
             self.storage.demo_bookmarks.clone_from(&self.bookmarks);
         } else {

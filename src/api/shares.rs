@@ -520,6 +520,7 @@ pub(crate) async fn fetch_public_share(
         source_name: crate::t!("shares.public_source_label").into(),
         source_kind: SourceKind::Server,
         remote_id: None,
+        episode_id: None,
         title: session
             .display_title
             .filter(|t| !t.trim().is_empty())
@@ -681,6 +682,7 @@ pub fn parse_rss_feed_xml(xml: &str, feed_url: &str) -> Result<RssFeedPlayback> 
         source_name: crate::t!("shares.rss_source_label").into(),
         source_kind: SourceKind::Server,
         remote_id: None,
+        episode_id: None,
         title,
         author,
         narrator: String::new(),

@@ -1127,6 +1127,7 @@ fn large_series_collection_virtualizes_and_never_evicts_visible_covers() {
             source_name: "Kids".into(),
             source_kind: SourceKind::Local,
             remote_id: None,
+            episode_id: None,
             title: format!("Episode {i:03}"),
             author: "Elfie Donnelly".into(),
             narrator: String::new(),

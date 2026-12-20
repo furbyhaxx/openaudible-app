@@ -87,6 +87,8 @@ pub(crate) struct SessionSyncPayload {
 pub(crate) struct LocalSessionPayload {
     pub id: String,
     pub library_item_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_id: Option<String>,
     pub media_type: &'static str,
     pub duration: f64,
     pub play_method: u8,
@@ -143,9 +145,21 @@ impl Client {
         id: &str,
         device: &DeviceInfo,
     ) -> Result<PlaySession> {
+        self.play_media_session(id, None, device).await
+    }
+
+    pub(crate) async fn play_media_session(
+        &self,
+        id: &str,
+        episode: Option<&str>,
+        device: &DeviceInfo,
+    ) -> Result<PlaySession> {
         #[cfg(target_arch = "wasm32")]
         super::transport::enable_media().await?;
-        let url = self.url(&["api", "items", id, "play"]);
+        let url = match episode {
+            Some(ep) => self.url(&["api", "items", id, "play", ep]),
+            None => self.url(&["api", "items", id, "play"]),
+        };
         let body = json!({
             "deviceInfo": device,
             "mediaPlayer": "openaudible",

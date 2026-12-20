@@ -56,6 +56,7 @@ fn server_book(source_id: &str, remote_id: &str, title: &str) -> Book {
 
 fn srv_cfg(id: &str, server: &str, username: &str, lib: &str) -> ServerSourceConfig {
     ServerSourceConfig {
+        media_type: "book".into(),
         id: id.into(),
         name: id.into(),
         server: server.into(),
@@ -80,6 +81,7 @@ fn account_for(server: &str, username: &str, bookmarks: Vec<ServerBookmark>) -> 
 
 fn library(id: &str) -> Library {
     Library {
+        folders: Default::default(),
         id: id.into(),
         name: "QA Audiobooks".into(),
         media_type: "book".into(),
@@ -124,18 +126,21 @@ fn explicit_opt_in_defaults_off_and_blocks_uploads_and_server_imports() {
         s.add_clip("srv-1:item-1", Some("Local".into()), "private".into(), tx);
         s.apply_server_catalog(
             "srv-1",
-            account_for(
-                "http://127.0.0.1:9999",
-                "alice",
-                vec![ServerBookmark {
-                    library_item_id: "item-1".into(),
-                    time: 80.0,
-                    title: "Remote only".into(),
-                    created_at: 1,
-                }],
-            ),
-            library("lib-1"),
-            vec![server_book("srv-1", "item-1", "Dawn of Starlight")],
+            crate::state::sources::ServerCatalog {
+                podcasts: vec![],
+                account: account_for(
+                    "http://127.0.0.1:9999",
+                    "alice",
+                    vec![ServerBookmark {
+                        library_item_id: "item-1".into(),
+                        time: 80.0,
+                        title: "Remote only".into(),
+                        created_at: 1,
+                    }],
+                ),
+                library: library("lib-1"),
+                books: vec![server_book("srv-1", "item-1", "Dawn of Starlight")],
+            },
         );
     });
 
@@ -801,7 +806,15 @@ fn live_audiobookshelf_two_way_bookmarks() {
         let lib_clone = lib.clone();
         let books_clone = remote_books.clone();
         app.runtime_mut().update(move |s, _| {
-            s.apply_server_catalog(&sid_clone, refreshed_account, lib_clone, books_clone);
+            s.apply_server_catalog(
+                &sid_clone,
+                crate::state::sources::ServerCatalog {
+                    account: refreshed_account,
+                    library: lib_clone,
+                    books: books_clone,
+                    podcasts: vec![],
+                },
+            );
         });
         drive(&mut app, &client2).await;
         let renamed_id = {
@@ -851,7 +864,15 @@ fn live_audiobookshelf_two_way_bookmarks() {
         let lib_clone = lib.clone();
         let books_clone = remote_books.clone();
         app.runtime_mut().update(move |s, _| {
-            s.apply_server_catalog(&sid_clone, mid_account, lib_clone, books_clone);
+            s.apply_server_catalog(
+                &sid_clone,
+                crate::state::sources::ServerCatalog {
+                    account: mid_account,
+                    library: lib_clone,
+                    books: books_clone,
+                    podcasts: vec![],
+                },
+            );
         });
         assert!(!app.state().bookmarks.iter().any(|b| b.id == c2_local_id));
         drive(&mut app, &client2).await;

@@ -9,6 +9,8 @@ pub struct Book {
     pub source_name: String,
     pub source_kind: SourceKind,
     pub remote_id: Option<String>,
+    #[serde(default)]
+    pub episode_id: Option<String>,
     pub title: String,
     pub author: String,
     pub narrator: String,
@@ -51,6 +53,10 @@ pub fn reached_end(position: f64, duration: f64) -> bool {
 }
 
 impl Book {
+    pub fn is_episode(&self) -> bool {
+        self.episode_id.is_some()
+    }
+
     pub fn in_progress(&self) -> bool {
         self.position > 0.0 && !self.finished
     }
@@ -127,12 +133,22 @@ pub struct CustomList {
 
 pub use crate::stats::{CalendarDate, DayStats, ListeningSession, ListeningStats, SessionCursor};
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFolder {
+    pub id: String,
+    #[serde(default)]
+    pub full_path: String,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Library {
     pub id: String,
     pub name: String,
     pub media_type: String,
+    #[serde(default)]
+    pub folders: Vec<LibraryFolder>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -350,16 +366,18 @@ pub enum LibrarySubTab {
     #[default]
     Listen,
     Audiobooks,
+    Podcasts,
     Lists,
 }
 
 impl LibrarySubTab {
-    pub const ALL: [Self; 3] = [Self::Listen, Self::Audiobooks, Self::Lists];
+    pub const ALL: [Self; 4] = [Self::Listen, Self::Audiobooks, Self::Podcasts, Self::Lists];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Listen => "Listen",
             Self::Audiobooks => "Audiobooks",
+            Self::Podcasts => "Podcasts",
             Self::Lists => "Lists",
         }
     }
@@ -368,6 +386,7 @@ impl LibrarySubTab {
         match self {
             Self::Listen => crate::t!("subtab.listen"),
             Self::Audiobooks => crate::t!("subtab.audiobooks"),
+            Self::Podcasts => crate::t!("subtab.podcasts"),
             Self::Lists => crate::t!("subtab.lists"),
         }
     }
@@ -474,11 +493,13 @@ impl AppTab {
 pub enum Route {
     Root,
     BookDetail(String),
+    PodcastShow(String, String),
     Series,
     Authors,
     Narrators,
     Genres,
     Collection(CollectionKind),
+    RemoteList { source_id: String, list_id: String },
     ServerAdmin(String),
 }
 
@@ -601,6 +622,9 @@ pub fn merge_key(title: &str) -> String {
 /// length, a shared author and the same language. An unknown author or language on either
 /// side does not keep them apart; the title and length still have to match.
 pub fn same_book(a: &Book, b: &Book) -> bool {
+    if a.episode_id.is_some() || b.episode_id.is_some() {
+        return false;
+    }
     let close = (a.duration - b.duration).abs() <= (a.duration.max(b.duration) * 0.005).max(2.0);
     a.duration > 0.0
         && b.duration > 0.0

@@ -106,6 +106,10 @@ impl State {
             }
             let remote_hit = remote_current
                 && (remote.hits.contains(&book.id)
+                    || (book.is_episode()
+                        && book.remote_id.as_ref().is_some_and(|r| {
+                            remote.hits.contains(&format!("{}:{r}", book.source_id))
+                        }))
                     || self
                         .server_copies
                         .get(&book.id)
@@ -265,6 +269,17 @@ impl State {
         self.active_dialog = None;
         self.nav.pop_to_root();
         self.select_tab(AppTab::Library);
+        if let Some(book) = self.book(id).cloned()
+            && book.is_episode()
+        {
+            self.library_subtab = LibrarySubTab::Podcasts;
+            if let Some(show_id) = book.remote_id {
+                self.nav.push(Route::PodcastShow(book.source_id, show_id));
+            }
+            self.browse.highlight = Some(id.to_owned());
+            self.browse.reveal = Some(id.to_owned());
+            return;
+        }
         self.library_subtab = LibrarySubTab::Audiobooks;
         let Some(hidden) = self.book(id).map(|book| !self.book_passes(book, None)) else {
             return;

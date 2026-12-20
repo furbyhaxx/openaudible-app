@@ -1441,6 +1441,7 @@ mod admin_tests {
         let mut state = State::default();
         state.onboarding.open = false;
         state.server_sources.push(ServerSourceConfig {
+            media_type: "book".into(),
             id: "srv-1".into(),
             name: "Home ABS".into(),
             server: "http://127.0.0.1:1".into(),

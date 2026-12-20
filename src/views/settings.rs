@@ -458,14 +458,25 @@ fn source_row(s: &State, src: &LibrarySource, k: &Kit) -> El {
                 .unwrap_or_else(|| crate::t!("settings.source_local").into()),
         ),
         SourceKind::Server => {
-            let mut parts = vec![crate::t!("settings.source_server").to_string()];
+            let mut parts = vec![
+                if src.media_type == "podcast" {
+                    crate::t!("subtab.podcasts").to_string()
+                } else {
+                    crate::t!("settings.source_server").to_string()
+                },
+            ];
             if let Some(lib) = &src.library_name {
                 parts.push(lib.clone());
             }
             if let Some(user) = &src.username {
                 parts.push(format!("@{user}"));
             }
-            (&hobel_icons::SERVER, parts.join(" · "))
+            let icon_sym = if src.media_type == "podcast" {
+                &hobel_icons::PODCAST
+            } else {
+                &hobel_icons::SERVER
+            };
+            (icon_sym, parts.join(" · "))
         }
         SourceKind::Demo => (&hobel_icons::BOOK_HEADPHONES, crate::t!("app.demo").into()),
     };
@@ -473,7 +484,7 @@ fn source_row(s: &State, src: &LibrarySource, k: &Kit) -> El {
     let status_text = if !src.enabled {
         crate::t!("app.paused").into()
     } else {
-        src.status.summary()
+        src.status.summary_for(&src.media_type)
     };
     let status_color = match &src.status {
         SourceStatus::Error(_) if src.enabled => k.c.danger.fg,

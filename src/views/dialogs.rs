@@ -446,6 +446,30 @@ fn build_book_menu_dialog(
                     },
                 )
             }),
+        Route::RemoteList { source_id, list_id } => s
+            .remote_list(source_id, list_id)
+            .filter(|list| s.can_edit_remote_list(source_id, list.kind))
+            .and_then(|list| {
+                let item = s.remote_identity_for(id, source_id)?;
+                list.items
+                    .iter()
+                    .any(|entry| entry.item_ref() == item)
+                    .then(|| {
+                        let sid = list.source_id.clone();
+                        let lid = list.id.clone();
+                        let name = list.name.clone();
+                        menu_row(
+                            "bm-list-remove",
+                            &crate::tf!("dialog.remove_from_list", "name" => name),
+                            &hobel_icons::TRASH_2,
+                            k,
+                            move |s, tx| {
+                                s.active_dialog = None;
+                                s.remove_item_from_remote_list(&sid, &lid, item.clone(), tx);
+                            },
+                        )
+                    })
+            }),
         _ => None,
     };
     let items = items.children(list_remove);
@@ -481,6 +505,7 @@ fn build_add_to_list_dialog(
         k,
         move |s, tx| s.add_books_to_favorites(ids_fav.clone(), tx),
     ));
+    list = list.children(super::remote_lists::add_to_list_section(s, ids, k));
 
     for custom in &s.custom_lists {
         let list_id = custom.id.clone();
@@ -795,11 +820,16 @@ pub fn collection_title(s: &State, kind: &CollectionKind) -> String {
 pub fn route_title(s: &State, route: &Route) -> String {
     match route {
         Route::Root | Route::BookDetail(_) => String::new(),
+        Route::PodcastShow(source_id, show_id) => s
+            .podcast_show(source_id, show_id)
+            .map(|show| show.title.clone())
+            .unwrap_or_else(|| crate::t!("podcast.show_title").into()),
         Route::Series => crate::t!("library.series").into(),
         Route::Authors => crate::t!("library.authors").into(),
         Route::Narrators => crate::t!("library.narrators").into(),
         Route::Genres => crate::t!("library.genres").into(),
         Route::Collection(kind) => collection_title(s, kind),
+        Route::RemoteList { source_id, list_id } => s.remote_list_title(source_id, list_id),
         Route::ServerAdmin(source_id) => s.admin_screen_title(source_id),
     }
 }

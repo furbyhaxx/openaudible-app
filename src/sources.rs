@@ -27,12 +27,18 @@ pub struct ServerSourceConfig {
     pub library_id: Option<String>,
     #[serde(default)]
     pub library_name: Option<String>,
+    #[serde(default = "default_book_media_type")]
+    pub media_type: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_book_media_type() -> String {
+    "book".into()
 }
 
 impl ServerSourceConfig {
@@ -87,6 +93,15 @@ impl SourceStatus {
         }
     }
 
+    pub fn summary_for(&self, media_type: &str) -> String {
+        match self {
+            Self::Ready { count } if media_type == "podcast" => {
+                crate::tp!("count.episodes", *count)
+            }
+            _ => self.summary(),
+        }
+    }
+
     pub fn is_active_scan(&self) -> bool {
         matches!(
             self,
@@ -117,6 +132,7 @@ pub struct LibrarySource {
     pub grouping: Option<GroupingMode>,
     pub library_name: Option<String>,
     pub username: Option<String>,
+    pub media_type: String,
 }
 
 /// Local playback progress persisted in `Prefs` for local-folder audiobooks.
@@ -161,6 +177,7 @@ pub fn book_from_scanned(
         source_name: source_name.to_owned(),
         source_kind: SourceKind::Local,
         remote_id: None,
+        episode_id: None,
         title: scanned.title.clone(),
         author: scanned.author.clone(),
         narrator: scanned.narrator.clone(),
@@ -187,7 +204,10 @@ pub fn book_from_scanned(
 /// Namespace a remote Audiobookshelf book so two servers or a server + local folder never collide.
 pub fn tag_server_book(mut book: Book, source_id: &str, source_name: &str) -> Book {
     let raw_id = book.remote_id.clone().unwrap_or_else(|| book.id.clone());
-    book.id = format!("{source_id}:{raw_id}");
+    book.id = match &book.episode_id {
+        Some(ep) => format!("{source_id}:{raw_id}:{ep}"),
+        None => format!("{source_id}:{raw_id}"),
+    };
     book.source_id = source_id.to_owned();
     book.source_name = source_name.to_owned();
     book.source_kind = SourceKind::Server;
@@ -216,6 +236,7 @@ pub fn build_source_list(
             grouping: Some(local.grouping),
             library_name: None,
             username: None,
+            media_type: "book".into(),
         });
     }
     for srv in server_sources {
@@ -229,6 +250,7 @@ pub fn build_source_list(
             grouping: None,
             library_name: srv.library_name.clone(),
             username: Some(srv.username.clone()),
+            media_type: srv.media_type.clone(),
         });
     }
     out

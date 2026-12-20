@@ -4,6 +4,7 @@ use hobel::{Color, Cursor, El, GrowthSpec, ScrollSpec, col, el, icon, row, text}
 use hobel_kit::Kit;
 
 use super::book_row::{audible_book_row, book_description};
+use super::podcasts;
 use super::{library_books, library_listen, library_lists};
 use crate::State;
 use crate::model::{Book, LibrarySubTab};
@@ -18,6 +19,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         .w_full()
         .px(pad)
         .gap(if width < 360.0 { 8.0 } else { 14.0 })
+        .scroll_x()
         .role("tablist")
         .label(crate::t!("subtab.sections"))
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
@@ -69,6 +71,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
     let body = match s.library_subtab {
         LibrarySubTab::Listen => library_listen::render(s, k, width, bottom_pad),
         LibrarySubTab::Audiobooks => library_books::render(s, k, width, bottom_pad, match_cover),
+        LibrarySubTab::Podcasts => podcasts::render(s, k, width, bottom_pad, match_cover),
         LibrarySubTab::Lists => library_lists::render(s, k, width, bottom_pad),
     };
 

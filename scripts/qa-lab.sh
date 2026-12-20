@@ -264,11 +264,14 @@ EOF
     load_env
 
     docker image inspect "$ABS_IMAGE" >/dev/null 2>&1 || { info "pulling $ABS_IMAGE"; docker pull -q "$ABS_IMAGE" >/dev/null; }
+    local feed_gateway
+    feed_gateway=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
     docker run -d --name "$container" \
         --label "openaudible.qa.run=$run" --label "openaudible.qa.root=$QA_ROOT" \
         --user "$(id -u):$(id -g)" --memory 1g --cpus 2 --init \
         -p "127.0.0.1:$abs_port:80" \
         -e TZ=UTC \
+        -e "SSRF_REQUEST_FILTER_WHITELIST=$feed_gateway" \
         -v "$RUN_DIR/library:/audiobooks" \
         -v "$RUN_DIR/config:/config" \
         -v "$RUN_DIR/metadata:/metadata" \

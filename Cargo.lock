@@ -2948,6 +2948,7 @@ dependencies = [
  "hobel-i18n",
  "hobel-icons",
  "hobel-kit",
+ "jni 0.22.4",
  "js-sys",
  "pollster 0.4.0",
  "roxmltree 0.21.2",

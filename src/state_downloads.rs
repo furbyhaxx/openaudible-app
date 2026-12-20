@@ -159,10 +159,14 @@ impl State {
 
     pub fn download_status(&self, id: &str) -> DownloadStatus {
         let downloads = &self.downloads;
-        let server = self
-            .book(id)
-            .is_some_and(|b| b.source_kind == SourceKind::Server && !b.ebook_only);
-        if !server || !downloads.store.enabled() {
+        let Some(book) = self.book(id) else {
+            return DownloadStatus::Unavailable;
+        };
+        if book.source_kind != SourceKind::Server
+            || book.ebook_only
+            || !self.can_download_from(&book.source_id)
+            || !downloads.store.enabled()
+        {
             return DownloadStatus::Unavailable;
         }
         if downloads.store.is_pinned(id) && downloads.store.is_complete(id) {
@@ -289,6 +293,10 @@ impl State {
             self.toast(crate::t!("toast.download_waits_for_wifi"), tx);
             return;
         }
+        if !self.can_download_from(&book.source_id) {
+            self.toast(crate::t!("podcast.download_permission_denied"), tx);
+            return;
+        }
         let (Some(remote_id), Some(client), Some(handle)) = (
             book.remote_id.clone(),
             self.client_for(&book.source_id),
@@ -304,7 +312,10 @@ impl State {
         self.downloads.preparing.insert(id.clone(), cancel.clone());
         let pending = id.clone();
         if !background("download-prepare", async move {
-            let result = client.fetch_item_tracks(&remote_id).await;
+            let result = match &book.episode_id {
+                Some(ep_id) => client.fetch_episode_tracks(&remote_id, ep_id).await,
+                None => client.fetch_item_tracks(&remote_id).await,
+            };
             handle.update_if(move |state, tx| {
                 if cancel.load(Ordering::Acquire) {
                     return false;
@@ -821,6 +832,7 @@ impl State {
                 true,
             );
         }
+        self.ensure_offline_shows();
         self.pump_downloads();
     }
 
@@ -1108,7 +1120,10 @@ impl State {
         let Some(manifest) = store.manifest(&book.id).filter(|m| m.complete()) else {
             return false;
         };
-        if manifest.book.source_id != book.source_id || manifest.book.remote_id != book.remote_id {
+        if manifest.book.source_id != book.source_id
+            || manifest.book.remote_id != book.remote_id
+            || manifest.book.episode_id != book.episode_id
+        {
             return false;
         }
         let mut book = book;

@@ -136,7 +136,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
     let authors_count = s.author_groups().len();
     let narrators_count = s.narrator_groups().len();
     let genres_count = s.genre_groups().len();
-    let lists_count = s.custom_lists.len();
+    let lists_count = s.custom_lists.len() + s.visible_remote_lists().len();
 
     let deeper = col()
         .w_full()

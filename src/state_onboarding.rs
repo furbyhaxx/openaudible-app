@@ -2,15 +2,16 @@ use hobel::{FileDialogOptions, FolderHandle, TextEdit, Tx};
 
 use super::State;
 use super::sources::{
-    fetch_library_books, fetch_server_catalog, list_libraries, login_and_list_libraries,
+    ServerCatalog, fetch_library_content, fetch_server_catalog, library_supported, list_libraries,
+    login_and_list_libraries,
 };
 use super::storage::background;
-use crate::api::{Account, Error};
+use crate::api::Error;
 use crate::local::{
     GroupingMode, LocalSourceConfig, ScanProgress, scan_directory, scan_directory_progressive,
     scan_folder_handle, scan_folder_progressive,
 };
-use crate::model::{AppTab, AuthSession, Book, Library};
+use crate::model::{AppTab, AuthSession, Library};
 use crate::sources::{
     ServerSourceConfig, SourceStatus, default_folder_name, default_server_name, next_source_id,
 };
@@ -36,6 +37,7 @@ pub enum OnboardingStep {
     AddLocal,
     AddServer,
     Libraries,
+    SubscribePodcast,
     Ready,
 }
 
@@ -198,6 +200,7 @@ impl State {
             username: "listener".into(),
             library_id: Some("lib-1".into()),
             library_name: Some("Audiobooks".into()),
+            media_type: "book".into(),
             enabled: true,
         }];
         self.source_statuses
@@ -301,6 +304,9 @@ impl State {
                 } else {
                     OnboardingStep::Welcome
                 };
+            }
+            OnboardingStep::SubscribePodcast => {
+                self.onboarding.step = OnboardingStep::Ready;
             }
             OnboardingStep::Ready => {
                 self.onboarding.step = OnboardingStep::Welcome;
@@ -722,7 +728,7 @@ impl State {
         tx: &mut Tx,
     ) {
         let session = match &done {
-            SignIn::Done { account, .. } => &account.session,
+            SignIn::Done(catalog) => &catalog.account.session,
             SignIn::Pick { session, .. } => session,
         };
         if let Some(id) = &reconnect
@@ -731,32 +737,18 @@ impl State {
             return;
         }
         match (reconnect, done) {
-            (
-                Some(id),
-                SignIn::Done {
-                    account,
-                    library,
-                    books,
-                },
-            ) => {
-                self.finish_existing_source(&id, account, library, books, false, tx);
+            (Some(id), SignIn::Done(catalog)) => {
+                self.finish_existing_source(&id, catalog, false, tx);
             }
             (Some(id), SignIn::Pick { session, libraries }) => {
                 self.offer_libraries(LibraryPurpose::Reconnect(id), name, session, libraries);
             }
-            (
-                None,
-                SignIn::Done {
-                    account,
-                    library,
-                    books,
-                },
-            ) => {
-                if self.library_taken(&account.session, &library.id, None) {
+            (None, SignIn::Done(catalog)) => {
+                if self.library_taken(&catalog.account.session, &catalog.library.id, None) {
                     self.onboarding.error = Some(crate::t!("settings.libraries_all_taken").into());
                     return;
                 }
-                self.add_server_libraries(name, vec![(account, library, books)], tx);
+                self.add_server_libraries(name, vec![catalog], tx);
             }
             (None, SignIn::Pick { session, libraries }) => {
                 self.offer_libraries(LibraryPurpose::NewServer, name, session, libraries);
@@ -786,7 +778,7 @@ impl State {
         })
     }
 
-    fn offer_libraries(
+    pub(super) fn offer_libraries(
         &mut self,
         purpose: LibraryPurpose,
         name: String,
@@ -800,7 +792,7 @@ impl State {
         let taken: Vec<bool> = libraries
             .iter()
             .map(|library| {
-                library.media_type != "book"
+                !library_supported(&library.media_type)
                     || self.library_taken(&session, &library.id, existing.as_deref())
             })
             .collect();
@@ -904,45 +896,46 @@ impl State {
         &mut self,
         purpose: LibraryPurpose,
         name: String,
-        items: Vec<(Account, Library, Vec<Book>)>,
+        items: Vec<ServerCatalog>,
         tx: &mut Tx,
     ) {
         let switched = matches!(purpose, LibraryPurpose::Switch(_));
         match purpose {
             LibraryPurpose::NewServer => self.add_server_libraries(name, items, tx),
             LibraryPurpose::Reconnect(id) | LibraryPurpose::Switch(id) => {
-                let Some((account, library, books)) = items.into_iter().next() else {
+                let Some(catalog) = items.into_iter().next() else {
                     return;
                 };
-                self.finish_existing_source(&id, account, library, books, switched, tx);
+                self.finish_existing_source(&id, catalog, switched, tx);
             }
         }
     }
 
     /// Adds one source per picked library of a newly signed-in account.
-    fn add_server_libraries(
-        &mut self,
-        name: String,
-        items: Vec<(Account, Library, Vec<Book>)>,
-        tx: &mut Tx,
-    ) {
+    fn add_server_libraries(&mut self, name: String, items: Vec<ServerCatalog>, tx: &mut Tx) {
+        let all_podcasts =
+            !items.is_empty() && items.iter().all(|c| c.library.media_type == "podcast");
         let several = items.len() > 1;
         let mut count = 0;
-        for (account, library, books) in items {
-            count += books.len();
+        for catalog in items {
+            count += catalog.books.len();
             let source_name = if several {
-                format!("{name} · {}", library.name)
+                format!("{name} · {}", catalog.library.name)
             } else {
                 name.clone()
             };
-            let id = self.add_server_source_from_catalog(source_name, account, library, books);
+            let id = self.add_server_source_from_fetched(source_name, catalog);
             self.on_server_catalog_refreshed(&id, tx);
         }
         self.onboarding.libraries = None;
         self.onboarding.password = TextEdit::new("").secure();
         self.onboarding.server_name = TextEdit::new("");
         self.onboarding.error = None;
-        let books_label = crate::tp!("count.audiobooks", count);
+        let books_label = if all_podcasts {
+            crate::tp!("count.episodes", count)
+        } else {
+            crate::tp!("count.audiobooks", count)
+        };
         self.toast(
             crate::tf!("toast.connected_source", "name" => name, "books" => books_label),
             tx,
@@ -959,9 +952,7 @@ impl State {
     fn finish_existing_source(
         &mut self,
         id: &str,
-        account: Account,
-        library: Library,
-        books: Vec<Book>,
+        catalog: ServerCatalog,
         switched: bool,
         tx: &mut Tx,
     ) {
@@ -974,9 +965,8 @@ impl State {
             self.onboarding.error = Some(crate::t!("settings.account_gone").into());
             return;
         };
-        let library_name = library.name.clone();
-        self.apply_server_catalog(id, account, library, books);
-        self.update_book_position();
+        let library_name = catalog.library.name.clone();
+        self.apply_server_catalog(id, catalog);
         self.flush_progress();
         self.flush_bookmarks();
         self.on_server_catalog_refreshed(id, tx);
@@ -1134,11 +1124,7 @@ enum SignIn {
         session: AuthSession,
         libraries: Vec<Library>,
     },
-    Done {
-        account: Account,
-        library: Library,
-        books: Vec<Book>,
-    },
+    Done(ServerCatalog),
 }
 
 /// `remembered` is `Some` when an existing source signs in again; it holds that source's library.
@@ -1152,18 +1138,19 @@ async fn sign_in(
     let decided = match remembered {
         Some(Some(id)) => libraries
             .iter()
-            .position(|library| library.id == id && library.media_type == "book"),
-        _ => (libraries.len() == 1).then_some(0),
+            .position(|library| library.id == id && library_supported(&library.media_type)),
+        _ => (libraries.len() == 1 && library_supported(&libraries[0].media_type)).then_some(0),
     };
     match decided {
         Some(index) => {
             let library = libraries.swap_remove(index);
-            let books = fetch_library_books(&account.session, &library.id).await?;
-            Ok(SignIn::Done {
+            let (books, podcasts) = fetch_library_content(&account.session, &library).await?;
+            Ok(SignIn::Done(ServerCatalog {
                 account,
                 library,
                 books,
-            })
+                podcasts,
+            }))
         }
         None => Ok(SignIn::Pick {
             session: account.session,
@@ -1175,7 +1162,7 @@ async fn sign_in(
 async fn fetch_picked(
     session: AuthSession,
     picked: Vec<Library>,
-) -> Result<Vec<(Account, Library, Vec<Book>)>, Error> {
+) -> Result<Vec<ServerCatalog>, Error> {
     let mut items = Vec::with_capacity(picked.len());
     for library in picked {
         items.push(fetch_server_catalog(session.clone(), Some(library.id)).await?);
@@ -1209,11 +1196,12 @@ mod tests {
             id: id.into(),
             name: name.into(),
             media_type: "book".into(),
+            folders: Vec::new(),
         }
     }
 
     #[test]
-    fn switching_credentials_drops_the_secret_and_podcasts_cannot_be_selected() {
+    fn switching_credentials_drops_the_secret_and_podcasts_can_be_selected() {
         let mut s = State::default();
         s.open_add_server_wizard(false);
         s.onboarding.password = TextEdit::new("private").secure();
@@ -1221,18 +1209,21 @@ mod tests {
         assert!(s.onboarding.use_key && s.onboarding.password.text.is_empty());
         let mut podcast = library("p", "Podcasts");
         podcast.media_type = "podcast".into();
+        let mut unknown = library("u", "Other");
+        unknown.media_type = "video".into();
         s.offer_libraries(
             LibraryPurpose::NewServer,
             "QA".into(),
             session("https://example.org", "listener"),
-            vec![podcast, library("a", "Books")],
+            vec![podcast, library("a", "Books"), unknown],
         );
         s.toggle_library(0);
         s.toggle_library(1);
+        s.toggle_library(2);
         let picked = s.onboarding.libraries.as_ref().unwrap().picked();
         assert_eq!(
             picked.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
-            ["a"]
+            ["p", "a"]
         );
     }
 
@@ -1244,6 +1235,7 @@ mod tests {
             username: "listener".into(),
             library_id: Some(library_id.into()),
             library_name: Some("Books".into()),
+            media_type: "book".into(),
             enabled: true,
         }
     }

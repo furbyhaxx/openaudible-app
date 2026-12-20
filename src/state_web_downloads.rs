@@ -283,9 +283,11 @@ impl State {
 }
 
 async fn prepare(mut book: Book, client: &Client) -> Result<Pin, crate::api::Error> {
-    let (chapters, mut tracks) = client
-        .fetch_item_tracks(book.remote_id.as_deref().unwrap_or_default())
-        .await?;
+    let item = book.remote_id.as_deref().unwrap_or_default();
+    let (chapters, mut tracks) = match &book.episode_id {
+        Some(ep) => client.fetch_episode_tracks(item, ep).await?,
+        None => client.fetch_item_tracks(item).await?,
+    };
     book.chapters = chapters;
     for track in &mut tracks {
         track.content_url = client.media_url(&track.content_url)?.into();

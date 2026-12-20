@@ -153,6 +153,7 @@ fn configured_state(server_url: &str) -> (State, Book) {
     state.network_status.online = true;
     let book = server_book("srv-1", "item-1");
     state.server_sources.push(ServerSourceConfig {
+        media_type: "book".into(),
         id: "srv-1".into(),
         name: "ABS".into(),
         server: server_url.into(),
@@ -594,6 +595,7 @@ fn live_abs_sessions_sync_close_and_reconcile_without_double_counting() {
         let local_b1 = LocalSessionPayload {
             id: play_b1.id.clone(),
             library_item_id: book.id.clone(),
+            episode_id: None,
             media_type: "book",
             duration: book.duration,
             play_method: PLAY_METHOD_DIRECT_PLAY,

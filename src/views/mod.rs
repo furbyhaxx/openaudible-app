@@ -19,6 +19,8 @@ mod onboarding_parts;
 mod player_controls;
 mod player_panels;
 mod player_queue;
+mod podcasts;
+mod remote_lists;
 mod search;
 mod settings;
 mod shares;
@@ -130,8 +132,14 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
                 Route::Collection(kind) => {
                     browse::render_collection(s, kind, &k, usable, bottom_pad)
                 }
+                Route::PodcastShow(source_id, show_id) => {
+                    podcasts::render_show(s, source_id, show_id, &k, usable, top_inset, bottom_pad)
+                }
                 Route::ServerAdmin(source_id) => {
                     admin::render(s, source_id, &k, usable, bottom_pad)
+                }
+                Route::RemoteList { source_id, list_id } => {
+                    remote_lists::render_detail(s, source_id, list_id, &k, usable, bottom_pad)
                 }
                 Route::Root => match tab {
                     AppTab::Home => home::render(s, &k, usable, bottom_pad, !stack.can_pop()),
@@ -161,6 +169,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     .build(cx);
 
     dialogs::mount(s, &k, cx);
+    remote_lists::mount(s, &k, cx);
     now_playing::mount(s, &k, cx, compact);
     dialogs::mount_position_prompt(s, &k, cx);
     mount_toast(s, &k, cx, compact, has_player);
@@ -184,6 +193,35 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
 fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
     let offline = !s.network_status.online();
     match route {
+        Route::PodcastShow(source_id, show_id) => {
+            let sid = source_id.clone();
+            let pid = show_id.clone();
+            titled_bar(dialogs::route_title(s, route), false, k)
+                .on_back(crate::t!("app.back"), |s: &mut State| {
+                    s.nav.active_stack_mut().pop();
+                })
+                .trailing(circle_icon_button(
+                    "podcast-bar-refresh",
+                    crate::t!("app.refresh"),
+                    &hobel_icons::REFRESH_CW,
+                    k,
+                    move |s, tx| s.refresh_podcast_show(&sid, &pid, tx),
+                ))
+        }
+        Route::RemoteList { source_id, .. } => {
+            let sid = source_id.clone();
+            titled_bar(dialogs::route_title(s, route), false, k)
+                .on_back(crate::t!("app.back"), |s: &mut State| {
+                    s.nav.active_stack_mut().pop();
+                })
+                .trailing(circle_icon_button(
+                    "remote-list-refresh",
+                    crate::t!("remote_lists.refresh_lists"),
+                    &hobel_icons::REFRESH_CW,
+                    k,
+                    move |s, tx| s.refresh_remote_lists_manual(&sid, tx),
+                ))
+        }
         Route::ServerAdmin(source_id) => titled_bar(s.admin_screen_title(source_id), false, k)
             .on_back(crate::t!("app.back"), |s: &mut State| {
                 s.nav.active_stack_mut().pop();

@@ -113,14 +113,13 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         .child(library_btn);
 
     let mut sub_meta = Vec::new();
-    sub_meta.push(
-        if book.ebook_only {
-            crate::t!("book.ebook_only")
-        } else {
-            crate::t!("book.audiobook")
-        }
-        .to_string(),
-    );
+    sub_meta.push(if book.ebook_only {
+        crate::t!("book.ebook_only").to_owned()
+    } else if book.is_episode() {
+        crate::t!("podcast.episode").to_owned()
+    } else {
+        crate::t!("book.audiobook").to_owned()
+    });
     if book.duration > 0.0 {
         sub_meta.push(fmt_duration_short(book.duration));
     }

@@ -67,6 +67,9 @@ async fn json_request(
     .await
 }
 
+mod podcasts;
+pub use podcasts::*;
+pub mod remote_lists;
 pub(crate) mod sessions;
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn ensure_browser_media() -> Result<()> {
@@ -124,14 +127,18 @@ pub struct Client {
 pub struct Account {
     pub session: AuthSession,
     pub permissions: admin::AdminPermissions,
+    pub capabilities: UserCapabilities,
     pub bookmarks: Vec<ServerBookmark>,
-    progress: HashMap<String, Progress>,
+    progress: HashMap<(String, Option<String>), Progress>,
 }
 
 impl Account {
     pub fn apply_progress(&self, book: &mut Book) {
-        let lookup = book.remote_id.as_deref().unwrap_or(&book.id);
-        if let Some(progress) = self.progress.get(lookup) {
+        let lookup = book.remote_id.as_ref().unwrap_or(&book.id);
+        if let Some(progress) = self
+            .progress
+            .get(&(lookup.clone(), book.episode_id.clone()))
+        {
             book.position = progress.current_time.clamp(0.0, book.duration);
             book.finished =
                 progress.is_finished || crate::model::reached_end(book.position, book.duration);
@@ -142,6 +149,7 @@ impl Account {
     #[cfg(test)]
     pub(crate) fn for_test(session: AuthSession, bookmarks: Vec<ServerBookmark>) -> Self {
         Self {
+            capabilities: UserCapabilities::default(),
             permissions: admin::AdminPermissions::default(),
             session,
             bookmarks,
@@ -707,6 +715,7 @@ impl Client {
                 is_admin,
             },
             bookmarks: user.bookmarks,
+            capabilities: UserCapabilities::from_raw(&user.user_type, Some(&user.permissions)),
             permissions: admin::AdminPermissions {
                 user_type: user.user_type,
                 ..user.permissions
@@ -714,7 +723,7 @@ impl Client {
             progress: user
                 .media_progress
                 .into_iter()
-                .map(|p| (p.library_item_id.clone(), p))
+                .map(|p| ((p.library_item_id.clone(), p.episode_id.clone()), p))
                 .collect(),
         }
     }
@@ -725,7 +734,7 @@ fn invalid_server() -> Error {
 }
 
 pub(crate) fn no_libraries() -> Error {
-    Error(crate::t!("onboarding.no_audio").into())
+    Error(crate::t!("onboarding.no_supported_libraries").into())
 }
 
 pub(crate) fn status_error(status: u16) -> Error {
@@ -763,6 +772,8 @@ struct User {
 struct Progress {
     #[serde(default)]
     library_item_id: String,
+    #[serde(default)]
+    episode_id: Option<String>,
     #[serde(default)]
     current_time: f64,
     #[serde(default)]
@@ -839,6 +850,7 @@ impl Item {
             source_name: String::new(),
             source_kind: SourceKind::Server,
             remote_id: Some(self.id),
+            episode_id: None,
             title: metadata.title.unwrap_or_else(|| "Untitled".into()),
             author: join_or_fallback(
                 metadata.author_name,

@@ -18,6 +18,8 @@ const MAX_DETAILS: usize = 24;
 impl State {
     pub fn on_ready(&mut self, handle: AppHandle<Self>, _tx: &mut Tx) {
         self.handle = Some(handle.clone());
+        #[cfg(target_os = "android")]
+        super::android_auto::attach_app(handle.clone());
         self.sync_window_scheme();
         // Android drains app updates while locked, but defers frame polls until unlock. The
         // player's background clock and the media controls wake this poll, which keeps the
@@ -57,6 +59,8 @@ impl State {
                         } else {
                             state.stop_all_events();
                         }
+                        #[cfg(target_os = "android")]
+                        state.sync_android_auto();
                         true
                     } else {
                         false
@@ -155,6 +159,8 @@ impl State {
                     state.onboarding.error =
                         Some("Set OPENAUDIBLE_PASSWORD to use automatic sign-in.".into());
                 }
+                #[cfg(target_os = "android")]
+                state.sync_android_auto();
                 true
             });
         });
@@ -248,10 +254,14 @@ impl State {
         };
         let source_id = book.source_id.clone();
         let source_name = book.source_name.clone();
+        let episode_id = book.episode_id.clone();
         let attempt = self.detail_seq;
         self.detail_loading = Some(id.clone());
         if !background("detail", async move {
-            let result = client.fetch_item_detail(&remote_id).await;
+            let result = match &episode_id {
+                Some(ep_id) => client.fetch_episode_detail(&remote_id, ep_id).await,
+                None => client.fetch_item_detail(&remote_id).await,
+            };
             handle.update_if(move |state, tx| {
                 if state.detail_seq != attempt {
                     return false;
@@ -285,6 +295,11 @@ impl State {
     }
 
     pub fn play_book(&mut self, id: &str, at: Option<f64>, tx: &mut Tx) {
+        self.remote_lists.remote_play_queue.clear();
+        self.play_book_for_remote_list(id, at, tx);
+    }
+
+    pub(super) fn play_book_for_remote_list(&mut self, id: &str, at: Option<f64>, tx: &mut Tx) {
         self.cancel_play_request();
         if !self.check_before_play(id, at) {
             self.play_checked(id, at, tx);
@@ -295,9 +310,11 @@ impl State {
         self.play_seq += 1;
         self.play_loading = None;
         self.queue_start = None;
+        self.remote_lists.remote_queue_start = None;
     }
 
     pub fn play_queued(&mut self, id: &str, automatic: bool, tx: &mut Tx) {
+        self.remote_lists.remote_play_queue.clear();
         self.cancel_play_request();
         let deadline = automatic.then(|| self.player.clock_deadline()).flatten();
         self.queue_start = Some((id.to_owned(), deadline));
@@ -337,7 +354,7 @@ impl State {
             self.toast(crate::t!("book.ebook_only"), tx);
             return;
         }
-        if self.queue_expired(tx.clock()) {
+        if self.queue_expired(tx.clock()) || self.remote_queue_expired(tx.clock()) {
             return;
         }
         if self.play_loading.as_deref() == Some(id) {
@@ -447,6 +464,8 @@ impl State {
             if self.play_server_copy(&book.id, at, tx) {
                 return;
             }
+            #[cfg(target_os = "android")]
+            self.report_auto_play_failure(crate::t!("toast.local_files_missing"), false);
             self.toast(crate::t!("toast.local_files_missing"), tx);
             return;
         };
@@ -454,6 +473,8 @@ impl State {
             if self.play_server_copy(&book.id, at, tx) {
                 return;
             }
+            #[cfg(target_os = "android")]
+            self.report_auto_play_failure(crate::t!("toast.no_playable_files"), false);
             self.toast(crate::t!("toast.no_playable_files"), tx);
             return;
         };
@@ -520,6 +541,8 @@ impl State {
                     if state.play_server_copy(&id, at, tx) {
                         return true;
                     }
+                    #[cfg(target_os = "android")]
+                    state.report_auto_play_failure(crate::t!("toast.no_playable_files"), false);
                     state.toast(crate::t!("toast.no_playable_files"), tx);
                     return true;
                 };
@@ -536,6 +559,8 @@ impl State {
                             tx.clock(),
                         ) {
                             if !state.play_server_copy(&id, at, tx) {
+                                #[cfg(target_os = "android")]
+                                state.report_auto_play_failure(&err, false);
                                 state.toast(err, tx);
                             }
                         } else {
@@ -551,10 +576,16 @@ impl State {
                     }
                     Some(Err(err)) => {
                         if !state.play_server_copy(&id, at, tx) {
+                            #[cfg(target_os = "android")]
+                            state.report_auto_play_failure(&err, false);
                             state.toast(err, tx);
                         }
                     }
-                    None => state.toast(crate::t!("toast.no_playable_files"), tx),
+                    None => {
+                        #[cfg(target_os = "android")]
+                        state.report_auto_play_failure(crate::t!("toast.no_playable_files"), false);
+                        state.toast(crate::t!("toast.no_playable_files"), tx);
+                    }
                 }
                 true
             });
@@ -665,6 +696,8 @@ impl State {
                             tx.clock(),
                         ) {
                             super::sessions::close_orphaned_session(client, session_id);
+                            #[cfg(target_os = "android")]
+                            state.report_auto_play_failure(&error.to_string(), false);
                             state.toast(error.to_string(), tx);
                         } else {
                             state.start_listening_session(
@@ -677,7 +710,15 @@ impl State {
                             state.playback_changed(tx);
                         }
                     }
-                    Err(error) => state.toast(error.to_string(), tx),
+                    Err(error) => {
+                        let msg = error.to_string();
+                        #[cfg(target_os = "android")]
+                        state.report_auto_play_failure(
+                            &msg,
+                            msg.contains("rejected these credentials") || msg.contains("401"),
+                        );
+                        state.toast(msg, tx);
+                    }
                 }
                 true
             });
@@ -734,6 +775,12 @@ async fn prepare_play(
     source_name: &str,
     device: &crate::api::sessions::DeviceInfo,
 ) -> Result<(Book, PlaySession), Error> {
+    if let Some(episode_id) = book.episode_id.as_deref() {
+        let play = client
+            .play_media_session(remote_id, Some(episode_id), device)
+            .await?;
+        return Ok((book, play));
+    }
     let book = if book.chapters.is_empty() {
         let raw = client.fetch_item_detail(remote_id).await?;
         tag_server_book(raw, source_id, source_name)

@@ -36,6 +36,7 @@ pub fn demo_books() -> Vec<Book> {
                 source_name: "Demo Library".into(),
                 source_kind: SourceKind::Demo,
                 remote_id: None,
+                episode_id: None,
                 title: title.into(),
                 author: author.into(),
                 narrator: narrator.into(),

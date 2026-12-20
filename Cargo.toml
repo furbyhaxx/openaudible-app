@@ -28,6 +28,9 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 hobel = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7", features = ["native-file-dialog"] }
 
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
 # Cargo does not inherit [patch.crates-io] from dependencies; match Hobel's root Cargo.toml.
 [patch.crates-io]
 wgpu-hal = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }

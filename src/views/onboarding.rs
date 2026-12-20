@@ -10,7 +10,7 @@ use crate::State;
 use crate::local::GroupingMode;
 use crate::sources::{SourceKind, grouping_hint, grouping_key, grouping_label};
 use crate::state::OnboardingStep;
-use crate::theme::{Leading, Reflow, body, heading, ts};
+use crate::theme::{Leading, Reflow, body, eyebrow, heading, ts};
 
 pub fn render(s: &State, k: &Kit, compact: bool) -> El {
     let content = match s.onboarding.step {
@@ -18,6 +18,7 @@ pub fn render(s: &State, k: &Kit, compact: bool) -> El {
         OnboardingStep::AddLocal => render_add_local(s, k, compact),
         OnboardingStep::AddServer => render_add_server(s, k, compact),
         OnboardingStep::Libraries => render_libraries(s, k, compact),
+        OnboardingStep::SubscribePodcast => render_subscribe_podcast(s, k, compact),
         OnboardingStep::Ready => render_ready(s, k, compact),
     };
 
@@ -428,28 +429,84 @@ fn render_libraries(s: &State, k: &Kit, compact: bool) -> El {
         ));
     }
 
-    let offered = choice.libraries.iter().enumerate().map(|(index, library)| {
-        let taken = choice.taken[index];
-        let selected = choice.selected[index];
-        let note = taken.then(|| {
-            if library.media_type == "book" {
-                crate::t!("onboarding.library_taken").to_owned()
+    let offered: Vec<_> = choice
+        .libraries
+        .iter()
+        .enumerate()
+        .map(|(index, library)| {
+            let taken = choice.taken[index];
+            let selected = choice.selected[index];
+            let note = if taken {
+                Some(
+                    if library.media_type == "book" || library.media_type == "podcast" {
+                        crate::t!("onboarding.library_taken").to_owned()
+                    } else {
+                        crate::t!("onboarding.unsupported_library").to_owned()
+                    },
+                )
+            } else if library.media_type == "podcast" {
+                Some(crate::t!("onboarding.podcast_library_desc").to_owned())
             } else {
-                crate::t!("onboarding.no_podcast").to_owned()
-            }
-        });
-        (
-            index,
-            library.id.as_str(),
-            library.name.as_str(),
-            taken,
-            selected,
-            note,
-        )
-    });
+                None
+            };
+            (
+                index,
+                library.id.as_str(),
+                library.name.as_str(),
+                library.media_type.as_str(),
+                taken,
+                selected,
+                note,
+            )
+        })
+        .collect();
+    let has_books = offered.iter().any(|item| item.3 == "book");
+    let has_podcasts = offered.iter().any(|item| item.3 == "podcast");
     let list = if multiple {
-        let mut list = col().w_full().gap(4.0);
-        for (index, id, name, taken, selected, note) in offered {
+        let mut list = col().w_full().gap(6.0);
+        if has_books {
+            if has_podcasts {
+                list = list.child(eyebrow(crate::t!("onboarding.audiobook_libraries"), k));
+            }
+            for &(index, id, name, media_type, taken, selected, ref note) in &offered {
+                if media_type != "book" {
+                    continue;
+                }
+                let mut item = Checkbox::new(selected)
+                    .label(name)
+                    .disabled(taken || busy)
+                    .on_toggle(move |s: &mut State| s.toggle_library(index));
+                if let Some(note) = note {
+                    item = item.description(note);
+                }
+                list = list.child(item.build(k).key(format!("library-{id}")).min_h(44.0));
+            }
+        }
+        if has_podcasts {
+            list = list.child(
+                col()
+                    .w_full()
+                    .pt(if has_books { 8.0 } else { 0.0 })
+                    .child(eyebrow(crate::t!("onboarding.podcast_libraries"), k)),
+            );
+            for &(index, id, name, media_type, taken, selected, ref note) in &offered {
+                if media_type != "podcast" {
+                    continue;
+                }
+                let mut item = Checkbox::new(selected)
+                    .label(name)
+                    .disabled(taken || busy)
+                    .on_toggle(move |s: &mut State| s.toggle_library(index));
+                if let Some(note) = note {
+                    item = item.description(note);
+                }
+                list = list.child(item.build(k).key(format!("library-{id}")).min_h(44.0));
+            }
+        }
+        for &(index, id, name, media_type, taken, selected, ref note) in &offered {
+            if media_type == "book" || media_type == "podcast" {
+                continue;
+            }
             let mut item = Checkbox::new(selected)
                 .label(name)
                 .disabled(taken || busy)
@@ -462,7 +519,7 @@ fn render_libraries(s: &State, k: &Kit, compact: bool) -> El {
         list
     } else {
         let mut group = RadioGroup::new().label(title).disabled(busy);
-        for (index, _, name, taken, selected, note) in offered {
+        for &(index, _, name, _, taken, selected, ref note) in &offered {
             let mut item = RadioItem::new(name, selected)
                 .disabled(taken)
                 .on_select(move |s: &mut State| s.toggle_library(index));
@@ -500,7 +557,13 @@ fn render_libraries(s: &State, k: &Kit, compact: bool) -> El {
 
 fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
     let sources = s.configured_sources();
-    let books_str = crate::tp!("count.audiobooks", s.books.len());
+    let episode_count = s.books.iter().filter(|b| b.is_episode()).count();
+    let book_count = s.books.len().saturating_sub(episode_count);
+    let books_str = if episode_count > 0 && book_count == 0 {
+        crate::tp!("count.episodes", episode_count)
+    } else {
+        crate::tp!("count.audiobooks", book_count.max(s.books.len()))
+    };
     let sources_str = crate::tp!("count.sources", sources.len());
     let subtitle = crate::tf!(
         "onboarding.ready_subtitle",
@@ -512,6 +575,7 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
     for src in &sources {
         let icon_sym = match src.kind {
             SourceKind::Local => &hobel_icons::FOLDER,
+            SourceKind::Server if src.media_type == "podcast" => &hobel_icons::PODCAST,
             SourceKind::Server => &hobel_icons::SERVER,
             SourceKind::Demo => &hobel_icons::BOOK_HEADPHONES,
         };
@@ -548,10 +612,14 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
                                 .reflow(),
                         )
                         .child(
-                            text(format!("{} · {}", src.status.summary(), src.detail))
-                                .font(ts(12.5, 450.0).leading(16.0))
-                                .color(k.c.text_muted)
-                                .reflow(),
+                            text(format!(
+                                "{} · {}",
+                                src.status.summary_for(&src.media_type),
+                                src.detail
+                            ))
+                            .font(ts(12.5, 450.0).leading(16.0))
+                            .color(k.c.text_muted)
+                            .reflow(),
                         ),
                 )
                 .child(
@@ -561,6 +629,27 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
                 ),
         );
     }
+
+    let podcast_section = s.has_podcast_sources().then(|| {
+        let mut box_col = col()
+            .key("onboarding-podcasts-section")
+            .w_full()
+            .gap(8.0)
+            .pt(4.0)
+            .child(eyebrow(crate::t!("onboarding.podcasts_section_title"), k));
+        if s.can_manage_any_podcast() {
+            box_col = box_col.child(secondary_btn(
+                "ready-subscribe-podcast",
+                crate::t!("onboarding.podcast_subscribe_cta"),
+                &hobel_icons::PODCAST,
+                k,
+                State::open_onboarding_podcast_subscribe,
+            ));
+        } else {
+            box_col = box_col.child(body(crate::t!("podcast.admin_required_hint"), k));
+        }
+        box_col
+    });
 
     col()
         .w_full()
@@ -573,6 +662,7 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
             compact,
         ))
         .child(cards)
+        .children(podcast_section)
         .child(
             row()
                 .w_full()
@@ -602,4 +692,20 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
             k,
             |s, _| s.close_onboarding(),
         ))
+}
+
+fn render_subscribe_podcast(s: &State, k: &Kit, compact: bool) -> El {
+    col()
+        .w_full()
+        .max_w(440.0)
+        .gap(if compact { 12.0 } else { 16.0 })
+        .child(back_bar(crate::t!("app.back"), k, State::onboarding_back))
+        .child(step_header(
+            &hobel_icons::PODCAST,
+            crate::t!("podcast.subscribe_title"),
+            crate::t!("podcast.subscribe_desc"),
+            k,
+            compact,
+        ))
+        .child(super::podcasts::render_subscribe_panel(s, k, compact))
 }

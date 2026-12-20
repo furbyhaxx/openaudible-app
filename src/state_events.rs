@@ -726,6 +726,7 @@ mod tests {
         let mut state = State::default();
         state.onboarding.open = false;
         state.server_sources.push(ServerSourceConfig {
+            media_type: "book".into(),
             id: "srv-1".into(),
             name: "ABS".into(),
             server: "http://abs".into(),

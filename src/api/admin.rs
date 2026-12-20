@@ -26,6 +26,16 @@ impl AdminPermissions {
         matches!(self.user_type.as_str(), "root" | "admin")
     }
 
+    pub fn can_manage_collections(&self) -> bool {
+        self.is_admin() || self.update
+    }
+    pub fn can_delete_collections(&self) -> bool {
+        self.is_admin() || self.delete
+    }
+    pub fn can_download(&self) -> bool {
+        self.is_admin() || self.download
+    }
+
     pub fn can_edit_metadata(&self) -> bool {
         self.is_admin() || self.update
     }

@@ -15,9 +15,18 @@ const BACKOFF_SECONDS: f64 = 5.0;
 pub(super) struct SavedPositions {
     #[serde(default)]
     hidden: HashSet<String>,
-    disabled: bool,
+    pub(super) disabled: bool,
     last_book: Option<String>,
     pub(super) books: HashMap<String, Entry>,
+}
+
+#[cfg(any(test, target_os = "android"))]
+impl SavedPositions {
+    pub(super) fn saved_point(&self, id: &str) -> Option<(f64, bool)> {
+        self.books
+            .get(id)
+            .map(|entry| (entry.local.seconds, entry.local.finished))
+    }
 }
 
 /// One server book's progress: the device cursor, what the server last agreed to, and an
@@ -36,6 +45,11 @@ pub(super) struct Entry {
     /// Bumped by every explicit mark, so an old acknowledgement cannot retire a newer one.
     #[serde(default)]
     mark_seq: u64,
+    /// Parent library item id (for podcast episodes) and optional episode id.
+    #[serde(default)]
+    remote_id: Option<String>,
+    #[serde(default)]
+    episode_id: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -74,6 +88,8 @@ impl Entry {
             mark: None,
             mark_position: 0.0,
             mark_seq: 0,
+            remote_id: book.remote_id.clone(),
+            episode_id: book.episode_id.clone(),
         }
     }
 
@@ -576,11 +592,11 @@ impl State {
         let Some(handle) = self.ui_dispatcher() else {
             return;
         };
-        let Some((source, remote_id)) = id.split_once(':') else {
+        let Some((source, rest)) = id.split_once(':') else {
             self.progress.failed.insert(id, None);
             return;
         };
-        let (source, remote_id) = (source.to_owned(), remote_id.to_owned());
+        let source = source.to_owned();
         let Some(client) = self.client_for(&source).filter(|_| {
             self.server_sources
                 .iter()
@@ -592,20 +608,32 @@ impl State {
         let Some(snapshot) = self.progress.saved.books.get(&id).cloned() else {
             return;
         };
+        let (remote_id, episode_id) = entry_target(&snapshot, rest);
         let generation = self.progress.generation;
         self.progress.busy.insert(source.clone());
         let release = source.clone();
         let job_id = id.clone();
         if !background("compare-progress", async move {
             let mut device = None;
-            let result = match client.read_position(&remote_id).await {
+            let res = match &episode_id {
+                Some(ep_id) => client.read_episode_position(&remote_id, ep_id).await,
+                None => client.read_position(&remote_id).await,
+            };
+            let result = match res {
                 Ok((seconds, finished, updated)) => {
                     let remote = Point {
                         seconds: seconds.clamp(0.0, snapshot.duration),
                         finished: finished || crate::model::reached_end(seconds, snapshot.duration),
                     };
                     if snapshot.conflict(remote) && updated != 0 {
-                        device = client.listening_device(&remote_id, seconds, updated).await;
+                        device = match &episode_id {
+                            Some(ep_id) => {
+                                client
+                                    .episode_listening_device(&remote_id, ep_id, seconds, updated)
+                                    .await
+                            }
+                            None => client.listening_device(&remote_id, seconds, updated).await,
+                        };
                     }
                     Ok((remote, device))
                 }
@@ -747,14 +775,15 @@ impl State {
     }
 
     fn send_position(&mut self, id: String) {
-        let Some((source, remote_id)) = id.split_once(':') else {
+        let Some((source, rest)) = id.split_once(':') else {
             return;
         };
-        let (source, remote_id) = (source.to_owned(), remote_id.to_owned());
+        let source = source.to_owned();
         let (Some(handle), Some(client)) = (self.ui_dispatcher(), self.client_for(&source)) else {
             return;
         };
         let entry = self.progress.saved.books[&id].clone();
+        let (remote_id, episode_id) = entry_target(&entry, rest);
         let sent = entry.payload();
         let generation = self.progress.generation;
         self.progress.busy.insert(source.clone());
@@ -762,9 +791,24 @@ impl State {
         let release = source.clone();
         let job_id = id.clone();
         if !background("progress", async move {
-            let result = client
-                .sync_progress(&remote_id, sent.point.seconds, entry.duration, sent.mark)
-                .await;
+            let result = match &episode_id {
+                Some(ep_id) => {
+                    client
+                        .sync_episode_progress(
+                            &remote_id,
+                            ep_id,
+                            sent.point.seconds,
+                            entry.duration,
+                            sent.mark,
+                        )
+                        .await
+                }
+                None => {
+                    client
+                        .sync_progress(&remote_id, sent.point.seconds, entry.duration, sent.mark)
+                        .await
+                }
+            };
             handle.update_if(move |state, tx| {
                 if generation != state.progress.generation {
                     return false;
@@ -930,6 +974,16 @@ impl State {
     }
 }
 
+fn entry_target(entry: &Entry, rest: &str) -> (String, Option<String>) {
+    match (&entry.remote_id, &entry.episode_id) {
+        (Some(remote), episode) => (remote.clone(), episode.clone()),
+        _ => match rest.split_once(':') {
+            Some((remote, episode)) => (remote.to_owned(), Some(episode.to_owned())),
+            None => (rest.to_owned(), None),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,6 +1100,7 @@ mod tests {
                 username: "kid".into(),
                 library_id: None,
                 library_name: None,
+                media_type: "book".into(),
                 enabled: true,
             });
         state
@@ -1178,6 +1233,7 @@ mod tests {
                 username: "kid".into(),
                 library_id: None,
                 library_name: None,
+                media_type: "book".into(),
                 enabled: true,
             });
         state.source_books.insert("local-1".into(), vec![local]);

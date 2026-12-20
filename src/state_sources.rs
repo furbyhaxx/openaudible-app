@@ -5,6 +5,7 @@ use hobel::Tx;
 
 use super::State;
 use super::storage::background;
+use crate::api::PodcastShow;
 use crate::api::{Account, Client, Error};
 use crate::local::{LocalSourceConfig, ScanProgress, ScannedBook};
 use crate::model::{AuthSession, Book, Library, merge_key, same_book};
@@ -36,6 +37,7 @@ impl State {
         if let Some(&request) = self.source_requests.get(id) {
             self.finish_source_request(id, request);
         }
+        self.remote_lists.invalidate_source(id);
         self.stop_source_events(id);
         self.detail_seq += 1;
         self.detail_loading = None;
@@ -271,13 +273,13 @@ impl State {
         None
     }
 
-    pub(crate) fn apply_server_catalog(
-        &mut self,
-        source_id: &str,
-        account: Account,
-        library: Library,
-        raw_books: Vec<Book>,
-    ) {
+    pub(crate) fn apply_server_catalog(&mut self, source_id: &str, catalog: ServerCatalog) {
+        let ServerCatalog {
+            account,
+            library,
+            books: raw_books,
+            podcasts,
+        } = catalog;
         if !self.server_sources.iter().any(|s| {
             s.id == source_id
                 && s.enabled
@@ -291,6 +293,7 @@ impl State {
         if let Some(cfg) = self.server_sources.iter_mut().find(|s| s.id == source_id) {
             cfg.library_id = Some(library.id.clone());
             cfg.library_name = Some(library.name.clone());
+            cfg.media_type = library.media_type.clone();
             cfg.username = account.session.username.clone();
             cfg.server = account.session.server.clone();
         }
@@ -305,6 +308,18 @@ impl State {
             .insert(source_id.to_owned(), account.session.clone());
         self.save_server_credential(source_id, Some(account.session.clone()));
         self.set_server_permissions(source_id, account.permissions.clone());
+        self.retain_library_lists(source_id, &library.id);
+        self.podcasts
+            .capabilities
+            .insert(source_id.to_owned(), account.capabilities);
+        self.podcasts
+            .folders
+            .insert(source_id.to_owned(), library.folders);
+        if library.media_type == "podcast" {
+            self.podcasts.shows.insert(source_id.to_owned(), podcasts);
+        } else {
+            self.podcasts.shows.remove(source_id);
+        }
 
         let mut books = Vec::with_capacity(raw_books.len());
         for raw in raw_books {
@@ -320,7 +335,6 @@ impl State {
         self.source_books.insert(source_id.to_owned(), books);
         self.source_statuses
             .insert(source_id.to_owned(), SourceStatus::Ready { count });
-
         self.storage.live_bookmarks.retain(|saved| {
             if saved.server != account.session.server || saved.username != account.session.username
             {
@@ -346,6 +360,7 @@ impl State {
         self.demo_mode = false;
         self.rebuild_merged_catalog();
         self.reconcile_server_bookmarks(source_id, &account.bookmarks);
+        self.refresh_remote_lists_for(source_id, None);
         self.save_preferences();
     }
 
@@ -456,6 +471,8 @@ impl State {
         if queue_covers {
             self.queue_cover_loads();
         }
+        #[cfg(target_os = "android")]
+        self.sync_android_auto();
     }
 
     pub fn scan_local_source(&mut self, source_id: &str, tx: &mut Tx) {
@@ -672,8 +689,8 @@ impl State {
                     return false;
                 }
                 match result {
-                    Ok((account, library, books)) => {
-                        state.apply_server_catalog(&sid, account, library, books);
+                    Ok(catalog) => {
+                        state.apply_server_catalog(&sid, catalog);
                         state.update_book_position();
                         state.on_server_catalog_refreshed(&sid, tx);
                     }
@@ -799,9 +816,11 @@ impl State {
         for list in &mut self.custom_lists {
             list.book_ids.retain(|id| !owned(id));
         }
+        self.remove_source_remote_lists(source_id);
         self.credential_errors.remove(source_id);
         self.shortcuts_dirty = true;
         self.source_books.remove(source_id);
+        self.remove_source_podcasts(source_id);
         self.source_statuses.remove(source_id);
         self.clear_source_shares(source_id);
         self.save_preferences();
@@ -833,23 +852,51 @@ impl State {
         library: Library,
         books: Vec<Book>,
     ) -> String {
+        self.add_server_source_from_fetched(
+            name,
+            ServerCatalog {
+                account,
+                library,
+                books,
+                podcasts: Vec::new(),
+            },
+        )
+    }
+
+    pub(crate) fn add_server_source_from_fetched(
+        &mut self,
+        name: String,
+        catalog: ServerCatalog,
+    ) -> String {
         let id = next_source_id("srv", self.server_sources.iter().map(|s| s.id.clone()));
         let cfg = ServerSourceConfig {
             id: id.clone(),
             name,
-            server: account.session.server.clone(),
-            username: account.session.username.clone(),
-            library_id: Some(library.id.clone()),
-            library_name: Some(library.name.clone()),
+            server: catalog.account.session.server.clone(),
+            username: catalog.account.session.username.clone(),
+            library_id: Some(catalog.library.id.clone()),
+            library_name: Some(catalog.library.name.clone()),
+            media_type: catalog.library.media_type.clone(),
             enabled: true,
         };
         self.server_sources.push(cfg);
-        self.apply_server_catalog(&id, account, library, books);
+        self.apply_server_catalog(&id, catalog);
         id
     }
 }
 
-/// Signs in and lists the audiobook libraries the account can use.
+pub(crate) struct ServerCatalog {
+    pub account: Account,
+    pub library: Library,
+    pub books: Vec<Book>,
+    pub podcasts: Vec<PodcastShow>,
+}
+
+pub(crate) fn library_supported(media_type: &str) -> bool {
+    matches!(media_type, "book" | "podcast")
+}
+
+/// Signs in and lists the libraries the account can use.
 pub(crate) async fn login_and_list_libraries(
     server: String,
     username: Option<String>,
@@ -868,13 +915,17 @@ pub(crate) async fn list_libraries(session: AuthSession) -> Result<Vec<Library>,
     book_libraries(&Client::authorized(&session)?).await
 }
 
-pub(crate) async fn fetch_library_books(
+pub(crate) async fn fetch_library_content(
     session: &AuthSession,
-    library_id: &str,
-) -> Result<Vec<Book>, Error> {
-    Client::authorized(session)?
-        .fetch_library_items(library_id)
-        .await
+    library: &Library,
+) -> Result<(Vec<Book>, Vec<PodcastShow>), Error> {
+    let client = Client::authorized(session)?;
+    if library.media_type == "podcast" {
+        let (shows, books) = client.fetch_podcast_catalog(&library.id).await?;
+        Ok((books, shows))
+    } else {
+        Ok((client.fetch_library_items(&library.id).await?, Vec::new()))
+    }
 }
 
 /// Loads the catalog of the library a source remembers. A library the server no longer offers
@@ -882,11 +933,11 @@ pub(crate) async fn fetch_library_books(
 pub(crate) async fn fetch_server_catalog(
     session: AuthSession,
     library_id: Option<String>,
-) -> Result<(Account, Library, Vec<Book>), Error> {
+) -> Result<ServerCatalog, Error> {
     let client = Client::authorized(&session)?;
     let account = client.authorize().await?;
     let mut libraries = book_libraries(&client).await?;
-    libraries.retain(|l| l.media_type == "book");
+    libraries.retain(|l| library_supported(&l.media_type));
     let library = match library_id {
         Some(wanted) => libraries
             .iter()
@@ -898,13 +949,18 @@ pub(crate) async fn fetch_server_catalog(
             return Err(Error::from(crate::t!("settings.library_choose").to_owned()));
         }
     };
-    let books = client.fetch_library_items(&library.id).await?;
-    Ok((account, library, books))
+    let (books, podcasts) = fetch_library_content(&account.session, &library).await?;
+    Ok(ServerCatalog {
+        account,
+        library,
+        books,
+        podcasts,
+    })
 }
 
 async fn book_libraries(client: &Client) -> Result<Vec<Library>, Error> {
     let libraries = client.fetch_libraries().await?;
-    if !libraries.iter().any(|l| l.media_type == "book") {
+    if !libraries.iter().any(|l| library_supported(&l.media_type)) {
         return Err(crate::api::no_libraries());
     }
     Ok(libraries)
@@ -946,6 +1002,7 @@ mod merge_tests {
             server: "http://abs".into(),
             username: "kid".into(),
             library_id: None,
+            media_type: "book".into(),
             library_name: None,
             enabled: true,
         });

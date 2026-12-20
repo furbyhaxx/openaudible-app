@@ -87,11 +87,11 @@ impl State {
                 continue;
             }
             let Some(book) = self.book(&id) else {
+                if let Some((source_id, remote_id)) = self.podcasts.cover_target(&id) {
+                    server_jobs.push((id, source_id, remote_id));
+                }
                 continue;
             };
-            if !book.has_cover {
-                continue;
-            }
             match book.source_kind {
                 SourceKind::Local => local_ids.push(id),
                 SourceKind::Server => {
@@ -239,6 +239,8 @@ impl State {
         }
         self.player.set_artwork(&id, &bytes);
         let bytes = Arc::<[u8]>::from(bytes);
+        #[cfg(target_os = "android")]
+        super::android_auto::store_cover(&id, bytes.clone());
         let image = self.images.load_scaled_with_limits(
             bytes.clone(),
             COVER_SIDE as f32,

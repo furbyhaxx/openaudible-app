@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Save books in supported browsers and resume after an offline reload.
+- Browse podcast episodes, series in reading order and individual narrators. Manage Audiobookshelf collections, playlists, public shares and RSS feeds.
+- Sync listening sessions and optionally clip titles and times. Hide a book from Continue on one device or reset progress with confirmation.
+- Review server metadata edits, upload files and manage libraries with a permitted account.
+- Jump between files independently of chapters, extend the sleep timer and see local listening time and streaks.
+
 ### Fixed
 
 - Choose one or more server libraries, sign out without removing the source, and reconnect an existing account.
