@@ -1894,27 +1894,24 @@ impl PlaybackController {
                     active.position = end;
                 }
                 active.timer = Timer::Off;
+                let target = active.position;
+                let at_end = target >= active.book.duration;
                 slept = self.is_playing();
-                let target = self.position();
                 self.pause();
-                self.seek(target);
-            } else if let Some(None) = track_end {
-                active.position = active.book.duration;
-                if active.book.duration > 0.0 && self.is_playing() {
-                    // The decoder is already at EOF. Seeking there can fail on the last packet.
-                    self.pause();
+                if !at_end {
+                    self.seek(target);
                 }
             } else if let Some(Some(next)) = track_end {
                 let want_play = self.is_playing();
                 self.seek_or_reopen(next, false, want_play, now);
             } else if !matches!(active.source, Source::Remote { .. })
                 && active.book.duration > 0.0
-                && active.position >= active.book.duration
-                && self.is_playing()
+                && check_pos >= active.book.duration
+                && matches!(active.transport, Transport::Playing { .. })
             {
-                let target = self.position();
+                // The last packet can end before the declared duration. Never seek past it.
+                active.position = active.book.duration;
                 self.pause();
-                self.seek(target);
             }
         }
         if self
