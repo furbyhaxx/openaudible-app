@@ -1261,6 +1261,8 @@ mod tests {
 
     fn server_source(id: &str, name: &str, lib_id: &str) -> ServerSourceConfig {
         ServerSourceConfig {
+            auth_kind: crate::sources::ServerAuthKind::Password,
+            user_context: None,
             media_type: "book".into(),
             id: id.into(),
             name: name.into(),
@@ -1299,6 +1301,7 @@ mod tests {
         s.server_sessions.insert(
             "srv-1".into(),
             AuthSession {
+                refresh_token: None,
                 is_admin: false,
                 server: "http://127.0.0.1:1".into(),
                 username: "qa".into(),

@@ -3,7 +3,7 @@ use hobel_kit::{Checkbox, Kit, RadioGroup, RadioItem};
 
 use super::onboarding_parts::{
     back_bar, busy_status, choice_card, configured_pills, error_banner, form_field, hero_header,
-    primary_cta, secondary_btn, step_header,
+    primary_cta, secondary_btn, secondary_btn_tx, step_header,
 };
 use super::viewport;
 use crate::State;
@@ -273,13 +273,9 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
 fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
     let reconnecting = s.onboarding.reconnect.is_some();
     let key = s.onboarding.use_key;
-    let secret = if key {
-        crate::t!("onboarding.api_key")
-    } else {
-        crate::t!("onboarding.password")
-    };
     let busy = s.onboarding.busy;
     let locked = busy || reconnecting;
+    let waiting_oidc = s.onboarding.oidc_pending();
     let gap = if compact { 8.0 } else { 12.0 };
     let (title, subtitle) = if reconnecting {
         (
@@ -292,6 +288,161 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
             crate::t!("onboarding.connect_server_subtitle"),
         )
     };
+    let trimmed_url = s.onboarding.server_url.text.trim();
+    let normalized_url = crate::api::Client::new(trimmed_url)
+        .ok()
+        .map(|client| client.base().as_str().trim_end_matches('/').to_owned());
+    let status = s
+        .onboarding
+        .server_status
+        .as_ref()
+        .filter(|st| normalized_url.as_deref() == Some(st.server.as_str()));
+    let supports_local = status.is_none_or(|st| st.supports_local());
+    let supports_oidc = status.is_some_and(|st| st.supports_oidc());
+    let oidc_label = status
+        .and_then(|st| st.oidc_button_label().map(str::to_owned))
+        .unwrap_or_else(|| crate::t!("onboarding.sign_in_oidc").to_owned());
+    let show_password_form = key || supports_local;
+
+    let mut fields = col()
+        .w_full()
+        .gap(if compact { 8.0 } else { 10.0 })
+        .child(form_field(
+            &s.onboarding.server_name,
+            crate::t!("onboarding.server_name"),
+            "Home ABS",
+            "server-name",
+            None,
+            locked,
+            k,
+            |s| &mut s.onboarding.server_name,
+            None,
+        ))
+        .child(form_field(
+            &s.onboarding.server_url,
+            crate::t!("onboarding.server_url"),
+            "https://audiobooks.example.com",
+            "server-url",
+            Some(Autofill::Url),
+            locked,
+            k,
+            |s| &mut s.onboarding.server_url,
+            None,
+        ));
+
+    if key {
+        fields = fields.child(form_field(
+            &s.onboarding.api_key,
+            crate::t!("onboarding.api_key"),
+            crate::t!("onboarding.api_key"),
+            "api-key",
+            None,
+            busy,
+            k,
+            |s| &mut s.onboarding.api_key,
+            Some(State::submit_server_source),
+        ));
+    } else if supports_local {
+        fields = fields
+            .child(form_field(
+                &s.onboarding.username,
+                crate::t!("onboarding.username"),
+                crate::t!("onboarding.username"),
+                "username",
+                Some(Autofill::Username),
+                locked,
+                k,
+                |s| &mut s.onboarding.username,
+                None,
+            ))
+            .child(form_field(
+                &s.onboarding.password,
+                crate::t!("onboarding.password"),
+                crate::t!("onboarding.password"),
+                "password",
+                Some(Autofill::CurrentPassword),
+                busy,
+                k,
+                |s| &mut s.onboarding.password,
+                Some(State::submit_server_source),
+            ));
+    } else {
+        fields = fields.child(body(crate::t!("onboarding.local_disabled"), k));
+    }
+
+    let mut actions = col().w_full().pt(4.0).gap(8.0);
+    if waiting_oidc {
+        actions = actions
+            .child(busy_status(s.onboarding.status_msg.as_deref(), k))
+            .child(secondary_btn(
+                "oidc-cancel",
+                crate::t!("onboarding.oidc_cancel"),
+                &hobel_icons::X,
+                k,
+                State::cancel_oidc_sign_in,
+            ));
+    } else {
+        if supports_oidc && !supports_local && !key {
+            actions = actions.child(primary_cta(
+                "sign-in-oidc",
+                &oidc_label,
+                busy,
+                k,
+                State::start_oidc_sign_in,
+            ));
+        } else if show_password_form {
+            actions = actions.child(primary_cta(
+                "sign-in",
+                if busy {
+                    crate::t!("onboarding.connecting")
+                } else {
+                    crate::t!("onboarding.test_connect")
+                },
+                busy,
+                k,
+                State::submit_server_source,
+            ));
+        }
+        if !busy {
+            if supports_oidc && (supports_local || key) {
+                actions = actions.child(secondary_btn_tx(
+                    "sign-in-oidc",
+                    &oidc_label,
+                    &hobel_icons::LOG_IN,
+                    k,
+                    State::start_oidc_sign_in,
+                ));
+            } else if status.is_none() && normalized_url.is_some() && !s.onboarding.status_checking
+            {
+                actions = actions.child(secondary_btn(
+                    "check-server-methods",
+                    crate::t!("onboarding.check_methods"),
+                    &hobel_icons::REFRESH_CW,
+                    k,
+                    State::check_server_methods,
+                ));
+            }
+            actions = actions.child(secondary_btn(
+                "login-method",
+                if key {
+                    crate::t!("onboarding.use_password")
+                } else {
+                    crate::t!("onboarding.use_key")
+                },
+                &hobel_icons::USER,
+                k,
+                State::switch_login_method,
+            ));
+        }
+        if busy {
+            actions = actions.child(busy_status(s.onboarding.status_msg.as_deref(), k));
+        } else if s.onboarding.status_checking {
+            actions = actions.child(busy_status(
+                Some(crate::t!("onboarding.checking_methods")),
+                k,
+            ));
+        }
+    }
 
     col()
         .w_full()
@@ -305,89 +456,8 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                 .child(heading(title, if compact { 22.0 } else { 26.0 }, k))
                 .child(body(subtitle, k)),
         )
-        .child(
-            col()
-                .w_full()
-                .gap(if compact { 8.0 } else { 10.0 })
-                .child(form_field(
-                    &s.onboarding.server_name,
-                    crate::t!("onboarding.server_name"),
-                    "Home ABS",
-                    "server-name",
-                    None,
-                    locked,
-                    k,
-                    |s| &mut s.onboarding.server_name,
-                    None,
-                ))
-                .child(form_field(
-                    &s.onboarding.server_url,
-                    crate::t!("onboarding.server_url"),
-                    "https://audiobooks.example.com",
-                    "server-url",
-                    Some(Autofill::Url),
-                    locked,
-                    k,
-                    |s| &mut s.onboarding.server_url,
-                    None,
-                ))
-                .children((!key).then(|| {
-                    form_field(
-                        &s.onboarding.username,
-                        crate::t!("onboarding.username"),
-                        crate::t!("onboarding.username"),
-                        "username",
-                        Some(Autofill::Username),
-                        locked,
-                        k,
-                        |s| &mut s.onboarding.username,
-                        None,
-                    )
-                }))
-                .child(form_field(
-                    &s.onboarding.password,
-                    secret,
-                    secret,
-                    if key { "api-key" } else { "password" },
-                    (!key).then_some(Autofill::CurrentPassword),
-                    busy,
-                    k,
-                    |s| &mut s.onboarding.password,
-                    Some(State::submit_server_source),
-                )),
-        )
-        .child(
-            col()
-                .w_full()
-                .pt(4.0)
-                .gap(8.0)
-                .child(primary_cta(
-                    "sign-in",
-                    if busy {
-                        crate::t!("onboarding.connecting")
-                    } else {
-                        crate::t!("onboarding.test_connect")
-                    },
-                    busy,
-                    k,
-                    State::submit_server_source,
-                ))
-                .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
-                .children((!busy).then(|| {
-                    secondary_btn(
-                        "login-method",
-                        if key {
-                            crate::t!("onboarding.use_password")
-                        } else {
-                            crate::t!("onboarding.use_key")
-                        },
-                        &hobel_icons::USER,
-                        k,
-                        State::switch_login_method,
-                    )
-                }))
-                .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k))),
-        )
+        .child(fields)
+        .child(actions)
 }
 
 fn render_libraries(s: &State, k: &Kit, compact: bool) -> El {

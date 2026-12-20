@@ -199,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def forward_headers(self) -> dict[str, str]:
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP and k.lower() != "host"}
-        headers["Host"] = f"{self.cfg.upstream_host}:{self.cfg.upstream_port}"
+        headers["Host"] = self.headers.get("Host") or f"{self.cfg.upstream_host}:{self.cfg.upstream_port}"
         headers["Connection"] = "close"
         return headers
 

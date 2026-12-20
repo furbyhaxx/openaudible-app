@@ -334,7 +334,12 @@ impl State {
                             None => Err(crate::t!("toast.nothing_to_download").to_owned()),
                         }
                     }
-                    Err(error) => Err(error.to_string()),
+                    Err(error) => {
+                        if matches!(error, crate::api::Error::Http(401)) {
+                            state.expire_server_session(&book.source_id);
+                        }
+                        Err(error.to_string())
+                    }
                 };
                 let update = match update {
                     Ok(update) => update,

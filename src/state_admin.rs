@@ -1441,6 +1441,8 @@ mod admin_tests {
         let mut state = State::default();
         state.onboarding.open = false;
         state.server_sources.push(ServerSourceConfig {
+            auth_kind: crate::sources::ServerAuthKind::Password,
+            user_context: None,
             media_type: "book".into(),
             id: "srv-1".into(),
             name: "Home ABS".into(),
@@ -1453,6 +1455,7 @@ mod admin_tests {
         state.server_sessions.insert(
             "srv-1".into(),
             AuthSession {
+                refresh_token: None,
                 is_admin: Default::default(),
                 server: "http://127.0.0.1:1".into(),
                 username: "tester".into(),

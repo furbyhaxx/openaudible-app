@@ -43,6 +43,8 @@ mod events;
 mod library;
 #[path = "state_network.rs"]
 mod network;
+#[path = "state_oidc.rs"]
+mod oidc;
 #[path = "state_onboarding.rs"]
 mod onboarding;
 #[path = "state_progress.rs"]
@@ -881,6 +883,9 @@ impl State {
             changed = true;
         }
         if self.poll_pending_link(tx) {
+            changed = true;
+        }
+        if self.poll_onboarding(now, tx) {
             changed = true;
         }
         if self.poll_search(now, tx) {

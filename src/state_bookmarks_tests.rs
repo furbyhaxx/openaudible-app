@@ -56,6 +56,8 @@ fn server_book(source_id: &str, remote_id: &str, title: &str) -> Book {
 
 fn srv_cfg(id: &str, server: &str, username: &str, lib: &str) -> ServerSourceConfig {
     ServerSourceConfig {
+        auth_kind: crate::sources::ServerAuthKind::Password,
+        user_context: None,
         media_type: "book".into(),
         id: id.into(),
         name: id.into(),
@@ -70,6 +72,7 @@ fn srv_cfg(id: &str, server: &str, username: &str, lib: &str) -> ServerSourceCon
 fn account_for(server: &str, username: &str, bookmarks: Vec<ServerBookmark>) -> Account {
     Account::for_test(
         AuthSession {
+            refresh_token: None,
             is_admin: Default::default(),
             server: server.into(),
             username: username.into(),
@@ -101,6 +104,7 @@ fn setup_server_state(source_id: &str, item_id: &str) -> TestApp<State> {
     state.server_sessions.insert(
         source_id.into(),
         AuthSession {
+            refresh_token: None,
             is_admin: Default::default(),
             server: "http://127.0.0.1:9999".into(),
             username: "alice".into(),

@@ -10,6 +10,8 @@ Run `cargo run` to sign in to a server. Open a book to read its synopsis or jump
 
 To connect with an Audiobookshelf API key, choose **Use an API key** on the server form. Enter the server address and the key. The server identifies the account. Switching back to a password clears the key.
 
+For OpenID Connect, enter the server address and choose the sign-in button the server provides. Finish in the browser. Android uses `openaudible://oauth`. Linux requests a callback on `127.0.0.1` with a temporary port. Allow the callback in the server’s OpenID settings. On the web, proxy `/status` and `/auth/` on the same origin and serve `/oidc-callback.html`. If the server rejects the callback, use a permitted password or API key.
+
 Choose audiobook or podcast libraries. Open **Library › Podcasts** to browse shows and play or download an episode. On a server that allows subscriptions, preview a feed before adding it. Demo playback uses a simulated clock, without audio. Choose **Leave demo** in Profile to return to your library.
 
 **Library › Lists** keeps local lists separate from server collections and playlists. Server lists are read-only offline. When another client changes a list, review the server copy before applying your edits.

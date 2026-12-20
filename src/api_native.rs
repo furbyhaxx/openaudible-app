@@ -41,6 +41,156 @@ pub(super) async fn request(
         .checked()
 }
 
+pub(super) struct OidcRedirect {
+    pub location: String,
+    pub cookies: String,
+}
+
+pub(super) enum OidcRedirectError {
+    RejectedRedirectUri,
+    Error(Error),
+}
+
+pub(super) async fn start_oidc_redirect(
+    url: Url,
+) -> std::result::Result<OidcRedirect, OidcRedirectError> {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    let agent = AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(12)))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+            .into()
+    });
+    let request = ureq::http::Request::builder()
+        .method("GET")
+        .uri(url.as_str())
+        .body(String::new())
+        .map_err(|_| {
+            OidcRedirectError::Error(Error::Message("Invalid OpenID Connect request.".into()))
+        })?;
+    let mut response = agent
+        .run(request)
+        .map_err(|_| OidcRedirectError::Error(Error::Offline))?;
+    let status = response.status().as_u16();
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                OidcRedirectError::Error(Error::Message(
+                    "Audiobookshelf did not return an OpenID login URL.".into(),
+                ))
+            })?;
+        let parsed = Url::parse(&location).map_err(|_| {
+            OidcRedirectError::Error(Error::Message(
+                "Audiobookshelf returned an invalid OpenID login URL.".into(),
+            ))
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host().is_none()
+            || location
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(OidcRedirectError::Error(Error::Message(
+                "Audiobookshelf returned an unsafe OpenID login URL.".into(),
+            )));
+        }
+        let cookies = collect_cookies(response.headers().get_all("set-cookie"));
+        if cookies.is_empty() {
+            return Err(OidcRedirectError::Error(Error::Message(
+                "Audiobookshelf did not start an OpenID sign-in session.".into(),
+            )));
+        }
+        return Ok(OidcRedirect { location, cookies });
+    }
+    if status == 400 {
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(4096)
+            .read_to_string()
+            .unwrap_or_default();
+        if body.contains("redirect_uri") {
+            return Err(OidcRedirectError::RejectedRedirectUri);
+        }
+        return Err(OidcRedirectError::Error(Error::Message(
+            "OpenID Connect sign-in could not be started on this server.".into(),
+        )));
+    }
+    if status == 404 {
+        return Err(OidcRedirectError::Error(Error::Message(
+            "OpenID Connect is not enabled on this Audiobookshelf server.".into(),
+        )));
+    }
+    Err(OidcRedirectError::Error(status_error(status)))
+}
+
+pub(super) async fn request_with_cookies(
+    method: &str,
+    url: Url,
+    cookies: &str,
+    extra_header: Option<(&str, &str)>,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    let agent = AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(12)))
+            .max_redirects(0)
+            .build()
+            .into()
+    });
+    let mut request = ureq::http::Request::builder()
+        .method(method)
+        .uri(url.as_str());
+    if !cookies.is_empty() {
+        request = request.header("cookie", cookies);
+    }
+    if let Some((name, value)) = extra_header {
+        request = request.header(name, value);
+    }
+    let request = request
+        .body(String::new())
+        .map_err(|_| Error::Message("Invalid Audiobookshelf request.".into()))?;
+    let mut response = agent.run(request).map_err(|err| match err {
+        ureq::Error::StatusCode(status) => status_error(status),
+        _ => Error::Offline,
+    })?;
+    if !response.status().is_success() {
+        return Err(status_error(response.status().as_u16()));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(limit as u64)
+        .read_to_vec()
+        .map_err(|_| Error::InvalidResponse)
+}
+
+fn collect_cookies<'a>(headers: impl IntoIterator<Item = &'a ureq::http::HeaderValue>) -> String {
+    let mut pairs = Vec::new();
+    for header in headers {
+        let Ok(raw) = header.to_str() else {
+            continue;
+        };
+        let pair = raw.split(';').next().unwrap_or("").trim();
+        if let Some((name, value)) = pair.split_once('=')
+            && !name.trim().is_empty()
+            && !value.is_empty()
+        {
+            pairs.push(pair.to_owned());
+        }
+    }
+    pairs.join("; ")
+}
+
 pub(super) async fn poll_request(
     method: &str,
     url: Url,

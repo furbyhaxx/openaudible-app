@@ -3,7 +3,7 @@ use hobel_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use crate::State;
 use crate::sources::LibrarySource;
-use crate::theme::{Leading, body, heading, ts};
+use crate::theme::{Leading, Reflow, body, heading, ts};
 
 pub(super) fn hero_header(title: &str, subtitle: &str, k: &Kit, compact: bool) -> El {
     let emblem = row()
@@ -315,6 +315,44 @@ pub(super) fn secondary_btn(
                         .a11y_hidden(),
                 )
                 .on_press(on_press),
+        ),
+        2.0,
+        -2.0,
+    )
+}
+
+pub(super) fn secondary_btn_tx(
+    key: &str,
+    label: &str,
+    symbol: &'static Icon,
+    k: &Kit,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    k.focus_ring(
+        k.interactive(
+            row()
+                .key(key)
+                .grow(1.0)
+                .min_h(46.0)
+                .px(12.0)
+                .gap(7.0)
+                .center()
+                .radius(14.0)
+                .continuous_corners()
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_strong)
+                .role("button")
+                .label(label)
+                .cursor(Cursor::Pointer)
+                .child(icon(symbol, 16.0).color(k.c.text_accent).a11y_hidden())
+                .child(
+                    text(label)
+                        .font(ts(13.5, 600.0).leading(18.0))
+                        .color(k.c.text_base)
+                        .reflow()
+                        .a11y_hidden(),
+                )
+                .on_press_tx(on_press),
         ),
         2.0,
         -2.0,

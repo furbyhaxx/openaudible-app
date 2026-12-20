@@ -807,6 +807,7 @@ impl State {
                 .server_sources
                 .iter()
                 .any(|s| s.id == source_id && s.enabled)
+            && self.source_allows_sync(source_id)
             && self.client_for(source_id).is_some()
     }
 

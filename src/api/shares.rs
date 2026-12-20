@@ -950,6 +950,7 @@ mod tests {
     #[test]
     fn private_and_public_links_reject_embedded_tokens_or_queries() {
         let mut session = AuthSession {
+            refresh_token: None,
             server: "http://127.0.0.1:21872".into(),
             username: "qa-a".into(),
             token: "secret-jwt-token".into(),

@@ -260,7 +260,7 @@ impl State {
         else {
             return;
         };
-        let sync_enabled = self.progress_sync_enabled();
+        let sync_enabled = self.progress_sync_enabled() && self.source_allows_sync(&source_id);
         if session_id.is_none() && !sync_enabled {
             return;
         }
@@ -710,7 +710,9 @@ impl State {
     }
 
     fn build_dispatch(&self, session: &TrackedSession) -> Option<SessionDispatch> {
-        let sync_enabled = session.sync_enabled && self.progress_sync_enabled();
+        let sync_enabled = session.sync_enabled
+            && self.progress_sync_enabled()
+            && self.source_allows_sync(&session.source_id);
         let reported_time = self.session_reported_time(session);
         let delta = session.unsent_elapsed();
         let pos_changed = (reported_time - session.synced_time).abs() >= 0.5;

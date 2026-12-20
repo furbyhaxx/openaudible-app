@@ -8,10 +8,10 @@ use super::storage::background;
 use crate::api::PodcastShow;
 use crate::api::{Account, Client, Error};
 use crate::local::{LocalSourceConfig, ScanProgress, ScannedBook};
-use crate::model::{AuthSession, Book, Library, merge_key, same_book};
+use crate::model::{AuthSession, Book, Library, UserContext, merge_key, same_book};
 use crate::sources::{
-    LibrarySource, LocalProgress, ServerSourceConfig, SourceStatus, book_from_scanned,
-    build_source_list, next_source_id, tag_server_book,
+    LibrarySource, LocalProgress, ServerAuthKind, ServerSourceConfig, SourceStatus,
+    book_from_scanned, build_source_list, next_source_id, tag_server_book,
 };
 
 impl State {
@@ -87,6 +87,38 @@ impl State {
         self.server_sessions
             .get(source_id)
             .and_then(|session| Client::authorized(session).ok())
+    }
+
+    pub fn source_allows_download(&self, source_id: &str) -> bool {
+        self.server_sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .and_then(|s| s.user_context.as_ref())
+            .is_none_or(UserContext::can_download)
+    }
+
+    pub fn source_allows_sync(&self, source_id: &str) -> bool {
+        self.server_sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .and_then(|s| s.user_context.as_ref())
+            .is_none_or(UserContext::can_sync_progress)
+    }
+
+    pub(crate) fn expire_server_session(&mut self, source_id: &str) {
+        self.invalidate_source(source_id);
+        self.clear_source_events(source_id);
+        self.clear_admin_for_source(source_id, false);
+        self.clear_source_shares(source_id);
+        if let Some(client) = self.client_for(source_id) {
+            client.revoke_media();
+        }
+        self.server_sessions.remove(source_id);
+        self.save_server_credential(source_id, None);
+        self.source_statuses.insert(
+            source_id.to_owned(),
+            SourceStatus::Error(crate::t!("toast.sign_in_reconnect").into()),
+        );
     }
 
     /// Add or update a local folder source from a scanned result.
@@ -296,6 +328,8 @@ impl State {
             cfg.media_type = library.media_type.clone();
             cfg.username = account.session.username.clone();
             cfg.server = account.session.server.clone();
+            cfg.auth_kind = account.auth_kind;
+            cfg.user_context = Some(account.context.clone());
         }
         let source_name = self
             .server_sources
@@ -682,8 +716,9 @@ impl State {
         let attempt = self.begin_source_request(source_id);
         self.source_statuses
             .insert(sid.clone(), SourceStatus::Loading);
+        let auth_kind = cfg.auth_kind;
         if !background("refresh-server", async move {
-            let result = fetch_server_catalog(session, cfg.library_id.clone()).await;
+            let result = fetch_server_catalog(session, cfg.library_id.clone(), auth_kind).await;
             handle.update_if(move |state, tx| {
                 if !state.finish_source_request(&sid, attempt) {
                     return false;
@@ -695,11 +730,16 @@ impl State {
                         state.on_server_catalog_refreshed(&sid, tx);
                     }
                     Err(err) => {
-                        let msg = err.to_string();
-                        state
-                            .source_statuses
-                            .insert(sid.clone(), SourceStatus::Error(msg.clone()));
-                        state.toast(format!("{}: {msg}", cfg.name), tx);
+                        if err == crate::api::status_error(401) {
+                            state.expire_server_session(&sid);
+                            state.toast(format!("{}: {err}", cfg.name), tx);
+                        } else {
+                            let msg = err.to_string();
+                            state
+                                .source_statuses
+                                .insert(sid.clone(), SourceStatus::Error(msg.clone()));
+                            state.toast(format!("{}: {msg}", cfg.name), tx);
+                        }
                     }
                 }
                 true
@@ -878,6 +918,8 @@ impl State {
             library_name: Some(catalog.library.name.clone()),
             media_type: catalog.library.media_type.clone(),
             enabled: true,
+            auth_kind: catalog.account.auth_kind,
+            user_context: Some(catalog.account.context.clone()),
         };
         self.server_sources.push(cfg);
         self.apply_server_catalog(&id, catalog);
@@ -911,6 +953,13 @@ pub(crate) async fn login_and_list_libraries(
     Ok((account, libraries))
 }
 
+pub(crate) async fn list_libraries_for_account(
+    account: Account,
+) -> Result<(Account, Vec<Library>), Error> {
+    let libraries = book_libraries(&Client::authorized(&account.session)?).await?;
+    Ok((account, libraries))
+}
+
 pub(crate) async fn list_libraries(session: AuthSession) -> Result<Vec<Library>, Error> {
     book_libraries(&Client::authorized(&session)?).await
 }
@@ -933,9 +982,32 @@ pub(crate) async fn fetch_library_content(
 pub(crate) async fn fetch_server_catalog(
     session: AuthSession,
     library_id: Option<String>,
+    auth_kind: ServerAuthKind,
 ) -> Result<ServerCatalog, Error> {
-    let client = Client::authorized(&session)?;
-    let account = client.authorize().await?;
+    let mut client = Client::authorized(&session)?;
+    let mut account = match client.authorize_with_kind(auth_kind).await {
+        Ok(account) => account,
+        Err(err) if err == crate::api::status_error(401) => {
+            if let Some(refresh) = session.refresh_token.as_deref() {
+                let refreshed = client.refresh_session(refresh, auth_kind).await?;
+                client = Client::authorized(&refreshed.session)?;
+                refreshed
+            } else {
+                return Err(err);
+            }
+        }
+        Err(err) => return Err(err),
+    };
+    if !account
+        .session
+        .username
+        .eq_ignore_ascii_case(&session.username)
+    {
+        return Err(Error::Http(401));
+    }
+    if account.session.refresh_token.is_none() && auth_kind != ServerAuthKind::ApiKey {
+        account.session.refresh_token = session.refresh_token;
+    }
     let mut libraries = book_libraries(&client).await?;
     libraries.retain(|l| library_supported(&l.media_type));
     let library = match library_id {
@@ -970,7 +1042,7 @@ async fn book_libraries(client: &Client) -> Result<Vec<Library>, Error> {
 mod merge_tests {
     use crate::local::{GroupingMode, LocalSourceConfig};
     use crate::model::{Book, demo_books};
-    use crate::sources::{LocalProgress, ServerSourceConfig, SourceKind};
+    use crate::sources::{LocalProgress, ServerAuthKind, ServerSourceConfig, SourceKind};
     use crate::state::State;
 
     fn book(id: &str, source: &str, kind: SourceKind, title: &str, duration: f64) -> Book {
@@ -1005,6 +1077,8 @@ mod merge_tests {
             media_type: "book".into(),
             library_name: None,
             enabled: true,
+            auth_kind: ServerAuthKind::Password,
+            user_context: None,
         });
         state.source_books.insert(
             "local-1".into(),

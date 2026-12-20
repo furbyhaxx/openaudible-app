@@ -960,6 +960,7 @@ mod tests {
         }
 
         let session = crate::model::AuthSession {
+            refresh_token: None,
             is_admin: Default::default(),
             server: format!("http://127.0.0.1:{port}"),
             username: "qa-a".into(),

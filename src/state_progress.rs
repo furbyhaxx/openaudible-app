@@ -503,6 +503,7 @@ impl State {
         let book = self.server_copies.get(&book.id).unwrap_or(book);
         if book.source_kind != SourceKind::Server
             || !self.progress_sync_enabled()
+            || !self.source_allows_sync(&book.source_id)
             || !self.network_status.online()
             || self.handle.is_none()
             || self.client_for(&book.source_id).is_none()
@@ -553,7 +554,9 @@ impl State {
         let sessions_busy = &self.sessions.busy;
         let blocked = |id: &str| {
             source_of(id).is_none_or(|source| {
-                progress.busy.contains(source) || sessions_busy.contains(source)
+                !self.source_allows_sync(source)
+                    || progress.busy.contains(source)
+                    || sessions_busy.contains(source)
             }) || progress.prompts.iter().any(|prompt| prompt.id == id)
                 || progress.failed.contains_key(id)
                 || self.session_owns_progress_upload(id)
@@ -680,6 +683,12 @@ impl State {
             due
         });
         self.progress.failed.insert(id.to_owned(), retry);
+        if kind == FailureKind::Unauthorized
+            && *error == crate::api::status_error(401)
+            && let Some(source) = source_of(id)
+        {
+            self.expire_server_session(source);
+        }
         let unchecked = !upload
             && self
                 .progress
@@ -1095,6 +1104,8 @@ mod tests {
                 library_name: None,
                 media_type: "book".into(),
                 enabled: true,
+                auth_kind: crate::sources::ServerAuthKind::Password,
+                user_context: None,
             });
         state
             .source_books
@@ -1228,6 +1239,8 @@ mod tests {
                 library_name: None,
                 media_type: "book".into(),
                 enabled: true,
+                auth_kind: crate::sources::ServerAuthKind::Password,
+                user_context: None,
             });
         state.source_books.insert("local-1".into(), vec![local]);
         state

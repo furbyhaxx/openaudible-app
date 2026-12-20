@@ -9,6 +9,8 @@ use url::Url;
 use crate::model::{
     AuthSession, Book, Chapter, Contributor, Library, SeriesEntry, fold_text, people,
 };
+use crate::{model::UserContext, sources::ServerAuthKind};
+pub mod oidc;
 use crate::sources::SourceKind;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -143,6 +145,8 @@ pub struct Client {
 
 pub struct Account {
     pub session: AuthSession,
+    pub context: UserContext,
+    pub auth_kind: ServerAuthKind,
     pub permissions: admin::AdminPermissions,
     pub capabilities: UserCapabilities,
     pub bookmarks: Vec<ServerBookmark>,
@@ -166,6 +170,11 @@ impl Account {
     #[cfg(test)]
     pub(crate) fn for_test(session: AuthSession, bookmarks: Vec<ServerBookmark>) -> Self {
         Self {
+            context: UserContext {
+                download: true,
+                guest: false,
+            },
+            auth_kind: ServerAuthKind::Password,
             capabilities: UserCapabilities::default(),
             permissions: admin::AdminPermissions::default(),
             session,
@@ -173,8 +182,23 @@ impl Account {
             progress: HashMap::new(),
         }
     }
+    #[cfg(test)]
+    pub(crate) fn test_account(
+        session: AuthSession,
+        context: UserContext,
+        auth_kind: ServerAuthKind,
+    ) -> Self {
+        Self {
+            capabilities: UserCapabilities::default(),
+            permissions: admin::AdminPermissions::default(),
+            session,
+            context,
+            auth_kind,
+            bookmarks: Vec::new(),
+            progress: HashMap::new(),
+        }
+    }
 }
-
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaySession {
@@ -245,10 +269,126 @@ impl Client {
         Ok(Self { base, token: None })
     }
 
+    pub fn base(&self) -> &Url {
+        &self.base
+    }
+
     pub fn authorized(session: &AuthSession) -> Result<Self> {
         let mut client = Self::new(&session.server)?;
         client.token = Some(session.token.clone());
         Ok(client)
+    }
+
+    /// Discovers which sign-in methods (`local`, `openid`) the Audiobookshelf server enables.
+    pub async fn server_status(&self) -> Result<oidc::ServerStatus> {
+        let raw: oidc::RawStatus = self.json("GET", self.url(&["status"]), None).await?;
+        if let Some(app) = raw.app.as_deref()
+            && app != "audiobookshelf"
+        {
+            return Err(Error::Message(
+                "This address does not look like an Audiobookshelf server.".into(),
+            ));
+        }
+        let auth_methods = if raw.auth_methods.is_empty() {
+            vec!["local".into()]
+        } else {
+            raw.auth_methods
+        };
+        let (openid_button_text, custom_login_message) = match raw.auth_form_data {
+            Some(form) => (
+                form.auth_open_id_button_text,
+                form.auth_login_custom_message,
+            ),
+            None => (None, None),
+        };
+        Ok(oidc::ServerStatus {
+            server: self.base.as_str().trim_end_matches('/').into(),
+            server_version: raw.server_version,
+            is_init: raw.is_init,
+            auth_methods,
+            openid_button_text,
+            custom_login_message,
+        })
+    }
+
+    pub fn web_oidc_url(&self, callback_url: &str) -> String {
+        let mut url = self.url(&["auth", "openid"]);
+        url.query_pairs_mut().append_pair("callback", callback_url);
+        url.into()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn start_oidc(
+        &self,
+        redirect_uri: &str,
+        state: &str,
+        code_challenge: &str,
+    ) -> std::result::Result<(String, String), OidcStartError> {
+        let mut url = self.url(&["auth", "openid"]);
+        url.query_pairs_mut()
+            .append_pair("code_challenge", code_challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("response_type", "code")
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("client_id", "OpenAudible")
+            .append_pair("state", state);
+        match transport::start_oidc_redirect(url).await {
+            Ok(redirect) => Ok((redirect.location, redirect.cookies)),
+            Err(transport::OidcRedirectError::RejectedRedirectUri) => {
+                Err(OidcStartError::RejectedRedirectUri)
+            }
+            Err(transport::OidcRedirectError::Error(err)) => Err(OidcStartError::Error(err)),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn finish_oidc(
+        &self,
+        cookies: &str,
+        code: &str,
+        state: &str,
+        code_verifier: &str,
+    ) -> Result<Account> {
+        let mut url = self.url(&["auth", "openid", "callback"]);
+        url.query_pairs_mut()
+            .append_pair("code", code)
+            .append_pair("state", state)
+            .append_pair("code_verifier", code_verifier);
+        let bytes = transport::request_with_cookies("GET", url, cookies, None, JSON_LIMIT).await?;
+        let response: UserResponse =
+            serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)?;
+        self.account(response.user, None, ServerAuthKind::Oidc)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn refresh_session(
+        &self,
+        refresh_token: &str,
+        auth_kind: ServerAuthKind,
+    ) -> Result<Account> {
+        let bytes = transport::request_with_cookies(
+            "POST",
+            self.url(&["auth", "refresh"]),
+            "",
+            Some(("x-refresh-token", refresh_token)),
+            JSON_LIMIT,
+        )
+        .await?;
+        let response: UserResponse =
+            serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)?;
+        self.account(response.user, None, auth_kind)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub async fn refresh_session(
+        &self,
+        _refresh_token: &str,
+        auth_kind: ServerAuthKind,
+    ) -> Result<Account> {
+        let response: UserResponse = self
+            .json("POST", self.url(&["auth", "refresh"]), None)
+            .await?;
+        self.account(response.user, None, auth_kind)
     }
 
     pub async fn login(&self, username: &str, password: &str) -> Result<Account> {
@@ -260,13 +400,7 @@ impl Client {
                 Some(json!({"username": username, "password": password})),
             )
             .await?;
-        let token = response
-            .user
-            .token
-            .clone()
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| Error::Message("Audiobookshelf did not return a login token.".into()))?;
-        Ok(self.account(response.user, token))
+        self.account(response.user, None, ServerAuthKind::Password)
     }
 
     /// Verifies an API key against the configured server and uses its owner as the account.
@@ -275,17 +409,30 @@ impl Client {
             return Err(Error::Message(crate::t!("onboarding.invalid_key").into()));
         }
         self.token = Some(key);
-        self.authorize().await
+        self.authorize_with_kind(ServerAuthKind::ApiKey).await
+    }
+
+    pub async fn login_with_oidc_token(mut self, token: String) -> Result<Account> {
+        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Error::Message(
+                crate::t!("onboarding.oidc_missing_token").into(),
+            ));
+        }
+        self.token = Some(token);
+        self.authorize_with_kind(ServerAuthKind::Oidc).await
     }
 
     pub async fn authorize(&self) -> Result<Account> {
+        self.authorize_with_kind(ServerAuthKind::Password).await
+    }
+
+    pub async fn authorize_with_kind(&self, auth_kind: ServerAuthKind) -> Result<Account> {
         let token = self.token.clone().ok_or_else(|| Error::Http(401))?;
         let response: UserResponse = self
             .json("POST", self.url(&["api", "authorize"]), None)
             .await?;
-        Ok(self.account(response.user, token))
+        self.account(response.user, Some(token), auth_kind)
     }
-
     pub async fn fetch_libraries(&self) -> Result<Vec<Library>> {
         #[derive(Deserialize)]
         struct Response {
@@ -715,13 +862,41 @@ impl Client {
         .await
     }
 
-    fn account(&self, user: User, token: String) -> Account {
+    fn account(
+        &self,
+        user: User,
+        fallback: Option<String>,
+        auth_kind: ServerAuthKind,
+    ) -> Result<Account> {
+        if !user.is_active || user.is_locked {
+            return Err(Error::Http(403));
+        }
+        let token = fallback
+            .or_else(|| match auth_kind {
+                ServerAuthKind::ApiKey => None,
+                ServerAuthKind::Oidc => user.access_token.filter(|t| !t.is_empty()).or(user.token),
+                ServerAuthKind::Password => {
+                    user.token.filter(|t| !t.is_empty()).or(user.access_token)
+                }
+            })
+            .filter(|t| !t.is_empty())
+            .ok_or(Error::InvalidResponse)?;
         let is_admin = matches!(user.user_type.as_str(), "root" | "admin");
-        Account {
+        Ok(Account {
+            context: UserContext {
+                download: is_admin || user.permissions.download,
+                guest: user.user_type == "guest",
+            },
+            auth_kind,
             session: AuthSession {
                 server: self.base.as_str().trim_end_matches('/').into(),
                 username: user.username,
                 token,
+                refresh_token: if auth_kind == ServerAuthKind::ApiKey {
+                    None
+                } else {
+                    user.refresh_token.filter(|t| !t.is_empty())
+                },
                 is_admin,
             },
             bookmarks: user.bookmarks,
@@ -735,8 +910,18 @@ impl Client {
                 .into_iter()
                 .map(|p| ((p.library_item_id.clone(), p.episode_id.clone()), p))
                 .collect(),
-        }
+        })
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, PartialEq)]
+pub enum OidcStartError {
+    RejectedRedirectUri,
+    Error(Error),
+}
+fn default_true() -> bool {
+    true
 }
 
 fn invalid_server() -> Error {
@@ -764,6 +949,12 @@ struct User {
     #[serde(default)]
     permissions: admin::AdminPermissions,
     username: String,
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    #[serde(default = "default_true")]
+    is_active: bool,
+    #[serde(default)]
+    is_locked: bool,
     token: Option<String>,
     #[serde(default)]
     media_progress: Vec<Progress>,

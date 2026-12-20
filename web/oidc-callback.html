@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenAudible Sign-In</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #141416;
+      color: #f2f2f5;
+      text-align: center;
+      padding: 24px;
+    }
+    p { max-width: 360px; line-height: 1.5; color: #b5b5be; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>OpenAudible</h1>
+    <p id="status">Completing sign-in…</p>
+  </main>
+  <script>
+    (() => {
+      const callbackUrl = location.href;
+      try {
+        history.replaceState(null, "", location.pathname);
+      } catch {}
+      const status = document.getElementById("status");
+      if (window.opener && window.opener !== window) {
+        try {
+          window.opener.postMessage({ type: "hobel-auth", url: callbackUrl }, location.origin);
+          if (status) status.textContent = "Sign-in complete. Returning to OpenAudible…";
+          return;
+        } catch {}
+      }
+      if (status) {
+        status.textContent = "Return to your OpenAudible window to finish sign-in, then close this tab.";
+      }
+    })();
+  </script>
+</body>
+</html>

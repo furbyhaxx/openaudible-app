@@ -81,6 +81,10 @@ fn publish_failure(error: &Error) -> Option<String> {
 
 impl State {
     pub fn open_link(&mut self, link: &str, tx: &mut Tx) {
+        if crate::api::oidc::is_oidc_deep_link(link) {
+            self.handle_incoming_oidc_link(link, tx);
+            return;
+        }
         if self.try_open_public_url(link, tx) {
             return;
         }

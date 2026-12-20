@@ -6,14 +6,15 @@ use super::sources::{
     login_and_list_libraries,
 };
 use super::storage::background;
-use crate::api::Error;
+use crate::api::{Account, Error};
 use crate::local::{
     GroupingMode, LocalSourceConfig, ScanProgress, scan_directory, scan_directory_progressive,
     scan_folder_handle, scan_folder_progressive,
 };
 use crate::model::{AppTab, AuthSession, Library};
 use crate::sources::{
-    ServerSourceConfig, SourceStatus, default_folder_name, default_server_name, next_source_id,
+    ServerAuthKind, ServerSourceConfig, SourceStatus, default_folder_name, default_server_name,
+    next_source_id,
 };
 
 fn request_local_audio_permission() {
@@ -64,6 +65,7 @@ pub struct LibraryChoice {
     /// Name of the remembered library that the server no longer offers.
     pub missing: Option<String>,
     session: AuthSession,
+    auth_kind: ServerAuthKind,
 }
 
 impl LibraryChoice {
@@ -112,12 +114,25 @@ pub struct OnboardingState {
     pub server_url: TextEdit,
     pub username: TextEdit,
     pub password: TextEdit,
+    pub api_key: TextEdit,
     pub use_key: bool,
+    pub server_status: Option<crate::api::oidc::ServerStatus>,
+    pub status_checking: bool,
+    pub status_seq: u64,
+    pub status_probe_url: String,
+    pub status_probe_due: Option<f64>,
+    pub(super) oidc: Option<super::oidc::OidcPending>,
     pub seq: u64,
     /// The server source being signed in again, when the form edits an existing connection.
     pub reconnect: Option<String>,
     pub libraries: Option<LibraryChoice>,
     pub account_confirm: Option<AccountConfirm>,
+}
+
+impl OnboardingState {
+    pub fn oidc_pending(&self) -> bool {
+        self.oidc.is_some()
+    }
 }
 
 impl Default for OnboardingState {
@@ -138,6 +153,13 @@ impl Default for OnboardingState {
             username: TextEdit::new(crate::api::dev_username()),
             use_key: false,
             password: TextEdit::new("").secure(),
+            api_key: TextEdit::new("").secure(),
+            server_status: None,
+            status_checking: false,
+            status_seq: 0,
+            status_probe_url: String::new(),
+            status_probe_due: None,
+            oidc: None,
             seq: 0,
             reconnect: None,
             libraries: None,
@@ -194,6 +216,8 @@ impl State {
             enabled: true,
         }];
         self.server_sources = vec![ServerSourceConfig {
+            auth_kind: crate::sources::ServerAuthKind::Password,
+            user_context: None,
             id: "srv-1".into(),
             name: "Home ABS".into(),
             server: "https://books.example.com".into(),
@@ -240,6 +264,10 @@ impl State {
         self.onboarding.server_url = TextEdit::new(crate::api::dev_server());
         self.onboarding.username = TextEdit::new(crate::api::dev_username());
         self.onboarding.password = TextEdit::new("").secure();
+        self.onboarding.api_key = TextEdit::new("").secure();
+        self.onboarding.server_status = None;
+        self.onboarding.status_probe_url.clear();
+        self.onboarding.status_probe_due = Some(0.0);
     }
 
     /// Opens the server form for an existing source so the same account can sign in again
@@ -262,7 +290,12 @@ impl State {
         self.onboarding.server_name = TextEdit::new(config.name);
         self.onboarding.server_url = TextEdit::new(config.server);
         self.onboarding.username = TextEdit::new(config.username);
+        self.onboarding.use_key = config.auth_kind == ServerAuthKind::ApiKey;
         self.onboarding.password = TextEdit::new("").secure();
+        self.onboarding.api_key = TextEdit::new("").secure();
+        self.onboarding.server_status = None;
+        self.onboarding.status_probe_url.clear();
+        self.onboarding.status_probe_due = Some(0.0);
     }
 
     pub fn close_onboarding(&mut self) {
@@ -321,29 +354,36 @@ impl State {
 
     /// Starts an async onboarding request and returns the token its completion must present to
     /// `attempt_is_current`.
-    fn begin_attempt(&mut self) -> (u64, u64) {
+    pub(super) fn begin_attempt(&mut self) -> (u64, u64) {
         self.onboarding.seq += 1;
         (self.onboarding.seq, self.connection_seq)
     }
 
     /// A late result may change state only if nothing replaced, cancelled or closed its request
     /// and the library was not reset (demo, removal) in the meantime.
-    fn attempt_is_current(&self, attempt: (u64, u64), step: OnboardingStep) -> bool {
+    pub(super) fn attempt_is_current(&self, attempt: (u64, u64), step: OnboardingStep) -> bool {
         let o = &self.onboarding;
         o.open && o.busy && o.step == step && o.seq == attempt.0 && self.connection_seq == attempt.1
     }
 
     /// Cancels whatever request the wizard still waits for and releases what it prepared for it
     /// (picked folder, signed-in session).
-    fn drop_pending_onboarding(&mut self) {
+    pub(super) fn drop_pending_onboarding(&mut self) {
         let o = &mut self.onboarding;
+        if let Some(pending) = o.oidc.take() {
+            pending.cancel();
+        }
         o.seq += 1;
+        o.status_seq += 1;
         o.busy = false;
+        o.status_checking = false;
+        o.status_probe_due = None;
         o.status_msg = None;
         o.error = None;
         o.picked_folder = None;
         o.use_key = false;
         o.password = TextEdit::new("").secure();
+        o.api_key = TextEdit::new("").secure();
         o.libraries = None;
     }
 
@@ -654,6 +694,7 @@ impl State {
         }
         self.onboarding.use_key = !self.onboarding.use_key;
         self.onboarding.password = TextEdit::new("").secure();
+        self.onboarding.api_key = TextEdit::new("").secure();
         self.onboarding.error = None;
     }
 
@@ -662,17 +703,27 @@ impl State {
             return;
         }
         let server = self.onboarding.server_url.text.trim().to_owned();
-        let username =
-            (!self.onboarding.use_key).then(|| self.onboarding.username.text.trim().to_owned());
-        let password = self.onboarding.password.text.clone();
+        let use_key = self.onboarding.use_key;
+        let username = (!use_key).then(|| self.onboarding.username.text.trim().to_owned());
+        let secret = if use_key {
+            self.onboarding.api_key.text.trim().to_owned()
+        } else {
+            self.onboarding.password.text.clone()
+        };
         let typed_name = self.onboarding.server_name.text.trim().to_owned();
-        if server.is_empty()
-            || username.as_ref().is_some_and(String::is_empty)
-            || password.is_empty()
+        if server.is_empty() || username.as_ref().is_some_and(String::is_empty) || secret.is_empty()
         {
-            self.onboarding.error = Some(crate::t!("toast.enter_server_fields").into());
+            self.onboarding.error = Some(
+                if use_key {
+                    crate::t!("toast.enter_api_key_fields")
+                } else {
+                    crate::t!("toast.enter_server_fields")
+                }
+                .into(),
+            );
             return;
         }
+        let password = secret;
         let reconnect = self.onboarding.reconnect.clone();
         let remembered_library = match &reconnect {
             Some(id) => match self.server_sources.iter().find(|s| &s.id == id) {
@@ -720,7 +771,7 @@ impl State {
         }
     }
 
-    fn finish_sign_in(
+    pub(super) fn finish_sign_in(
         &mut self,
         name: String,
         reconnect: Option<String>,
@@ -740,8 +791,21 @@ impl State {
             (Some(id), SignIn::Done(catalog)) => {
                 self.finish_existing_source(&id, catalog, false, tx);
             }
-            (Some(id), SignIn::Pick { session, libraries }) => {
-                self.offer_libraries(LibraryPurpose::Reconnect(id), name, session, libraries);
+            (
+                Some(id),
+                SignIn::Pick {
+                    session,
+                    auth_kind,
+                    libraries,
+                },
+            ) => {
+                self.offer_libraries(
+                    LibraryPurpose::Reconnect(id),
+                    name,
+                    session,
+                    auth_kind,
+                    libraries,
+                );
             }
             (None, SignIn::Done(catalog)) => {
                 if self.library_taken(&catalog.account.session, &catalog.library.id, None) {
@@ -750,8 +814,21 @@ impl State {
                 }
                 self.add_server_libraries(name, vec![catalog], tx);
             }
-            (None, SignIn::Pick { session, libraries }) => {
-                self.offer_libraries(LibraryPurpose::NewServer, name, session, libraries);
+            (
+                None,
+                SignIn::Pick {
+                    session,
+                    auth_kind,
+                    libraries,
+                },
+            ) => {
+                self.offer_libraries(
+                    LibraryPurpose::NewServer,
+                    name,
+                    session,
+                    auth_kind,
+                    libraries,
+                );
             }
         }
     }
@@ -783,6 +860,7 @@ impl State {
         purpose: LibraryPurpose,
         name: String,
         session: AuthSession,
+        auth_kind: ServerAuthKind,
         libraries: Vec<Library>,
     ) {
         let existing = match &purpose {
@@ -825,6 +903,7 @@ impl State {
             selected,
             missing,
             session,
+            auth_kind,
         });
     }
 
@@ -859,6 +938,7 @@ impl State {
             return;
         }
         let session = choice.session.clone();
+        let auth_kind = choice.auth_kind;
         let purpose = choice.purpose.clone();
         let name = choice.name.clone();
         let Some(handle) = self.handle.clone() else {
@@ -870,8 +950,8 @@ impl State {
         self.onboarding.error = None;
         self.onboarding.status_msg = Some(crate::t!("toast.contacting_server").into());
         if !background("pick-libraries", async move {
-            let result = fetch_picked(session, picked).await;
-            handle.update_if(move |state, tx| {
+            let result = fetch_picked(session, auth_kind, picked).await;
+            let _ = handle.update_if(move |state, tx| {
                 if !state.attempt_is_current((attempt, conn_seq), OnboardingStep::Libraries) {
                     return false;
                 }
@@ -929,6 +1009,7 @@ impl State {
         }
         self.onboarding.libraries = None;
         self.onboarding.password = TextEdit::new("").secure();
+        self.onboarding.api_key = TextEdit::new("").secure();
         self.onboarding.server_name = TextEdit::new("");
         self.onboarding.error = None;
         let books_label = if all_podcasts {
@@ -973,6 +1054,7 @@ impl State {
         self.onboarding.libraries = None;
         self.onboarding.reconnect = None;
         self.onboarding.password = TextEdit::new("").secure();
+        self.onboarding.api_key = TextEdit::new("").secure();
         self.onboarding.error = None;
         self.onboarding.open = false;
         self.toast(
@@ -1024,6 +1106,7 @@ impl State {
                         LibraryPurpose::Switch(config.id),
                         config.name,
                         session,
+                        config.auth_kind,
                         libraries,
                     ),
                     Err(err) => state.onboarding.error = Some(err.to_string()),
@@ -1098,30 +1181,17 @@ impl State {
         else {
             return;
         };
-        self.invalidate_source(source_id);
-        self.clear_source_events(source_id);
-        if let Some(client) = self.client_for(source_id) {
-            client.revoke_media();
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.cancel_source_downloads(source_id, false);
-        self.server_sessions.remove(source_id);
-        self.clear_admin_for_source(source_id, false);
-        self.save_server_credential(source_id, None);
-        self.clear_source_shares(source_id);
-        self.source_statuses.insert(
-            source_id.to_owned(),
-            SourceStatus::Error(crate::t!("toast.sign_in_reconnect").into()),
-        );
+        self.expire_server_session(source_id);
         self.toast(crate::tf!("toast.signed_out_source", "name" => name), tx);
     }
 }
 
 /// What a sign-in found: the libraries to choose from, or the one library that was already
 /// decided (the only one offered, or the one a reconnecting source remembers) with its books.
-enum SignIn {
+pub(super) enum SignIn {
     Pick {
         session: AuthSession,
+        auth_kind: ServerAuthKind,
         libraries: Vec<Library>,
     },
     Done(ServerCatalog),
@@ -1134,7 +1204,15 @@ async fn sign_in(
     password: String,
     remembered: Option<Option<String>>,
 ) -> Result<SignIn, Error> {
-    let (account, mut libraries) = login_and_list_libraries(server, username, password).await?;
+    let (account, libraries) = login_and_list_libraries(server, username, password).await?;
+    sign_in_from_account(account, libraries, remembered).await
+}
+
+pub(super) async fn sign_in_from_account(
+    account: Account,
+    mut libraries: Vec<Library>,
+    remembered: Option<Option<String>>,
+) -> Result<SignIn, Error> {
     let decided = match remembered {
         Some(Some(id)) => libraries
             .iter()
@@ -1154,6 +1232,7 @@ async fn sign_in(
         }
         None => Ok(SignIn::Pick {
             session: account.session,
+            auth_kind: account.auth_kind,
             libraries,
         }),
     }
@@ -1161,17 +1240,27 @@ async fn sign_in(
 
 async fn fetch_picked(
     session: AuthSession,
+    auth_kind: ServerAuthKind,
     picked: Vec<Library>,
 ) -> Result<Vec<ServerCatalog>, Error> {
     let mut items = Vec::with_capacity(picked.len());
     for library in picked {
-        items.push(fetch_server_catalog(session.clone(), Some(library.id)).await?);
+        items.push(fetch_server_catalog(session.clone(), Some(library.id), auth_kind).await?);
     }
     Ok(items)
 }
 
+fn same_server_origin(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a.trim()), url::Url::parse(b.trim())) {
+        (Ok(ua), Ok(ub)) => {
+            ua.origin() == ub.origin()
+                && ua.path().trim_end_matches('/') == ub.path().trim_end_matches('/')
+        }
+        _ => a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/'),
+    }
+}
 fn same_account(config: &ServerSourceConfig, session: &AuthSession) -> bool {
-    config.server.trim_end_matches('/') == session.server.trim_end_matches('/')
+    same_server_origin(&config.server, &session.server)
         && config.username.eq_ignore_ascii_case(&session.username)
 }
 
@@ -1184,6 +1273,7 @@ mod tests {
 
     fn session(server: &str, username: &str) -> AuthSession {
         AuthSession {
+            refresh_token: None,
             server: server.into(),
             username: username.into(),
             token: "token".into(),
@@ -1215,6 +1305,7 @@ mod tests {
             LibraryPurpose::NewServer,
             "QA".into(),
             session("https://example.org", "listener"),
+            ServerAuthKind::Password,
             vec![podcast, library("a", "Books"), unknown],
         );
         s.toggle_library(0);
@@ -1237,6 +1328,8 @@ mod tests {
             library_name: Some("Books".into()),
             media_type: "book".into(),
             enabled: true,
+            auth_kind: ServerAuthKind::Password,
+            user_context: None,
         }
     }
 
@@ -1281,6 +1374,7 @@ mod tests {
             LibraryPurpose::NewServer,
             "Home".into(),
             session("https://other.example.com", "someone"),
+            ServerAuthKind::Password,
             vec![library("a", "Books"), library("b", "Kids Audiobooks")],
         );
         assert!(state.onboarding.libraries.is_some());
@@ -1310,6 +1404,7 @@ mod tests {
                 LibraryPurpose::NewServer,
                 "Home".into(),
                 session("https://books.example.com", "listener"),
+                ServerAuthKind::Password,
                 offered,
             );
             let choice = state.onboarding.libraries.as_ref().unwrap();
@@ -1342,6 +1437,7 @@ mod tests {
             LibraryPurpose::NewServer,
             "Home".into(),
             account.clone(),
+            ServerAuthKind::Password,
             vec![
                 library("lib-a", "Books"),
                 library("lib-b", "Kids Audiobooks"),
@@ -1366,6 +1462,7 @@ mod tests {
             LibraryPurpose::NewServer,
             "Home".into(),
             account,
+            ServerAuthKind::Password,
             vec![library("lib-a", "Books")],
         );
         assert!(state.onboarding.libraries.is_none(), "nothing left to add");
@@ -1379,6 +1476,7 @@ mod tests {
             LibraryPurpose::Reconnect("srv-1".into()),
             "Home".into(),
             session("https://books.example.com", "listener"),
+            ServerAuthKind::Password,
             vec![library("lib-b", "Kids Audiobooks")],
         );
         let choice = state.onboarding.libraries.as_ref().unwrap();
@@ -1503,6 +1601,7 @@ mod tests {
             LibraryPurpose::NewServer,
             "Home".into(),
             session("https://books.example.com", "listener"),
+            ServerAuthKind::Password,
             vec![
                 library("kids", "Kids Audiobooks"),
                 library("books", "Books"),

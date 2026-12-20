@@ -151,11 +151,28 @@ pub struct Library {
     pub folders: Vec<LibraryFolder>,
 }
 
+/// Server permissions retained with the source for offline decisions.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct UserContext {
+    pub download: bool,
+    pub guest: bool,
+}
+impl UserContext {
+    pub fn can_download(&self) -> bool {
+        self.download
+    }
+    pub fn can_sync_progress(&self) -> bool {
+        !self.guest
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AuthSession {
     pub server: String,
     pub username: String,
     pub(crate) token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) refresh_token: Option<String>,
     #[serde(default)]
     pub is_admin: bool,
 }

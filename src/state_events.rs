@@ -726,6 +726,8 @@ mod tests {
         let mut state = State::default();
         state.onboarding.open = false;
         state.server_sources.push(ServerSourceConfig {
+            auth_kind: crate::sources::ServerAuthKind::Password,
+            user_context: None,
             media_type: "book".into(),
             id: "srv-1".into(),
             name: "ABS".into(),
@@ -738,6 +740,7 @@ mod tests {
         state.server_sessions.insert(
             "srv-1".into(),
             crate::model::AuthSession {
+                refresh_token: None,
                 is_admin: Default::default(),
                 server: "http://abs".into(),
                 username: "qa-a".into(),
@@ -1119,6 +1122,7 @@ mod tests {
         // Verify revoked/bad token triggers AuthFailed from real ABS server.
         let (bad_tx, bad_rx) = std::sync::mpsc::channel::<EventNotice>();
         let bad_client = Client::authorized(&crate::model::AuthSession {
+            refresh_token: None,
             is_admin: Default::default(),
             server,
             username,
@@ -1146,6 +1150,7 @@ mod tests {
 
     fn insert_dummy_sub(events: &mut EventSync, source_id: &str, generation: u64) {
         let client = Client::authorized(&crate::model::AuthSession {
+            refresh_token: None,
             is_admin: Default::default(),
             server: "http://127.0.0.1:1".into(),
             username: "qa".into(),

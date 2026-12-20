@@ -219,6 +219,8 @@ pub(super) fn load() -> LoadedStorage {
             library_name: None,
             media_type: "book".into(),
             enabled: true,
+            auth_kind: crate::sources::ServerAuthKind::Password,
+            user_context: None,
         };
         let key = server_credential_key(&id);
         if write_verified(&credentials, &key, &legacy) {

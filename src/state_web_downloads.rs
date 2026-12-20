@@ -95,6 +95,7 @@ impl State {
                 book.source_kind == SourceKind::Server
                     && !book.ebook_only
                     && self.server_sessions.contains_key(&book.source_id)
+                    && self.can_download_from(&book.source_id)
             })
         {
             DownloadStatus::NotDownloaded

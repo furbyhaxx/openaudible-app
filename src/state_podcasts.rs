@@ -106,10 +106,12 @@ impl State {
     }
 
     pub fn can_download_from(&self, source_id: &str) -> bool {
-        self.podcasts
-            .capabilities
-            .get(source_id)
-            .is_none_or(|c| c.can_download)
+        self.source_allows_download(source_id)
+            && self
+                .podcasts
+                .capabilities
+                .get(source_id)
+                .is_none_or(|c| c.can_download)
     }
 
     pub fn podcast_shows_all(&self) -> Vec<(&str, &str, &PodcastShow)> {
@@ -721,6 +723,8 @@ mod tests {
 
     fn podcast_server_config(id: &str) -> ServerSourceConfig {
         ServerSourceConfig {
+            auth_kind: crate::sources::ServerAuthKind::Password,
+            user_context: None,
             id: id.into(),
             name: "Pod Server".into(),
             server: "http://127.0.0.1:9999".into(),
@@ -822,11 +826,13 @@ mod tests {
             LibraryPurpose::NewServer,
             "Lab".into(),
             crate::model::AuthSession {
+                refresh_token: None,
                 is_admin: Default::default(),
                 server: "http://127.0.0.1:9999".into(),
                 username: "qa-root".into(),
                 token: "tok".into(),
             },
+            crate::sources::ServerAuthKind::Password,
             vec![
                 Library {
                     id: "lib-1".into(),

@@ -4,7 +4,16 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::local::{GroupingMode, LocalSourceConfig, ScannedBook};
-use crate::model::{Book, Chapter};
+use crate::model::{Book, Chapter, UserContext};
+
+/// How a server source authenticated so reconnect can offer the matching sign-in flow.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub enum ServerAuthKind {
+    #[default]
+    Password,
+    ApiKey,
+    Oidc,
+}
 
 /// Where an audiobook or configured source originates.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -31,6 +40,10 @@ pub struct ServerSourceConfig {
     pub media_type: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub auth_kind: ServerAuthKind,
+    #[serde(default)]
+    pub user_context: Option<UserContext>,
 }
 
 fn default_true() -> bool {

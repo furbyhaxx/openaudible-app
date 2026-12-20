@@ -153,6 +153,8 @@ fn configured_state(server_url: &str) -> (State, Book) {
     state.network_status.online = true;
     let book = server_book("srv-1", "item-1");
     state.server_sources.push(ServerSourceConfig {
+        auth_kind: crate::sources::ServerAuthKind::Password,
+        user_context: None,
         media_type: "book".into(),
         id: "srv-1".into(),
         name: "ABS".into(),
@@ -165,6 +167,7 @@ fn configured_state(server_url: &str) -> (State, Book) {
     state.server_sessions.insert(
         "srv-1".into(),
         crate::model::AuthSession {
+            refresh_token: None,
             is_admin: Default::default(),
             server: server_url.into(),
             username: "listener".into(),

@@ -711,6 +711,9 @@ impl State {
                         }
                     }
                     Err(error) => {
+                        if matches!(error, crate::api::Error::Http(401)) {
+                            state.expire_server_session(&source_id);
+                        }
                         let msg = error.to_string();
                         #[cfg(target_os = "android")]
                         state.report_auto_play_failure(
@@ -735,6 +738,15 @@ impl State {
     }
 
     pub fn sync_now(&mut self, tx: &mut Tx) {
+        let guest_server = self.player.book().is_some_and(|b| {
+            b.source_kind == SourceKind::Server
+                && self.client_for(&b.source_id).is_some()
+                && !self.source_allows_sync(&b.source_id)
+        });
+        if guest_server {
+            self.toast(crate::t!("toast.guest_sync_unsupported"), tx);
+            return;
+        }
         self.update_book_position();
         self.progress.last = None;
         self.sync_progress(tx.clock(), true);

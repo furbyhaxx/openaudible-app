@@ -803,6 +803,8 @@ mod tests {
         let mut state = State::default();
         state.onboarding.open = false;
         state.server_sources.push(ServerSourceConfig {
+            auth_kind: crate::sources::ServerAuthKind::Password,
+            user_context: None,
             media_type: "book".into(),
             id: "srv-1".into(),
             name: "QA ABS".into(),
@@ -815,6 +817,7 @@ mod tests {
         state.server_sessions.insert(
             "srv-1".into(),
             AuthSession {
+                refresh_token: None,
                 server: "http://127.0.0.1:21872".into(),
                 username: if is_admin { "qa-root" } else { "qa-a" }.into(),
                 token: "test-secret-token".into(),
@@ -1267,6 +1270,7 @@ mod tests {
             // 7. Revoked login boundary check.
             if let Ok(rev_tok) = std::env::var("OA_QA_REVOKED_TOKEN") {
                 let rev_client = Client::authorized(&AuthSession {
+                    refresh_token: None,
                     server: server.clone(),
                     username: "qa-revoked".into(),
                     token: rev_tok,

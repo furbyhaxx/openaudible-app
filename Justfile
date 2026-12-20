@@ -10,4 +10,5 @@ web-bundle out="target/web":
 web-dev:
     mkdir -p target/web
     cp web/oa-media-sw.js target/web/oa-media-sw.js
+    cp web/oidc-callback.html target/web/oidc-callback.html
     hobel run -d web
