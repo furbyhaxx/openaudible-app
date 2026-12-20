@@ -1,10 +1,13 @@
 //! Downloading Audiobookshelf books for offline listening, and caching the tracks around the
 //! playing position while a book streams.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::VecDeque;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicBool;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::Ordering;
@@ -12,14 +15,17 @@ use std::sync::atomic::Ordering;
 #[cfg(not(target_arch = "wasm32"))]
 use hobel::Tx;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::State;
 #[cfg(not(target_arch = "wasm32"))]
 use super::storage::background;
 use crate::downloads::Store;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::downloads::{CACHE_LIMIT_BYTES, RemoteTrack};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::sources::SourceKind;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Job {
     book_id: String,
@@ -33,9 +39,12 @@ pub struct Downloads {
     pub store: Store,
     #[cfg(not(target_arch = "wasm32"))]
     queue: VecDeque<Job>,
+    #[cfg(not(target_arch = "wasm32"))]
     inflight: Option<(Job, Arc<AtomicBool>)>,
+    #[cfg(not(target_arch = "wasm32"))]
     /// Bytes done and total of books the user downloads.
     progress: HashMap<String, (u64, u64)>,
+    #[cfg(not(target_arch = "wasm32"))]
     /// Books whose track list is on its way from the server.
     preparing: HashMap<String, Arc<AtomicBool>>,
     /// Download books over metered (mobile) networks too.
@@ -74,6 +83,7 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl State {
     pub fn download_status(&self, id: &str) -> DownloadStatus {
         let downloads = &self.downloads;

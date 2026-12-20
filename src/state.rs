@@ -40,6 +40,9 @@ mod sources;
 mod storage;
 #[path = "state_updater.rs"]
 mod updater;
+#[cfg(target_arch = "wasm32")]
+#[path = "state_web_downloads.rs"]
+mod web_downloads;
 
 pub use browse::{BrowseState, SearchLimit};
 pub use onboarding::{OnboardingState, OnboardingStep};
@@ -153,6 +156,8 @@ pub struct State {
     pub default_rate: f32,
     pub player: PlaybackController,
     pub downloads: download_manager::Downloads,
+    #[cfg(target_arch = "wasm32")]
+    browser_storage: web_downloads::BrowserStorage,
     pub player_panel: PlayerPanel,
     pub bookmarks: Vec<Bookmark>,
     pub toast_msg: Option<(u64, String)>,
@@ -271,6 +276,8 @@ impl Default for State {
             default_rate: 1.0,
             player,
             downloads: download_manager::Downloads::new(store),
+            #[cfg(target_arch = "wasm32")]
+            browser_storage: Default::default(),
             player_panel: PlayerPanel::Main,
             bookmarks: Vec::new(),
             toast_msg: None,

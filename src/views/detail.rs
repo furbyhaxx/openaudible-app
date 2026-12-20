@@ -6,9 +6,7 @@ use super::{margins, viewport};
 use crate::State;
 use crate::model::{Book, CollectionKind, Route, fmt_duration_short, fmt_hms};
 use crate::sources::SourceKind;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::state::ActiveDialog;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::state::download_manager::DownloadStatus;
 use crate::theme::{
     Leading, Reflow, body, book_accent, cover_art, glass, hairline, heading, numbers, ts,
@@ -103,10 +101,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         move |s, _| s.show_in_library(&library_id),
     );
 
-    #[cfg(not(target_arch = "wasm32"))]
     let download_btn = download_pill(s, &book.id, k);
-    #[cfg(target_arch = "wasm32")]
-    let download_btn: Option<El> = None;
 
     let actions_stack = col()
         .w_full()
@@ -649,7 +644,6 @@ fn fmt_hms_padded(seconds: f64) -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// The book page's download button: start, progress (tap cancels), or done (tap opens the
 /// book menu, which removes it). `None` for books that are already on the device.
 fn download_pill(s: &State, id: &str, k: &Kit) -> Option<El> {

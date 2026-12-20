@@ -75,6 +75,8 @@ impl State {
             handle.update_if(move |state, tx| {
                 tx.instant();
                 state.apply_storage(loaded.storage, loaded.settings);
+                #[cfg(target_arch = "wasm32")]
+                state.load_browser_downloads();
                 #[cfg(not(target_arch = "wasm32"))]
                 let store = state.downloads.store.clone();
                 #[cfg(not(target_arch = "wasm32"))]
@@ -592,7 +594,6 @@ impl State {
     }
 
     fn play_server(&mut self, book: Book, at: Option<f64>, tx: &mut Tx) {
-        #[cfg(not(target_arch = "wasm32"))]
         if self.play_downloaded(book.clone(), at, tx) {
             return;
         }

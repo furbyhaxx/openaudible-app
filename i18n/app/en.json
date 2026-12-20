@@ -1,4 +1,8 @@
 {
+  "download.browser_unavailable": "Offline storage is unavailable. Use a regular browser window with site storage enabled.",
+  "download.browser_started": "Downloading for offline listening. Tap again to cancel.",
+  "download.browser_failed": "Download incomplete. Check free space and your connection, then retry.",
+  "download.browser_remove_failed": "Could not remove the download.",
   "book.ebook_only": "Ebook only · reading unavailable",
   "onboarding.web_subtitle": "Connect to an Audiobookshelf server to stream your library.",
   "onboarding.api_key": "API key",

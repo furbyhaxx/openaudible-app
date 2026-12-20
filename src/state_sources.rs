@@ -44,7 +44,6 @@ impl State {
             self.player.stop();
             self.sheet.close();
         }
-        #[cfg(not(target_arch = "wasm32"))]
         self.cancel_source_downloads(id, false);
     }
 
@@ -780,7 +779,6 @@ impl State {
             self.forget_positions(source_id);
         }
         let Some(name) = removed_name else { return };
-        #[cfg(not(target_arch = "wasm32"))]
         self.cancel_source_downloads(source_id, true);
         let prefix = format!("{source_id}:");
         let owned = |id: &str| {

@@ -72,8 +72,8 @@ extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(catch)]
     async fn enable(worker_url: &str) -> std::result::Result<JsValue, JsValue>;
     fn ready() -> bool;
-    fn authorize(base: &str, token: &str);
-    fn revoke(base: &str);
+    fn authorize(base: &str, token: &str, url: &str) -> String;
+    fn revoke(base: &str, token: &str);
     #[wasm_bindgen(js_name = revokeAll)]
     fn revoke_all();
 }
@@ -96,20 +96,19 @@ pub(super) async fn enable_media() -> Result<()> {
 }
 
 /// Lets the media worker use `token` for audio requests to the server at `base`.
-pub(super) fn authorize_media(base: &Url, token: &str) -> Result<()> {
+pub(super) fn authorize_media(base: &Url, token: &str, url: &Url) -> Result<String> {
     if !ready() {
         return Err(Error(
             "Audio playback is unavailable until the browser media worker runs. Reload the page."
                 .into(),
         ));
     }
-    authorize(base.as_str(), token);
-    Ok(())
+    Ok(authorize(base.as_str(), token, url.as_str()))
 }
 
 /// Stops the media worker from using the account for the server at `base`.
-pub(super) fn revoke_media(base: &Url) {
-    revoke(base.as_str());
+pub(super) fn revoke_media(base: &Url, token: &str) {
+    revoke(base.as_str(), token);
 }
 
 /// Stops the media worker from using any account.

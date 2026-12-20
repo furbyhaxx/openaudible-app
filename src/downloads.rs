@@ -65,7 +65,7 @@ impl Manifest {
 }
 
 /// A track as the server lists it, before anything is stored.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteTrack {
     pub content_url: String,
     pub start_offset: f64,

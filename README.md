@@ -14,7 +14,7 @@ Use an audiobook library. Podcast playback and ebook reading are not supported y
 
 On Android, use the media notification to pause or resume. The app pauses when Android reports an audio route disconnect. Secure-lock playback and physical headset disconnects still need device verification.
 
-On Linux and Android, tap **Download** on a book from an Audiobookshelf server to listen without internet. While a book streams, OpenAudible keeps the playing and the next track on the device (up to 1 GB); Profile › Downloads shows the space used and can clear it. A book that is both in a local folder and on a server shows once and plays from the local files.
+Tap **Download** on a book from an Audiobookshelf server to listen without internet. While a book streams, OpenAudible keeps the playing and the next track on the device (up to 1 GB); Profile › Downloads shows the space used and can clear it. A book that is both in a local folder and on a server shows once and plays from the local files.
 
 For server books, OpenAudible checks your place when you return to the player and before playback. If another device changed it, choose **Continue** for its position or **Stay** for yours. The app saves your place when you leave or close it. Offline saves survive a restart and sync when you reconnect.
 
@@ -32,7 +32,7 @@ Set up Git credentials for `git.viitrium.io` before the first build. If Cargo ca
 
 Run `bash scripts/owned-deps.sh --install` once per clone with Git that supports `git hook list` and GNU `timeout`. On `dev`, checkout, merge, history rewrites and pre-commit check owned HTTPS Git dependencies in `Cargo.lock` against upstream `dev` or the default branch. Run `bash scripts/owned-deps.sh` to check manually. Warnings never block Git. See `AGENTS.md` for the update and feature planning rules.
 
-For the web, run `just web-bundle`. Serve `target/web` at the root of an HTTPS or localhost origin. Keep `oa-media-sw.js` next to `index.html` and proxy the Audiobookshelf API and login through the same origin. The service worker adds authentication to audio requests. If the browser blocks it, playback cannot start. Browser downloads and offline playback are unavailable.
+For the web, run `just web-bundle`. Serve `target/web` at the root of an HTTPS or localhost origin. Keep `oa-media-sw.js` next to `index.html` and proxy the Audiobookshelf API and login through the same origin. The service worker adds authentication to audio requests. If the browser blocks it, playback cannot start. After the worker is ready, browsers with private file storage can pin audio. Keep the tab open until **Downloaded** appears. Reload the same origin offline to play it. Retry after a dropped connection to continue a partial transfer. Browser storage can be evicted. Clearing site data removes the books and any unsent positions.
 
 Preferences and bookmarks are stored locally. On Linux and Android, OpenAudible stores the sign-in token in the system credential store when available. On the web, sign in again after reloading.
 

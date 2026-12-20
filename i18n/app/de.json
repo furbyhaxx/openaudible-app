@@ -1,4 +1,8 @@
 {
+  "download.browser_unavailable": "Offline-Speicher ist nicht verfügbar. Erlaube der Website, Daten zu speichern.",
+  "download.browser_started": "Download gestartet. Zum Abbrechen erneut tippen.",
+  "download.browser_failed": "Download unvollständig. Prüfe Speicherplatz und Verbindung und versuche es erneut.",
+  "download.browser_remove_failed": "Download konnte nicht entfernt werden.",
   "book.ebook_only": "Nur E-Book · Lesen nicht verfügbar",
   "onboarding.web_subtitle": "Verbinde dich mit Audiobookshelf, um deine Hörbücher zu streamen.",
   "onboarding.api_key": "API-Schlüssel",

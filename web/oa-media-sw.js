@@ -6,12 +6,26 @@
 
 const ASK_TIMEOUT_MS = 5000;
 
-self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()));
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+const shell = self.OA_SHELL;
+self.addEventListener('install', event => event.waitUntil((async () => {
+  if (shell) await (await caches.open(shell.id)).addAll(shell.paths);
+  await self.skipWaiting();
+})()));
+self.addEventListener('activate', event => event.waitUntil((async () => {
+  if (shell) for (const id of await caches.keys()) {
+    if (id.startsWith('oa-shell-') && id !== shell.id) await caches.delete(id);
+  }
+  await self.clients.claim();
+})()));
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
-  if (request.method === 'GET' && request.destination === 'audio') {
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== location.origin) return;
+  if (shell && !url.search && shell.paths.includes(url.pathname)) {
+    event.respondWith(caches.open(shell.id).then(async cache => await cache.match(request) ?? fetch(request)));
+  } else if (request.destination === 'audio' && url.pathname.startsWith('/__oa_audio/')) {
     event.respondWith(authorized(event));
   }
 });
@@ -21,7 +35,7 @@ async function owners(event) {
     const client = await self.clients.get(event.clientId);
     if (client) return [client];
   }
-  return self.clients.matchAll({ type: 'window' });
+  return [];
 }
 
 function ask(client, url) {
@@ -44,12 +58,12 @@ async function authorized(event) {
     if (reply) break;
   }
   if (!reply || typeof reply.authorization !== 'string') {
-    return fetch(request);
+    return new Response(null, {status: 401});
   }
   const headers = new Headers({ authorization: reply.authorization });
   const range = request.headers.get('range');
   if (range) headers.set('range', range);
-  return fetch(request.url, {
+  return fetch(reply.url, {
     method: 'GET',
     headers,
     mode: 'cors',

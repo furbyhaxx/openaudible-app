@@ -1,0 +1,8 @@
+# Isolated ABS 2.38.0 · 2026-12-20
+
+These are intermediate builds. Repeat on the release candidate. No physical phone, receiver, vehicle or desktop audio device was attached for these checks.
+
+- `b0e2c4ad`, Android API 37 x86_64 emulator, 1080×2400 at 420 dpi. Signed in by password and picked QA Audiobooks from [two libraries](picker.png). Downloaded [QA Chaptered With Art](book.png). `bash tests/android_playback.sh --focus` passed sleep, play, pause, focus loss and noisy-route checks. Force-stopped the app, stopped ABS and relaunched via the book link. The manifest had three chapters. Playback resumed at 5371 ms. With notifications denied, `cmd media_session dispatch next` from chapter two reached [Chapter Three](coldnext.png) at 40000 ms, playing. Paused at 40439 ms. This proves session state, not audible output. The Up Next label clipped.
+- `b0e2c4ad`, Linux private display 1920×1080: [welcome](desk.png). Pointer automation did not advance. Stopping the compositor before closing the app caused a broken pipe and SIGSEGV. Desktop interaction and orderly shutdown remain unverified.
+- `f300cf15`, Linux native tests: 173 passed across the library and integration binaries, including live ABS tests after restarting the server. Tested API key identity for qa-b and invalid credentials. The wasm library check passed.
+- Browser offline candidate based on `f300cf15`, Chrome at 390×844, same-origin loopback proxy: signed in, selected the six-title QA library, downloaded the chaptered title (HTTP 206), reloaded offline and resumed at Chapter Three. The [offline view](web2-offline.png) shows Pause and the current chapter. This run predates splitting large tracks into chunk files.

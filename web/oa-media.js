@@ -8,33 +8,12 @@ const CONTROL_TIMEOUT_MS = 3000;
 const accounts = new Map();
 let enabling = null;
 
-function normalize(base) {
-  const url = new URL(base);
-  if (!url.pathname.endsWith('/')) url.pathname += '/';
-  return url;
-}
-
-function authorizationFor(requestUrl) {
-  let url;
-  try {
-    url = new URL(requestUrl);
-  } catch {
-    return null;
-  }
-  if (url.username || url.password) return null;
-  for (const account of accounts.values()) {
-    if (url.origin === account.origin && url.pathname.startsWith(`${account.pathname}api/`)) {
-      return `Bearer ${account.token}`;
-    }
-  }
-  return null;
-}
 
 function onMessage(event) {
   const data = event.data;
-  if (!data || data.type !== 'oa-media-auth' || !event.ports[0]) return;
-  const authorization = authorizationFor(data.url);
-  event.ports[0].postMessage(authorization ? { authorization } : null);
+  if (event.source !== navigator.serviceWorker.controller || data?.type !== 'oa-media-auth' || !event.ports[0]) return;
+  const account = accounts.get(data.url);
+  event.ports[0].postMessage(account ? {authorization: `Bearer ${account.token}`, url: account.url} : null);
 }
 
 function within(promise, ms, message) {
@@ -79,15 +58,19 @@ export function ready() {
   return Boolean(enabling && navigator.serviceWorker?.controller);
 }
 
-/** Lets the worker send `token` to the Audiobookshelf server at `base`. */
-export function authorize(base, token) {
-  const url = normalize(base);
-  accounts.set(url.href, { origin: url.origin, pathname: url.pathname, token });
+export function authorize(base, token, url) {
+  for (const [id, account] of accounts) {
+    if (account.base === base && account.token === token && account.url === url) return id;
+  }
+  const path = new URL(`/__oa_audio/${crypto.randomUUID()}`, location.origin).href;
+  accounts.set(path, {base, token, url});
+  return path;
 }
 
-/** Stops sending credentials to the server at `base`. */
-export function revoke(base) {
-  accounts.delete(normalize(base).href);
+export function revoke(base, token) {
+  for (const [id, account] of accounts) {
+    if (account.base === base && account.token === token) accounts.delete(id);
+  }
 }
 
 /** Stops sending credentials to every server. */

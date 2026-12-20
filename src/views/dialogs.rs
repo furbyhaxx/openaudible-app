@@ -6,7 +6,6 @@ use super::action;
 use crate::State;
 use crate::model::{CollectionKind, Route, SortBy, fmt_hms};
 use crate::state::ActiveDialog;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::state::download_manager::DownloadStatus;
 use crate::theme::{body, cover_art, hairline};
 
@@ -306,9 +305,7 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
                 s.share(&id_share, tx);
             },
         ));
-    #[cfg(not(target_arch = "wasm32"))]
     let id_download = id.to_owned();
-    #[cfg(not(target_arch = "wasm32"))]
     let download_row = match s.download_status(id) {
         DownloadStatus::Unavailable => None,
         DownloadStatus::NotDownloaded => Some(menu_row(
@@ -355,7 +352,6 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
         _ => None,
     };
     let items = items.children(list_remove);
-    #[cfg(not(target_arch = "wasm32"))]
     let items = items.children(download_row);
 
     Dialog::new("book-menu-dialog", crate::t!("dialog.book_options"))

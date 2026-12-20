@@ -5,15 +5,15 @@ document:
   title: "OpenAudible audit repair and verification"
   description: "Work order, evidence, expected behavior and Linux, Android and web checks for the complete 0.1.15 audit."
   status: "published"
-  revision: 2
+  revision: 3
   created_at: "2026-12-20T12:44:10+01:00"
-  updated_at: "2026-12-20T17:11:00+01:00"
+  updated_at: "2026-12-20T17:28:02+01:00"
   created_by: "orchestrator"
   updated_by: "orchestrator"
   changelog:
-    - revision: 2
-      reason: "Record extension decisions and the disposable lab commands."
-      changes: ["Kept three targets and confirmed the administration, sharing and reader scope."]
+    - revision: 3
+      reason: "Record the first isolated checks without closing incomplete rows."
+      changes: ["Linked Linux, Android and web evidence and recorded device gaps."]
 ---
 
 # OpenAudible · audit repair and verification
@@ -23,9 +23,9 @@ The release must build on Linux, Android and the web. Preserve accounts, saved w
 
 ## Progress and order
 
-- **Done:** the audit and the mapping below. No repair or extension has passed this plan yet.
-- **Now:** 00. Establish reproducible builds, safe browser media and chapter-complete native playback. Start with the pin comparison and the failing wasm check.
-- **Next:** 01. Protect identities, cancel stale work and separate reconnect from data deletion. First priority after that: 02 and 03 for progress and transport correctness.
+- **Done:** isolated ABS 2.38.0 lab, Hobel pin update, wasm compilation, initial [platform checks](evidence/checks.md). No row has passed its full matrix yet.
+- **Now:** combine playback, storage, discovery and server changes. Recheck native and browser login, authenticated streaming and cold offline resume on the combined build.
+- **Next:** exercise upgrade, revocation and cross-device conflicts. Physical audio, keyguard, Bluetooth and assistive technology checks need suitable devices.
 - **Then:** run 04–11 by prerequisites below. Bring forward independent P1 work, especially Android installer consent and hit testing after 00. Start list migrations after 01–02 and lock-screen changes after 03. Integrate 12 by capability, without holding correctness fixes for unrelated new products.
 
 Stage numbers group work, not mandatory serial releases. P1 = broken flow, privacy, data or release risk, P2 = incorrect or missing normal behavior, P3 = polish or optional expansion. Each row is one completion unit; its linked evidence, detailed steps and platform controls are part of this plan. Split risky changes into tested commits without closing the row early. If multiple rows touch one state owner, serialize integration there. Otherwise use isolated worktrees and separate test profiles.

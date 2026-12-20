@@ -16,6 +16,10 @@ mod transport;
 #[path = "api_web.rs"]
 mod transport;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn ensure_browser_media() -> Result<()> {
+    transport::enable_media().await
+}
 mod search;
 
 const JSON_LIMIT: usize = 16 * 1024 * 1024;
@@ -366,7 +370,7 @@ impl Client {
         self.url(&["item", id]).into()
     }
 
-    pub(crate) fn stream(&self, path: &str) -> Result<Stream> {
+    pub(crate) fn media_url(&self, path: &str) -> Result<Url> {
         let path = path.strip_prefix('/').unwrap_or(path);
         if !path.starts_with("api/") {
             return Err(Error(
@@ -377,19 +381,43 @@ impl Client {
             .base
             .join(path)
             .map_err(|_| Error("Audiobookshelf returned an invalid stream URL.".into()))?;
-        if url.origin() != self.base.origin() || !url.path().starts_with(self.base.path()) {
+        if url.origin() != self.base.origin()
+            || !url
+                .path()
+                .strip_prefix(self.base.path())
+                .is_some_and(|p| p.starts_with("api/"))
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
             return Err(Error(
                 "Audiobookshelf returned an invalid stream URL.".into(),
             ));
         }
+        Ok(url)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn media_token(&self) -> &str {
+        self.token.as_deref().expect("authenticated download")
+    }
+
+    pub(crate) fn stream(&self, path: &str) -> Result<Stream> {
+        #[cfg(target_arch = "wasm32")]
+        if self.token.is_none() && path.starts_with("blob:") {
+            return Ok(Stream {
+                url: path.to_owned(),
+            });
+        }
+        let url = self.media_url(path)?;
         #[cfg(target_arch = "wasm32")]
         {
             let token = self
                 .token
                 .as_deref()
                 .ok_or_else(|| Error("Sign in first.".into()))?;
-            transport::authorize_media(&self.base, token)?;
-            Ok(Stream { url: url.into() })
+            Ok(Stream {
+                url: transport::authorize_media(&self.base, token, &url)?,
+            })
         }
         #[cfg(not(target_arch = "wasm32"))]
         Ok(Stream {
@@ -407,7 +435,9 @@ impl Client {
     /// source is removed; native builds send the account per request and keep nothing.
     pub fn revoke_media(&self) {
         #[cfg(target_arch = "wasm32")]
-        transport::revoke_media(&self.base);
+        if let Some(token) = &self.token {
+            transport::revoke_media(&self.base, token);
+        }
     }
 
     /// Stops browser audio requests from using any account.

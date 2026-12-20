@@ -152,11 +152,13 @@ start_proc() {
     # Started from a subshell so the caller's shell keeps no job handle on the daemon.
     (setsid "$@" >>"$RUN_DIR/logs/$name.log" 2>&1 </dev/null & echo $! >"$RUN_DIR/pids/$name.pid")
     for i in $(seq 1 400); do
-        if ! pid_matches "$(<"$RUN_DIR/pids/$name.pid")" "$RUN_ID"; then
+        local pid
+        pid=$(<"$RUN_DIR/pids/$name.pid")
+        if ! kill -0 "$pid" 2>/dev/null; then
             tail -5 "$RUN_DIR/logs/$name.log" >&2 || true
             die "$name exited during startup (log: $RUN_DIR/logs/$name.log)"
         fi
-        if ss -Htln "sport = :$port" 2>/dev/null | grep -q .; then return 0; fi
+        if pid_matches "$pid" "$RUN_ID" && ss -Htln "sport = :$port" 2>/dev/null | grep -q .; then return 0; fi
         sleep 0.1
     done
     die "$name did not listen on 127.0.0.1:$port"
