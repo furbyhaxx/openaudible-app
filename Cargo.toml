@@ -7,16 +7,16 @@ edition = "2024"
 hot = ["hobel/hot"]
 
 [dependencies]
-hobel = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7", features = ["webgl"] }
-hobel-i18n = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7", default-features = false }
-hobel-kit = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-hobel-icons = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
+hobel = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7", features = ["webgl"] }
+hobel-i18n = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7", default-features = false }
+hobel-kit = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+hobel-icons = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 
 [build-dependencies]
-hobel-i18n = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7", features = ["codegen"] }
+hobel-i18n = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7", features = ["codegen"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = "0.4"
@@ -25,20 +25,20 @@ symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "a
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
-hobel = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7", features = ["native-file-dialog"] }
+hobel = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7", features = ["native-file-dialog"] }
 
 # Cargo does not inherit [patch.crates-io] from dependencies; match Hobel's root Cargo.toml.
 [patch.crates-io]
-wgpu-hal = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-naga = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-winit = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-sctk-adwaita = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-parley_engine = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-accesskit_windows = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-accesskit_atspi_common = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-accesskit_unix = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-accesskit_macos = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
-accesskit_android = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "1a81f6e7e775cadc1a6c5dc63755f3f918cc0ac7" }
+wgpu-hal = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+naga = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+winit = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+sctk-adwaita = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+parley_engine = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+accesskit_windows = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+accesskit_atspi_common = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+accesskit_unix = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+accesskit_macos = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
+accesskit_android = { git = "https://git.viitrium.io/nukular/hobel.git", rev = "4be707e052a92f92f79764c21830aaae694d24d7" }
 
 [profile.hobel-hot]
 inherits = "dev"
