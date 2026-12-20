@@ -176,6 +176,7 @@ pub fn book_from_scanned(
         position,
         finished,
         added_at: scanned.added_at,
+        last_listened_at: progress.map_or(0, |p| p.updated_at),
     }
 }
 
@@ -282,12 +283,10 @@ pub fn grouping_hint(mode: GroupingMode) -> &'static str {
 /// Allocate the next unique source ID with the given prefix (`"local"` or `"srv"`).
 pub fn next_source_id(prefix: &str, existing: impl Iterator<Item = String>) -> String {
     let existing: Vec<String> = existing.collect();
-    let mut n = 1usize;
     loop {
-        let candidate = format!("{prefix}-{n}");
-        if !existing.iter().any(|id| id == &candidate) {
+        let candidate = format!("{prefix}-{}", uuid::Uuid::new_v4());
+        if !existing.contains(&candidate) {
             return candidate;
         }
-        n += 1;
     }
 }

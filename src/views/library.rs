@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
-use hobel::{col, el, icon, row, text, Color, Cursor, El, GrowthSpec, ScrollSpec, TextStyle};
+use hobel::{Color, Cursor, El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
 use hobel_kit::Kit;
 
-use super::book_row::audible_book_row;
+use super::book_row::{audible_book_row, book_description};
 use super::{library_books, library_listen, library_lists};
-use crate::model::{Book, LibrarySubTab};
-use crate::theme::{cover_tile, hairline};
 use crate::State;
+use crate::model::{Book, LibrarySubTab};
+use crate::theme::{Leading, Reflow, cover_tile, hairline, ts};
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool) -> El {
     let blue = k.c.border_active;
@@ -38,10 +38,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
                         .cursor(Cursor::Pointer)
                         .child(
                             text(tab.label())
-                                .font(
-                                    TextStyle::new(17.5, if active { 700.0 } else { 550.0 })
-                                        .lh(22.0),
-                                )
+                                .font(ts(17.5, if active { 700.0 } else { 550.0 }).leading(22.0))
                                 .color(if active {
                                     k.c.text_base
                                 } else {
@@ -146,6 +143,7 @@ pub(super) fn tile(s: &State, book: &Book, k: &Kit, size: f32, match_cover: bool
             .radius(14.0)
             .role("button")
             .label(crate::tf!("book.open", "title" => book.title))
+            .description(book_description(s, book))
             .cursor(Cursor::Pointer)
             .child(cover_with_badge)
             .child(
@@ -155,7 +153,7 @@ pub(super) fn tile(s: &State, book: &Book, k: &Kit, size: f32, match_cover: bool
                     .child(
                         text(book.title.clone())
                             .w_full()
-                            .font(TextStyle::new(13.5, 650.0).lh(17.5))
+                            .font(ts(13.5, 650.0).leading(17.5))
                             .color(k.c.text_base)
                             .wrap()
                             .max_lines(2)
@@ -166,7 +164,7 @@ pub(super) fn tile(s: &State, book: &Book, k: &Kit, size: f32, match_cover: bool
                             .w_full()
                             .font(k.ty.small)
                             .color(k.c.text_muted)
-                            .truncate()
+                            .reflow()
                             .a11y_hidden(),
                     ),
             )

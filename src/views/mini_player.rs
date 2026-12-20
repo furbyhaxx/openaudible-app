@@ -1,12 +1,12 @@
-use hobel::{col, el, icon, row, text, Color, Cursor, El, TextStyle};
+use hobel::{Color, Cursor, El, col, el, icon, row, text};
 use hobel_kit::Kit;
 
 use super::glyphs;
 use super::{frameless_icon, player_controls};
-use crate::model::{fmt_remaining, SleepTimer};
-use crate::state::PlayerPanel;
-use crate::theme::cover_art;
 use crate::State;
+use crate::model::{SleepTimer, fmt_remaining};
+use crate::state::PlayerPanel;
+use crate::theme::{Leading, Reflow, cover_art, ts};
 
 pub fn render(
     s: &State,
@@ -22,21 +22,15 @@ pub fn render(
     }
     let playing = s.player.is_playing();
     let position = s.player.position();
-    let chapter = s
-        .player
-        .chapter_index()
-        .map(|i| book.chapters[i].title.clone())
-        .unwrap_or_default();
-    let headline = if chapter.is_empty() {
-        book.title.clone()
-    } else {
-        format!("{} | {}", book.title, chapter)
-    };
+    let headline = book.title.clone();
+    let detail = player_controls::chapter_name(s, book).unwrap_or_else(|| book.author.clone());
     let rem = fmt_remaining((book.duration - position).max(0.0));
     let subline = if let Some(err) = &s.player.error {
         err.clone()
-    } else {
+    } else if detail.trim().is_empty() {
         rem
+    } else {
+        format!("{rem} · {detail}")
     };
     let subline_color = if s.player.error.is_some() {
         k.c.danger.fg
@@ -76,17 +70,17 @@ pub fn render(
                     .gap(2.0)
                     .child(
                         text(headline)
-                            .font(TextStyle::new(14.0, 700.0).lh(18.0))
+                            .font(ts(14.0, 700.0).leading(18.0))
                             .color(k.c.text_base)
-                            .truncate()
+                            .reflow()
                             .a11y_hidden(),
                     )
                     .child(
                         text(subline.clone())
-                            .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                            .font(ts(12.5, 450.0).leading(16.0))
                             .font_features([(*b"tnum", 1)])
                             .color(subline_color)
-                            .truncate()
+                            .reflow()
                             .a11y_hidden(),
                     ),
             )
@@ -174,14 +168,14 @@ pub fn render(
                     text(headline)
                         .font(k.ty.ui_medium)
                         .color(k.c.text_base)
-                        .truncate()
+                        .reflow()
                         .a11y_hidden(),
                 )
                 .child(
                     text(subline)
                         .font(k.ty.small)
                         .color(subline_color)
-                        .truncate()
+                        .reflow()
                         .a11y_hidden(),
                 ),
         )
@@ -192,7 +186,7 @@ pub fn render(
         k.interactive(
             row()
                 .key("mini-play")
-                .size(40.0, 40.0)
+                .size(44.0, 44.0)
                 .center()
                 .radius(999.0)
                 .fill(play_bg)
@@ -203,7 +197,7 @@ pub fn render(
                     crate::t!("app.play")
                 })
                 .cursor(Cursor::Pointer)
-                .child(icon(play_icon, 18.0).color(play_fg).a11y_hidden())
+                .child(icon(play_icon, 20.0).color(play_fg).a11y_hidden())
                 .on_press_tx(State::toggle_play),
         ),
         2.0,
@@ -250,10 +244,11 @@ pub fn render(
                 .radius(999.0)
                 .role("button")
                 .label(crate::t!("player.playback_speed"))
+                .a11y_value(player_controls::format_rate(s.player.rate))
                 .cursor(Cursor::Pointer)
                 .child(
                     text(player_controls::format_rate(s.player.rate))
-                        .font(TextStyle::new(13.0, 600.0).lh(16.0))
+                        .font(ts(13.0, 600.0).leading(16.0))
                         .font_features([(*b"tnum", 1)])
                         .color(k.c.text_muted)
                         .a11y_hidden(),

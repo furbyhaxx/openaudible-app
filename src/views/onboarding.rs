@@ -1,22 +1,23 @@
-use hobel::{col, icon, row, text, Autofill, Cursor, El, TextStyle};
-use hobel_kit::Kit;
+use hobel::{Autofill, Cursor, El, col, icon, row, text};
+use hobel_kit::{Checkbox, Kit, RadioGroup, RadioItem};
 
 use super::onboarding_parts::{
     back_bar, busy_status, choice_card, configured_pills, error_banner, form_field, hero_header,
     primary_cta, secondary_btn, step_header,
 };
 use super::viewport;
-use crate::local::GroupingMode;
-use crate::sources::{grouping_hint, grouping_key, grouping_label, SourceKind};
-use crate::state::OnboardingStep;
-use crate::theme::{body, heading};
 use crate::State;
+use crate::local::GroupingMode;
+use crate::sources::{SourceKind, grouping_hint, grouping_key, grouping_label};
+use crate::state::OnboardingStep;
+use crate::theme::{Leading, Reflow, body, heading, ts};
 
 pub fn render(s: &State, k: &Kit, compact: bool) -> El {
     let content = match s.onboarding.step {
         OnboardingStep::Welcome => render_welcome(s, k, compact),
         OnboardingStep::AddLocal => render_add_local(s, k, compact),
         OnboardingStep::AddServer => render_add_server(s, k, compact),
+        OnboardingStep::Libraries => render_libraries(s, k, compact),
         OnboardingStep::Ready => render_ready(s, k, compact),
     };
 
@@ -58,19 +59,17 @@ fn render_welcome(s: &State, k: &Kit, compact: bool) -> El {
             col()
                 .w_full()
                 .gap(10.0)
-                .child(choice_card(
-                    "onboard-local",
-                    crate::t!("onboarding.local_title"),
-                    if web {
-                        crate::t!("onboarding.local_web_desc")
-                    } else {
-                        crate::t!("onboarding.local_desc")
-                    },
-                    &hobel_icons::FOLDER,
-                    web,
-                    k,
-                    |s| s.open_add_local_wizard(s.onboarding.return_to_app),
-                ))
+                .children((!web).then(|| {
+                    choice_card(
+                        "onboard-local",
+                        crate::t!("onboarding.local_title"),
+                        crate::t!("onboarding.local_desc"),
+                        &hobel_icons::FOLDER,
+                        false,
+                        k,
+                        |s| s.open_add_local_wizard(s.onboarding.return_to_app),
+                    )
+                }))
                 .child(choice_card(
                     "onboard-server",
                     crate::t!("onboarding.server_title"),
@@ -137,7 +136,7 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
                 )
                 .child(
                     text(crate::t!("onboarding.browse_folder_ellipsis"))
-                        .font(TextStyle::new(15.0, 600.0).lh(20.0))
+                        .font(ts(15.0, 600.0).leading(20.0))
                         .color(k.c.text_base)
                         .a11y_hidden(),
                 )
@@ -181,9 +180,9 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
                         .cursor(Cursor::Pointer)
                         .child(
                             text(label)
-                                .font(TextStyle::new(13.5, 600.0).lh(18.0))
+                                .font(ts(13.5, 600.0).leading(18.0))
                                 .color(k.c.text_base)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden(),
                         )
                         .on_press(move |s: &mut State| s.set_local_grouping(mode)),
@@ -234,13 +233,13 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
                 .gap(6.0)
                 .child(
                     text(crate::t!("onboarding.layout_grouping"))
-                        .font(TextStyle::new(13.0, 500.0).lh(17.0))
+                        .font(ts(13.0, 500.0).leading(17.0))
                         .color(k.c.text_muted),
                 )
                 .child(grouping_row)
                 .child(
                     text(grouping_hint(grouping))
-                        .font(TextStyle::new(12.5, 400.0).lh(17.0))
+                        .font(ts(12.5, 400.0).leading(17.0))
                         .color(k.c.text_muted)
                         .wrap(),
                 ),
@@ -267,8 +266,21 @@ fn render_add_local(s: &State, k: &Kit, compact: bool) -> El {
 }
 
 fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
+    let reconnecting = s.onboarding.reconnect.is_some();
     let busy = s.onboarding.busy;
+    let locked = busy || reconnecting;
     let gap = if compact { 8.0 } else { 12.0 };
+    let (title, subtitle) = if reconnecting {
+        (
+            crate::t!("onboarding.reconnect_title"),
+            crate::t!("onboarding.reconnect_subtitle"),
+        )
+    } else {
+        (
+            crate::t!("onboarding.connect_server"),
+            crate::t!("onboarding.connect_server_subtitle"),
+        )
+    };
 
     col()
         .w_full()
@@ -279,12 +291,8 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
             col()
                 .w_full()
                 .gap(2.0)
-                .child(heading(
-                    crate::t!("onboarding.connect_server"),
-                    if compact { 22.0 } else { 26.0 },
-                    k,
-                ))
-                .child(body(crate::t!("onboarding.connect_server_subtitle"), k)),
+                .child(heading(title, if compact { 22.0 } else { 26.0 }, k))
+                .child(body(subtitle, k)),
         )
         .child(
             col()
@@ -296,7 +304,7 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     "Home ABS",
                     "server-name",
                     None,
-                    busy,
+                    locked,
                     k,
                     |s| &mut s.onboarding.server_name,
                     None,
@@ -307,7 +315,7 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     "https://audiobooks.example.com",
                     "server-url",
                     Some(Autofill::Url),
-                    busy,
+                    locked,
                     k,
                     |s| &mut s.onboarding.server_url,
                     None,
@@ -318,7 +326,7 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     crate::t!("onboarding.username"),
                     "username",
                     Some(Autofill::Username),
-                    busy,
+                    locked,
                     k,
                     |s| &mut s.onboarding.username,
                     None,
@@ -351,6 +359,110 @@ fn render_add_server(s: &State, k: &Kit, compact: bool) -> El {
                     busy,
                     k,
                     State::submit_server_source,
+                ))
+                .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k))),
+        )
+}
+
+fn render_libraries(s: &State, k: &Kit, compact: bool) -> El {
+    let busy = s.onboarding.busy;
+    let mut view = col()
+        .w_full()
+        .max_w(400.0)
+        .gap(if compact { 8.0 } else { 12.0 })
+        .child(back_bar(crate::t!("app.back"), k, State::onboarding_back));
+    let Some(choice) = s.onboarding.libraries.as_ref() else {
+        return view
+            .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
+            .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k)));
+    };
+
+    let multiple = choice.multiple();
+    let (title, subtitle) = if multiple {
+        (
+            crate::t!("onboarding.libraries_title"),
+            crate::t!("onboarding.libraries_subtitle"),
+        )
+    } else {
+        (
+            crate::t!("onboarding.library_title"),
+            crate::t!("onboarding.library_subtitle"),
+        )
+    };
+    view = view.child(
+        col()
+            .w_full()
+            .gap(2.0)
+            .child(heading(title, if compact { 22.0 } else { 26.0 }, k))
+            .child(body(subtitle, k)),
+    );
+    if let Some(name) = &choice.missing {
+        view = view.child(error_banner(
+            &crate::tf!("onboarding.library_missing", "name" => name),
+            k,
+        ));
+    }
+
+    let offered = choice.libraries.iter().enumerate().map(|(index, library)| {
+        let taken = choice.taken[index];
+        let selected = choice.selected[index];
+        let note = taken.then(|| crate::t!("onboarding.library_taken").to_owned());
+        (
+            index,
+            library.id.as_str(),
+            library.name.as_str(),
+            taken,
+            selected,
+            note,
+        )
+    });
+    let list = if multiple {
+        let mut list = col().w_full().gap(4.0);
+        for (index, id, name, taken, selected, note) in offered {
+            let mut item = Checkbox::new(selected)
+                .label(name)
+                .disabled(taken || busy)
+                .on_toggle(move |s: &mut State| s.toggle_library(index));
+            if let Some(note) = note {
+                item = item.description(note);
+            }
+            list = list.child(item.build(k).key(format!("library-{id}")).min_h(44.0));
+        }
+        list
+    } else {
+        let mut group = RadioGroup::new().label(title).disabled(busy);
+        for (index, _, name, taken, selected, note) in offered {
+            let mut item = RadioItem::new(name, selected)
+                .disabled(taken)
+                .on_select(move |s: &mut State| s.toggle_library(index));
+            if let Some(note) = note {
+                item = item.description(note);
+            }
+            group = group.item(item);
+        }
+        col().w_full().child(group.build(k))
+    };
+    let any_selected = choice.selected.iter().any(|on| *on);
+
+    view.child(list)
+        .children(s.onboarding.error.as_ref().map(|err| error_banner(err, k)))
+        .child(
+            col()
+                .w_full()
+                .pt(4.0)
+                .gap(8.0)
+                .child(primary_cta(
+                    "library-confirm",
+                    if busy {
+                        crate::t!("onboarding.connecting")
+                    } else if multiple {
+                        crate::t!("onboarding.library_add_selected")
+                    } else {
+                        crate::t!("onboarding.library_use")
+                    },
+                    busy || !any_selected,
+                    k,
+                    State::confirm_libraries,
                 ))
                 .children(busy.then(|| busy_status(s.onboarding.status_msg.as_deref(), k))),
         )
@@ -401,15 +513,15 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
                         .gap(2.0)
                         .child(
                             text(src.name.clone())
-                                .font(TextStyle::new(15.0, 650.0).lh(19.0))
+                                .font(ts(15.0, 650.0).leading(19.0))
                                 .color(k.c.text_base)
-                                .truncate(),
+                                .reflow(),
                         )
                         .child(
                             text(format!("{} · {}", src.status.summary(), src.detail))
-                                .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                                .font(ts(12.5, 450.0).leading(16.0))
                                 .color(k.c.text_muted)
-                                .truncate(),
+                                .reflow(),
                         ),
                 )
                 .child(
@@ -435,13 +547,15 @@ fn render_ready(s: &State, k: &Kit, compact: bool) -> El {
             row()
                 .w_full()
                 .gap(8.0)
-                .child(secondary_btn(
-                    "ready-add-local",
-                    crate::t!("onboarding.add_another_local"),
-                    &hobel_icons::FOLDER_PLUS,
-                    k,
-                    |s| s.open_add_local_wizard(false),
-                ))
+                .children((!cfg!(target_arch = "wasm32")).then(|| {
+                    secondary_btn(
+                        "ready-add-local",
+                        crate::t!("onboarding.add_another_local"),
+                        &hobel_icons::FOLDER_PLUS,
+                        k,
+                        |s| s.open_add_local_wizard(false),
+                    )
+                }))
                 .child(secondary_btn(
                     "ready-add-server",
                     crate::t!("onboarding.add_another_server"),

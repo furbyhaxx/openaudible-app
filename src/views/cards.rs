@@ -1,8 +1,9 @@
-use hobel::{icon, row, text, Cursor, El, Icon, TextStyle, Tx};
+use hobel::{Cursor, El, Icon, Tx, icon, row, text};
 use hobel_kit::Kit;
 
-use crate::model::ListSurface;
 use crate::State;
+use crate::model::ListSurface;
+use crate::theme::{Leading, ts};
 
 pub(super) struct CardGrid {
     pub cols: usize,
@@ -26,11 +27,7 @@ pub(super) fn card_grid(width: f32, pad: f32) -> CardGrid {
 }
 
 fn tile_floor(width: f32) -> f32 {
-    if width < 480.0 {
-        220.0
-    } else {
-        320.0
-    }
+    if width < 480.0 { 220.0 } else { 320.0 }
 }
 
 pub(super) fn layout_toggle(
@@ -61,7 +58,7 @@ pub(super) fn layout_toggle(
                 .child(icon(symbol, 15.0).color(k.c.text_base).a11y_hidden())
                 .child(
                     text(label.to_string())
-                        .font(TextStyle::new(13.5, 600.0).lh(18.0))
+                        .font(ts(13.5, 600.0).leading(18.0))
                         .color(k.c.text_base)
                         .a11y_hidden(),
                 )

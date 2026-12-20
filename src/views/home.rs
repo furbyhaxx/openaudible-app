@@ -1,17 +1,22 @@
-use hobel::{col, icon, row, text, Color, Cursor, El, Shadow, TextStyle};
+use crate::theme::{Leading, Reflow, ts};
+use hobel::{Color, Cursor, El, Shadow, col, icon, row, text};
 use hobel_kit::{EmptyState, Kit, ProgressButton, PullToRefresh};
 
 use super::glyphs;
 use super::{library, margins};
-use crate::model::{fmt_remaining, AppTab, Book, CollectionKind, Route};
+use crate::State;
+use crate::model::{Book, CollectionKind, Route, fmt_remaining};
 use crate::theme::{
     body, book_button_tint, book_hero_gradient, cover_art, cover_tile, heading, surface,
 };
-use crate::State;
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool) -> El {
     let pad = margins(width);
-    let in_progress: Vec<&Book> = s.books.iter().filter(|book| book.in_progress()).collect();
+    let in_progress: Vec<&Book> = s
+        .continue_listening()
+        .into_iter()
+        .map(|idx| &s.books[idx])
+        .collect();
 
     let mut content = col().w_full().px(pad).pt(8.0).pb(bottom_pad).gap(26.0);
 
@@ -20,14 +25,31 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
     }
 
     if let Some((release, _)) = s.updater.ready_release() {
-        content = content.child(update_ready_banner(&release.version, k));
+        content = content.child(update_ready_banner(&release.version, s.updater.enabled, k));
     }
 
     if let Some(first) = in_progress.first() {
+        let mut continue_header = row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(heading(crate::t!("home.continue_listening"), 20.0, k).grow(1.0));
+        if in_progress.len() > 1 {
+            continue_header = continue_header.child(section_link(
+                "all-in-progress",
+                crate::t!("home.see_all"),
+                &crate::tf!(
+                    "library.see_all_section",
+                    "title" => crate::t!("home.continue_listening")
+                ),
+                k,
+                |s| s.open_route(Route::Collection(CollectionKind::InProgress)),
+            ));
+        }
         let mut section = col()
             .w_full()
             .gap(12.0)
-            .child(heading(crate::t!("home.continue_listening"), 20.0, k))
+            .child(continue_header)
             .child(hero(s, first, k, width));
         if in_progress.len() > 1 {
             section = section.child(
@@ -104,9 +126,12 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
     let see_all = section_link(
         "all-books",
         crate::t!("home.see_all"),
-        crate::t!("home.view_library"),
+        &crate::tf!(
+            "library.see_all_section",
+            "title" => crate::t!("home.recently_added")
+        ),
         k,
-        |s| s.select_tab(AppTab::Library),
+        |s| s.open_route(Route::Collection(CollectionKind::RecentlyAdded)),
     );
 
     let recent_header = row()
@@ -122,7 +147,9 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .description(crate::t!("home.no_books_desc"))
             .build(k)
     } else {
-        let count = s.books.len().min(12);
+        let recent = std::sync::Arc::new(s.recently_added(12));
+        let keys = recent.clone();
+        let count = recent.len();
         let tile = if width < 540.0 { 136.0 } else { 164.0 };
         row()
             .key("recent-scroll")
@@ -132,10 +159,10 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .child(row().key("recent-books").gap(14.0).virtual_cols(
                 count,
                 tile,
-                |s: &State, i| s.books[i].id.as_str().into(),
+                move |s: &State, i| s.books[keys[i]].id.as_str().into(),
                 {
                     let k = k.clone();
-                    move |s: &State, i| library::tile(s, &s.books[i], &k, tile, match_cover)
+                    move |s: &State, i| library::tile(s, &s.books[recent[i]], &k, tile, match_cover)
                 },
             ))
     };
@@ -149,7 +176,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
     );
 
     PullToRefresh::new("home", &s.refresh, |s: &mut State| &mut s.refresh, content)
-        .on_refresh_tx(crate::t!("home.refresh_library"), State::refresh_library)
+        .on_refresh_tx(crate::t!("home.pull_refresh"), State::refresh_library)
         .build(k)
 }
 
@@ -175,7 +202,7 @@ fn section_link(
                 .cursor(Cursor::Pointer)
                 .child(
                     text(caption)
-                        .font(TextStyle::new(14.0, 600.0).lh(18.0))
+                        .font(ts(14.0, 600.0).leading(18.0))
                         .color(k.c.text_accent)
                         .a11y_hidden(),
                 )
@@ -220,7 +247,7 @@ fn series_card(
                 .a11y_hidden()
                 .child(
                     text(count_label.clone())
-                        .font(TextStyle::new(11.0, 650.0).lh(14.0))
+                        .font(ts(11.0, 650.0).leading(14.0))
                         .font_features([(*b"tnum", 1)])
                         .color(Color::WHITE),
                 ),
@@ -251,7 +278,7 @@ fn series_card(
                         .child(
                             text(name)
                                 .w_full()
-                                .font(TextStyle::new(13.5, 650.0).lh(17.5))
+                                .font(ts(13.5, 650.0).leading(17.5))
                                 .color(k.c.text_base)
                                 .wrap()
                                 .max_lines(2)
@@ -262,7 +289,7 @@ fn series_card(
                                 .w_full()
                                 .font(k.ty.small)
                                 .color(k.c.text_muted)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden(),
                         ),
                 )
@@ -339,7 +366,7 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
             text(book.title.clone())
                 .w_full()
                 .font(
-                    TextStyle::new(
+                    ts(
                         if narrow {
                             18.0
                         } else if stacked {
@@ -349,7 +376,7 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
                         },
                         700.0,
                     )
-                    .lh(if narrow {
+                    .leading(if narrow {
                         23.0
                     } else if stacked {
                         27.0
@@ -366,17 +393,17 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
         .child(
             text(book.author.clone())
                 .w_full()
-                .font(TextStyle::new(14.0, 500.0).lh(19.0))
+                .font(ts(14.0, 500.0).leading(19.0))
                 .color(k.c.text_muted)
-                .truncate()
+                .reflow()
                 .a11y_hidden(),
         )
         .child(
             text(chapter)
                 .w_full()
-                .font(TextStyle::new(13.0, 400.0).lh(18.0))
+                .font(ts(13.0, 400.0).leading(18.0))
                 .color(k.c.text_muted.alpha(0.85))
-                .truncate()
+                .reflow()
                 .a11y_hidden(),
         );
 
@@ -462,7 +489,7 @@ fn compact_continue_card(s: &State, book: &Book, k: &Kit) -> El {
                             text(book.title.clone())
                                 .font(k.ty.ui_medium)
                                 .color(k.c.text_base)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden(),
                         )
                         .child(
@@ -470,7 +497,7 @@ fn compact_continue_card(s: &State, book: &Book, k: &Kit) -> El {
                                 .font(k.ty.small)
                                 .font_features([(*b"tnum", 1)])
                                 .color(k.c.text_muted)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden(),
                         )
                         .child(
@@ -496,12 +523,14 @@ fn compact_continue_card(s: &State, book: &Book, k: &Kit) -> El {
     )
 }
 
-fn update_ready_banner(version: &str, k: &Kit) -> El {
+fn update_ready_banner(version: &str, auto_enabled: bool, k: &Kit) -> El {
+    use crate::updater::InstallMode;
+
     let label = crate::tf!("updater.banner_title", "version" => version);
-    let hint = if cfg!(target_os = "android") {
-        crate::t!("updater.banner_hint_android")
-    } else {
-        crate::t!("updater.banner_hint_desktop")
+    let hint = match InstallMode::current(auto_enabled) {
+        InstallMode::ExplicitOnly => crate::t!("updater.banner_hint_android"),
+        InstallMode::OnClose => crate::t!("updater.banner_hint_desktop_auto"),
+        InstallMode::Manual => crate::t!("updater.banner_hint_desktop_manual"),
     };
     row()
         .key("update-ready-banner")
@@ -530,13 +559,13 @@ fn update_ready_banner(version: &str, k: &Kit) -> El {
                 .gap(2.0)
                 .child(
                     text(label)
-                        .font(TextStyle::new(14.5, 700.0).lh(19.0))
+                        .font(ts(14.5, 700.0).leading(19.0))
                         .color(k.c.text_base)
-                        .truncate(),
+                        .reflow(),
                 )
                 .child(
                     text(hint)
-                        .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                        .font(ts(12.5, 450.0).leading(16.0))
                         .color(k.c.text_muted)
                         .wrap(),
                 ),

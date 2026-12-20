@@ -1,7 +1,8 @@
 use hobel::{MediaAction, MediaMetadata, MediaPlaybackStatus, Player, PlayerState};
 
-use super::{PlaybackController, Source};
+use super::{Active, PlaybackController, Source, Transport};
 use crate::api::PlaySession;
+use crate::model::Book;
 
 pub(super) enum PollOutcome {
     None,
@@ -34,8 +35,68 @@ pub(super) fn poll_player(
     }
 }
 
+/// The position the backend reports right now, without waiting for a poll. A paused, seeking
+/// or still loading player has no running clock, so the stored position stands.
+pub(super) fn live_position(active: &Active) -> f64 {
+    if !matches!(active.transport, Transport::Playing { .. }) {
+        return active.position;
+    }
+    let Some(player) = active.source.player() else {
+        return active.position;
+    };
+    if player.is_seeking() || !matches!(player.state(), PlayerState::Playing) {
+        return active.position;
+    }
+    track_position(&active.source).map_or(active.position, |time| {
+        time.clamp(0.0, active.book.duration.max(active.position))
+    })
+}
+
+/// Wall-clock seconds of listening one poll interval adds: what the audio advanced by at
+/// the current rate, never more than the time that passed. A pause, a seek or a suspended
+/// process advances the position by something other than elapsed time and adds nothing.
+pub(crate) fn listened_secs(elapsed: f64, advance: f64, rate: f32) -> f64 {
+    if !(elapsed.is_finite() && advance.is_finite()) || elapsed <= 0.0 || advance <= 0.0 {
+        return 0.0;
+    }
+    let played = advance / f64::from(rate.max(0.1));
+    if played > elapsed * 1.25 + 1.0 {
+        0.0
+    } else {
+        played.min(elapsed)
+    }
+}
+
+/// What media controls show: the book as the title so it stays identifiable, and the author
+/// with the chapter after it in the line every surface prints under the title.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Fields {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+}
+
+pub(super) fn media_fields(book: &Book, chapter: Option<usize>) -> Fields {
+    let chapter = chapter
+        .and_then(|index| book.chapters.get(index))
+        .map(|chapter| chapter.title.as_str())
+        .filter(|title| !title.is_empty() && *title != book.title);
+    let artist = [Some(book.author.as_str()), chapter]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    Fields {
+        title: book.title.clone(),
+        artist,
+        album: book.title.clone(),
+    }
+}
+
 impl PlaybackController {
     pub(super) fn action(&mut self, action: MediaAction, now: f64) {
+        self.sync_clock();
         match action {
             MediaAction::Play => self.play(now),
             MediaAction::TogglePlayPause => self.toggle_play(now),
@@ -69,7 +130,7 @@ impl PlaybackController {
                 MediaPlaybackStatus::Paused
             };
             self.controls
-                .set_playback(status, active.position, f64::from(self.rate));
+                .set_playback(status, live_position(active), f64::from(self.rate));
         }
     }
 
@@ -79,10 +140,10 @@ impl PlaybackController {
             return;
         };
         active.last_chapter = index;
-        let title = index.map_or(&active.book.title, |i| &active.book.chapters[i].title);
-        let mut metadata = MediaMetadata::new(title)
-            .artist(&active.book.author)
-            .album(&active.book.title)
+        let fields = media_fields(&active.book, index);
+        let mut metadata = MediaMetadata::new(fields.title)
+            .artist(fields.artist)
+            .album(fields.album)
             .duration(active.book.duration);
         if let Some(bytes) = &active.artwork {
             #[cfg(target_arch = "wasm32")]
@@ -104,6 +165,9 @@ impl PlaybackController {
             }
         }
         self.controls.set_metadata(metadata);
+        // Hobel rebuilds the session state from the last published position when the
+        // metadata changes, so the fresh one follows at once.
+        self.publish_status();
     }
 }
 
@@ -131,3 +195,7 @@ pub(super) fn track_position(source: &Source) -> Option<f64> {
         Source::Demo => None,
     }
 }
+
+#[cfg(test)]
+#[path = "player_media_tests.rs"]
+mod tests;

@@ -1,16 +1,24 @@
-use hobel::{col, el, icon, row, text, Cursor, El, TextStyle};
+use hobel::{Cursor, El, col, el, icon, row, text};
 use hobel_kit::Kit;
 
 use super::book_row::{audible_book_row, nav_card_row};
 use super::{margins, viewport};
-use crate::model::{CollectionKind, LibrarySubTab, Route};
-use crate::theme::{hairline, heading};
 use crate::State;
+use crate::model::{CollectionKind, LibrarySubTab, Route};
+use crate::theme::{Leading, hairline, heading, ts};
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
     let pad = margins(width);
-    let in_progress: Vec<_> = s.books.iter().filter(|b| b.in_progress()).collect();
-    let recent: Vec<_> = s.books.iter().take(3).collect();
+    let in_progress: Vec<_> = s
+        .continue_listening()
+        .into_iter()
+        .map(|idx| &s.books[idx])
+        .collect();
+    let recent: Vec<_> = s
+        .recently_added(3)
+        .into_iter()
+        .map(|idx| &s.books[idx])
+        .collect();
 
     let mut content = col().w_full().px(pad).pt(12.0).pb(bottom_pad).gap(20.0);
 
@@ -82,7 +90,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                         .gap(4.0)
                         .child(
                             text(streak_title)
-                                .font(TextStyle::new(16.0, 700.0).lh(20.0))
+                                .font(ts(16.0, 700.0).leading(20.0))
                                 .color(k.c.text_base),
                         )
                         .child(
@@ -91,7 +99,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                                 "total" => total_label,
                                 "sessions" => s.stats.sessions,
                             ))
-                            .font(TextStyle::new(13.5, 400.0).lh(19.0))
+                            .font(ts(13.5, 400.0).leading(19.0))
                             .color(k.c.text_muted)
                             .wrap(),
                         ),
@@ -112,9 +120,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                 crate::t!("library.recently_added"),
                 "see-recent-books",
                 k,
-                |s| {
-                    s.library_subtab = LibrarySubTab::Audiobooks;
-                },
+                |s| s.open_route(Route::Collection(CollectionKind::RecentlyAdded)),
             ));
         for (i, book) in recent.iter().enumerate() {
             card = card.child(audible_book_row(s, book, k, false, false));
@@ -129,7 +135,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
     let series_count = s.series_groups().len();
     let authors_count = s.author_groups().len();
     let genres_count = s.genre_groups().len();
-    let lists_count = s.custom_lists.len() + 2;
+    let lists_count = s.custom_lists.len();
 
     let deeper = col()
         .w_full()
@@ -138,7 +144,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
         .child(nav_card_row(
             "deep-lists",
             crate::t!("subtab.lists"),
-            Some(crate::tp!("count.collections", lists_count)),
+            Some(crate::tp!("count.lists", lists_count)),
             &hobel_icons::LIST_TODO,
             k,
             |s| s.library_subtab = LibrarySubTab::Lists,
@@ -170,7 +176,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
         .child(nav_card_row(
             "deep-queue",
             crate::t!("library.up_next"),
-            Some(crate::tf!("count.queued", "count" => s.queue.len())),
+            Some(crate::tf!("count.queued", "count" => s.member_counts(&s.queue).0)),
             &hobel_icons::LIST_MUSIC,
             k,
             |s| s.open_route(Route::Collection(CollectionKind::Queue)),

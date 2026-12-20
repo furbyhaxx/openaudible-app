@@ -1,17 +1,17 @@
 use hobel::{
-    col, el, icon, row, text, text_input, Align, AudioRouteKind, Cursor, El, ScrollSpec, TextStyle,
-    Tx,
+    Align, AudioRouteKind, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text, text_input,
 };
 use hobel_kit::{ControlSize, Kit, Slider};
 
 use super::action;
 use super::dialogs::menu_row;
+use super::player_controls::{editor_focus, timer_remaining_text};
 use super::player_queue::render_chapters_queue;
-use crate::model::{fmt_hms, format_timer_minutes, Book, SleepTimer};
-use crate::player::{normalize_rate, MAX_RATE, MIN_RATE, RATES};
-use crate::state::{ActiveDialog, PlayerPanel};
-use crate::theme::{body, cover_art, hairline, heading, numbers};
 use crate::State;
+use crate::model::{Book, SleepTimer, fmt_hms, format_timer_minutes};
+use crate::player::{MAX_RATE, MIN_RATE, RATES, normalize_rate};
+use crate::state::{ActiveDialog, PlayerPanel};
+use crate::theme::{Leading, Reflow, body, cover_art, hairline, heading, numbers, ts};
 
 pub fn render_fullscreen(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_inset: f32) -> El {
     match s.player_panel {
@@ -29,6 +29,8 @@ pub fn render_sheet(s: &State, book: &Book, k: &Kit, width: f32) -> El {
         PlayerPanel::Sleep => col()
             .key("player-options")
             .w_full()
+            .h_full()
+            .min_h(0.0)
             .px(20.0)
             .pt(4.0)
             .pb(24.0)
@@ -39,7 +41,15 @@ pub fn render_sheet(s: &State, book: &Book, k: &Kit, width: f32) -> El {
                 crate::t!("player.sleep_timer_title"),
                 k,
             ))
-            .child(render_sleep_timer(s, book, k)),
+            .child(
+                col()
+                    .key("sleep-scroll")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .child(render_sleep_timer(s, book, k)),
+            ),
         PlayerPanel::Overflow => render_overflow(s, book, k),
         PlayerPanel::AudioOutput => render_audio_output(s, k),
         _ => el(),
@@ -172,11 +182,8 @@ fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
                                 .child(
                                     text(label)
                                         .font(
-                                            TextStyle::new(
-                                                15.0,
-                                                if selected { 700.0 } else { 600.0 },
-                                            )
-                                            .lh(18.0),
+                                            ts(15.0, if selected { 700.0 } else { 600.0 })
+                                                .leading(18.0),
                                         )
                                         .font_features([(*b"tnum", 1)])
                                         .color(k.c.text_base)
@@ -193,7 +200,7 @@ fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
                 )
                 .children(is_default.then(|| {
                     text(crate::t!("player.speed_standard"))
-                        .font(TextStyle::new(10.0, 700.0).lh(13.0).tracking(0.4))
+                        .font(ts(10.0, 700.0).leading(13.0).tracking(0.4))
                         .color(k.c.text_base.alpha(0.88))
                 }))
         }));
@@ -212,7 +219,7 @@ fn render_speed_sheet(s: &State, k: &Kit, width: f32) -> El {
 
 fn render_overflow(s: &State, book: &Book, k: &Kit) -> El {
     let id = book.id.clone();
-    let finished = book.finished;
+    let finished = s.is_finished(&book.id);
     let id_finish = id.clone();
     let id_list = id.clone();
     let id_detail = id.clone();
@@ -337,7 +344,7 @@ fn render_audio_output(s: &State, k: &Kit) -> El {
             .fill(k.c.layer_01)
             .child(
                 text(crate::t!("player.default_output"))
-                    .font(TextStyle::new(15.0, 650.0).lh(20.0))
+                    .font(ts(15.0, 650.0).leading(20.0))
                     .color(k.c.text_base),
             )
             .child(body(crate::t!("player.no_extra_routes"), k))
@@ -388,10 +395,10 @@ fn render_audio_output(s: &State, k: &Kit) -> El {
                             )
                             .child(
                                 text(dev.name.clone())
-                                    .font(TextStyle::new(15.0, 600.0).lh(20.0))
+                                    .font(ts(15.0, 600.0).leading(20.0))
                                     .color(k.c.text_base)
                                     .grow(1.0)
-                                    .truncate()
+                                    .reflow()
                                     .a11y_hidden(),
                             )
                             .children(active.then(|| {
@@ -432,10 +439,19 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
         SleepTimer::Minutes(90),
     ];
 
+    let status = s.player.sleep_timer_remaining().map(|left| {
+        text(crate::tf!("player.sleep_stops_in", "time" => timer_remaining_text(left)))
+            .key("sleep-remaining")
+            .font(ts(14.0, 650.0).leading(18.0))
+            .font_features([(*b"tnum", 1)])
+            .color(k.c.text_accent)
+            .role("status")
+    });
+
     let preset_chips = row()
         .w_full()
         .gap(8.0)
-        .scroll_x()
+        .flex_wrap()
         .children(presets.into_iter().map(|timer| {
             let selected = active_timer == timer;
             let key_suffix = timer.key();
@@ -444,7 +460,7 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
                 k.interactive(
                     row()
                         .key(format!("timer-{key_suffix}"))
-                        .min_h(40.0)
+                        .min_h(44.0)
                         .min_w(54.0)
                         .px(14.0)
                         .center()
@@ -467,10 +483,7 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
                         .cursor(Cursor::Pointer)
                         .child(
                             text(label)
-                                .font(
-                                    TextStyle::new(13.5, if selected { 700.0 } else { 500.0 })
-                                        .lh(18.0),
-                                )
+                                .font(ts(13.5, if selected { 700.0 } else { 500.0 }).leading(18.0))
                                 .color(if selected {
                                     k.c.text_contrast
                                 } else {
@@ -491,11 +504,8 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
 
     let custom_total = s.sleep_custom_hours * 60 + s.sleep_custom_minutes;
     let custom_valid = custom_total > 0;
-    let custom_label = if custom_valid {
-        format_timer_minutes(custom_total)
-    } else {
-        format_timer_minutes(1)
-    };
+    let custom_label = format_timer_minutes(custom_total.max(1));
+    let hours = s.sleep_custom_hours;
     let custom_card = col()
         .w_full()
         .padding(12.0)
@@ -504,7 +514,7 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
         .fill(k.c.layer_01)
         .child(
             text(crate::t!("player.sleep_custom_time"))
-                .font(TextStyle::new(13.0, 650.0).lh(17.0))
+                .font(ts(13.0, 650.0).leading(17.0))
                 .color(k.c.text_muted),
         )
         .child(
@@ -516,6 +526,8 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
                     crate::t!("player.sleep_hours_short"),
                     &format!("{}h", s.sleep_custom_hours),
                     k,
+                    hours > 0,
+                    hours < 23,
                     |s| s.sleep_custom_hours = s.sleep_custom_hours.saturating_sub(1),
                     |s| s.sleep_custom_hours = (s.sleep_custom_hours + 1).min(23),
                 ))
@@ -524,6 +536,8 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
                     crate::t!("player.sleep_minutes_short"),
                     &format!("{:02}m", s.sleep_custom_minutes),
                     k,
+                    true,
+                    true,
                     |s| {
                         s.sleep_custom_minutes = if s.sleep_custom_minutes >= 5 {
                             s.sleep_custom_minutes - 5
@@ -550,14 +564,18 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
                 true,
                 k,
                 move |s, tx| {
-                    let total = (s.sleep_custom_hours * 60 + s.sleep_custom_minutes).max(1);
+                    let total = s.sleep_custom_hours * 60 + s.sleep_custom_minutes;
+                    if total == 0 {
+                        return;
+                    }
                     s.player
                         .set_sleep_timer(SleepTimer::Minutes(total), tx.clock());
                     s.set_player_panel(PlayerPanel::Main, tx);
                     s.playback_changed(tx);
                 },
             )
-            .w_full(),
+            .w_full()
+            .disabled(!custom_valid),
         );
 
     let ch_count = book.chapters.len();
@@ -575,17 +593,15 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
         )
     });
 
-    let mut chapter_section = col()
-        .w_full()
-        .padding(8.0)
-        .radius(14.0)
-        .fill(k.c.layer_01)
-        .child(option_row(
+    // Without chapters there is no chapter end to stop at; the book end has its own row.
+    let mut chapter_section = col().w_full().padding(8.0).radius(14.0).fill(k.c.layer_01);
+    let mut has_rows = false;
+    if let Some(chapter) = book.chapters.get(cur_ch) {
+        has_rows = true;
+        chapter_section = chapter_section.child(option_row(
             "timer-End of chapter",
             &SleepTimer::END_OF_CHAPTER.label(),
-            book.chapters
-                .get(cur_ch)
-                .map(|ch| fmt_hms((ch.end - s.player.position()).max(0.0))),
+            Some(fmt_hms((chapter.end - s.player.position()).max(0.0))),
             active_timer == SleepTimer::END_OF_CHAPTER,
             k,
             |s, tx| {
@@ -595,11 +611,16 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
                 s.playback_changed(tx);
             },
         ));
+    }
 
-    if ch_count > 1 {
+    if ch_count > 1 && max_ch_ahead > 1 {
         let ch_timer = SleepTimer::EndOfChapters(clamped_ch);
         let ch_selected = active_timer == ch_timer && clamped_ch > 1;
-        chapter_section = chapter_section.child(hairline(k)).child(
+        if has_rows {
+            chapter_section = chapter_section.child(hairline(k));
+        }
+        has_rows = true;
+        chapter_section = chapter_section.child(
             col().w_full().px(12.0).py(10.0).gap(8.0).child(
                 row()
                     .w_full()
@@ -613,38 +634,40 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
                             .child(
                                 text(crate::t!("player.sleep_chapters_ahead"))
                                     .font(
-                                        TextStyle::new(
-                                            14.0,
-                                            if ch_selected { 650.0 } else { 500.0 },
-                                        )
-                                        .lh(18.0),
+                                        ts(14.0, if ch_selected { 650.0 } else { 500.0 })
+                                            .leading(18.0),
                                     )
                                     .color(if ch_selected {
                                         k.c.text_accent
                                     } else {
                                         k.c.text_base
                                     })
-                                    .truncate(),
+                                    .wrap(),
                             )
                             .children(target_ch_hint.map(|hint| {
                                 text(hint)
-                                    .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                                    .font(ts(12.0, 400.0).leading(16.0))
                                     .color(k.c.text_muted)
-                                    .truncate()
+                                    .reflow()
                             })),
                     )
                     .child(compact_stepper(
                         "sleep-chapters",
+                        crate::t!("player.sleep_chapters_ahead"),
                         &clamped_ch.to_string(),
                         false,
+                        clamped_ch > 1,
+                        clamped_ch < max_ch_ahead,
                         k,
-                        |s| {
+                        move |s| {
                             s.sleep_custom_chapters =
-                                s.sleep_custom_chapters.saturating_sub(1).max(1)
+                                s.sleep_custom_chapters.clamp(1, max_ch_ahead) - 1;
+                            s.sleep_custom_chapters = s.sleep_custom_chapters.max(1);
                         },
                         move |s| {
                             s.sleep_custom_chapters =
-                                (s.sleep_custom_chapters + 1).min(max_ch_ahead);
+                                (s.sleep_custom_chapters.clamp(1, max_ch_ahead) + 1)
+                                    .min(max_ch_ahead);
                         },
                     ))
                     .child(
@@ -652,21 +675,26 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
                             k.interactive(
                                 row()
                                     .key("timer-apply-chapters")
-                                    .min_h(36.0)
-                                    .px(12.0)
+                                    .min_h(44.0)
+                                    .min_w(44.0)
+                                    .px(14.0)
                                     .center()
                                     .radius(999.0)
                                     .fill(k.c.bg_accent)
                                     .role("button")
-                                    .label(ch_timer.label())
+                                    .label(crate::tf!(
+                                        "player.sleep_set_custom",
+                                        "label" => ch_timer.label()
+                                    ))
                                     .cursor(Cursor::Pointer)
                                     .child(
-                                        text(crate::t!("app.done"))
-                                            .font(TextStyle::new(13.0, 650.0).lh(16.0))
+                                        text(crate::t!("player.sleep_apply"))
+                                            .font(ts(13.0, 650.0).leading(16.0))
                                             .color(k.c.text_contrast)
                                             .a11y_hidden(),
                                     )
                                     .on_press_tx(move |s: &mut State, tx| {
+                                        s.sleep_custom_chapters = clamped_ch;
                                         s.player.set_sleep_timer(
                                             SleepTimer::EndOfChapters(clamped_ch),
                                             tx.clock(),
@@ -683,7 +711,10 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
         );
     }
 
-    chapter_section = chapter_section.child(hairline(k)).child(option_row(
+    if has_rows {
+        chapter_section = chapter_section.child(hairline(k));
+    }
+    chapter_section = chapter_section.child(option_row(
         "timer-End of book",
         &SleepTimer::EndOfBook.label(),
         Some(fmt_hms((book.duration - s.player.position()).max(0.0))),
@@ -699,16 +730,20 @@ fn render_sleep_timer(s: &State, book: &Book, k: &Kit) -> El {
     col()
         .w_full()
         .gap(12.0)
+        .children(status)
         .child(preset_chips)
         .child(custom_card)
         .child(chapter_section)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stepper_box(
     key: &str,
     label: &str,
     value: &str,
     k: &Kit,
+    can_dec: bool,
+    can_inc: bool,
     on_dec: impl Fn(&mut State) + 'static,
     on_inc: impl Fn(&mut State) + 'static,
 ) -> El {
@@ -718,80 +753,90 @@ fn stepper_box(
         .gap(6.0)
         .child(
             text(label.to_string())
-                .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                .font(ts(12.0, 500.0).leading(16.0))
                 .color(k.c.text_muted),
         )
-        .child(compact_stepper(key, value, true, k, on_dec, on_inc))
+        .child(compact_stepper(
+            key, label, value, true, can_dec, can_inc, k, on_dec, on_inc,
+        ))
 }
 
+/// A decrease and increase pair around a value. Each button is a full 44-point target; one
+/// at its bound is disabled instead of silently doing nothing.
+#[allow(clippy::too_many_arguments)]
 fn compact_stepper(
     key: &str,
+    unit: &str,
     value: &str,
     full_width: bool,
+    can_dec: bool,
+    can_inc: bool,
     k: &Kit,
     on_dec: impl Fn(&mut State) + 'static,
     on_inc: impl Fn(&mut State) + 'static,
 ) -> El {
     let mut box_row = row()
-        .h(38.0)
-        .px(4.0)
-        .gap(6.0)
+        .min_h(44.0)
+        .px(2.0)
+        .gap(4.0)
         .center_y()
         .radius(10.0)
         .fill(k.c.layer_02);
     if full_width {
         box_row = box_row.w_full().justify_between();
     }
+    let step = |suffix: &str, label: String, symbol: &'static hobel::Icon, enabled: bool| {
+        row()
+            .key(format!("{key}-{suffix}"))
+            .size(44.0, 44.0)
+            .center()
+            .radius(8.0)
+            .role("button")
+            .label(label)
+            .disabled(!enabled)
+            .cursor(if enabled {
+                Cursor::Pointer
+            } else {
+                Cursor::Default
+            })
+            .child(
+                icon(symbol, 15.0)
+                    .color(if enabled {
+                        k.c.text_base
+                    } else {
+                        k.c.icon_faint
+                    })
+                    .a11y_hidden(),
+            )
+    };
+    let dec = step(
+        "dec",
+        crate::tf!("player.sleep_decrease", "unit" => unit),
+        &hobel_icons::MINUS,
+        can_dec,
+    );
+    let inc = step(
+        "inc",
+        crate::tf!("player.sleep_increase", "unit" => unit),
+        &hobel_icons::PLUS,
+        can_inc,
+    );
     box_row
-        .child(
-            k.focus_ring(
-                k.interactive(
-                    row()
-                        .key(format!("{key}-dec"))
-                        .size(32.0, 32.0)
-                        .center()
-                        .radius(8.0)
-                        .role("button")
-                        .label(format!("Decrease {key}"))
-                        .cursor(Cursor::Pointer)
-                        .child(
-                            icon(&hobel_icons::MINUS, 15.0)
-                                .color(k.c.text_base)
-                                .a11y_hidden(),
-                        )
-                        .on_press(on_dec),
-                ),
-                2.0,
-                -2.0,
-            ),
-        )
+        .child(if can_dec {
+            k.focus_ring(k.interactive(dec.on_press(on_dec)), 2.0, -2.0)
+        } else {
+            dec
+        })
         .child(
             numbers(value.to_string(), k.c.text_base, 14.0)
                 .min_w(36.0)
                 .align(hobel::Align::Center),
         )
-        .child(
-            k.focus_ring(
-                k.interactive(
-                    row()
-                        .key(format!("{key}-inc"))
-                        .size(32.0, 32.0)
-                        .center()
-                        .radius(8.0)
-                        .role("button")
-                        .label(format!("Increase {key}"))
-                        .cursor(Cursor::Pointer)
-                        .child(
-                            icon(&hobel_icons::PLUS, 15.0)
-                                .color(k.c.text_base)
-                                .a11y_hidden(),
-                        )
-                        .on_press(on_inc),
-                ),
-                2.0,
-                -2.0,
-            ),
-        )
+        .child(if can_inc {
+            k.focus_ring(k.interactive(inc.on_press(on_inc)), 2.0, -2.0)
+        } else {
+            inc
+        })
 }
 
 fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_inset: f32) -> El {
@@ -828,10 +873,10 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
         )
         .child(
             text(book.title.clone())
-                .font(TextStyle::new(16.5, 700.0).lh(21.0))
+                .font(ts(16.5, 700.0).leading(21.0))
                 .color(k.c.text_base)
                 .grow(1.0)
-                .truncate(),
+                .reflow(),
         )
         .child(
             k.focus_ring(
@@ -877,16 +922,14 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                                 })
                                 .a11y_hidden(),
                         )
-                        .on_press(|s: &mut State| {
-                            s.clips_composer_open = !s.clips_composer_open;
-                        }),
+                        .on_press(|s: &mut State| s.toggle_new_clip_composer()),
                 ),
                 2.0,
                 -2.0,
             ),
         );
 
-    let title_input = text_input(&s.clip_title_input, TextStyle::new(14.5, 450.0).lh(19.0))
+    let title_input = text_input(&s.clip_title_input, ts(14.5, 450.0).leading(19.0))
         .key("clip-title-input")
         .single_line()
         .w_full()
@@ -900,8 +943,9 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
         .caret(k.c.text_accent, k.selection())
         .label(crate::t!("player.clip_title_label"))
         .on_edit(|s: &mut State| &mut s.clip_title_input);
+    let title_input = editor_focus(title_input, s.clip_title_input.focused, k);
 
-    let note_input = text_input(&s.clip_note_input, TextStyle::new(14.0, 400.0).lh(19.0))
+    let note_input = text_input(&s.clip_note_input, ts(14.0, 400.0).leading(19.0))
         .key("clip-note-input")
         .single_line()
         .w_full()
@@ -915,6 +959,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
         .caret(k.c.text_accent, k.selection())
         .label(crate::t!("player.clip_note_label"))
         .on_edit(|s: &mut State| &mut s.clip_note_input);
+    let note_input = editor_focus(note_input, s.clip_note_input.focused, k);
 
     let save_id = id.clone();
     let form = col()
@@ -928,16 +973,15 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
         .child(
             action(
                 "save-bookmark",
-                &crate::tf!("player.save_clip_at", "time" => fmt_hms(s.player.position())),
+                &if s.clip_editing.is_some() {
+                    crate::t!("app.save").to_owned()
+                } else {
+                    crate::tf!("player.save_clip_at", "time" => fmt_hms(s.player.position()))
+                },
                 Some(&hobel_icons::BOOKMARK_PLUS),
                 true,
                 k,
-                move |s, tx| {
-                    let title = s.clip_title_input.text.clone();
-                    let note = s.clip_note_input.text.clone();
-                    s.add_clip(&save_id, Some(title), note, tx);
-                    s.clips_composer_open = false;
-                },
+                move |s, tx| s.save_clip_form(&save_id, tx),
             )
             .w_full(),
         );
@@ -945,7 +989,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
     let mut marks: Vec<_> = s
         .bookmarks
         .iter()
-        .filter(|m| m.library_item_id == book.id)
+        .filter(|m| s.library_id(&m.library_item_id) == s.library_id(&book.id))
         .collect();
     if s.clips_sort_newest {
         marks.sort_by(|a, b| b.time.total_cmp(&a.time));
@@ -969,7 +1013,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                 text(crate::t!("player.no_clips_body"))
                     .w_full()
                     .align(Align::Center)
-                    .font(TextStyle::new(14.5, 450.0).lh(20.0))
+                    .font(ts(14.5, 450.0).leading(20.0))
                     .color(k.c.text_muted)
                     .wrap(),
             )
@@ -978,9 +1022,11 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
         if s.clips_composer_open {
             list = list.child(form);
         }
-        for (i, mark) in marks.into_iter().enumerate() {
+        for mark in marks {
             let time = mark.time;
-            let del_id = book.id.clone();
+            let del_id = mark.id.clone();
+            let edit_id = mark.id.clone();
+            let clip_key = mark.id.clone();
             list = list.child(
                 row()
                     .w_full()
@@ -993,7 +1039,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                         k.focus_ring(
                             k.interactive(
                                 col()
-                                    .key(format!("bookmark-{i}"))
+                                    .key(format!("bookmark-{clip_key}"))
                                     .grow(1.0)
                                     .min_w(0.0)
                                     .min_h(44.0)
@@ -1001,6 +1047,11 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                                     .gap(3.0)
                                     .role("button")
                                     .label(crate::tf!("player.jump_to_clip", "title" => mark.title))
+                                    .description(if mark.note.is_empty() {
+                                        fmt_hms(time)
+                                    } else {
+                                        format!("{}, {}", fmt_hms(time), mark.note)
+                                    })
                                     .cursor(Cursor::Pointer)
                                     .child(
                                         row()
@@ -1009,10 +1060,10 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                                             .gap(8.0)
                                             .child(
                                                 text(mark.title.clone())
-                                                    .font(TextStyle::new(15.0, 650.0).lh(19.0))
+                                                    .font(ts(15.0, 650.0).leading(19.0))
                                                     .color(k.c.text_base)
                                                     .grow(1.0)
-                                                    .truncate()
+                                                    .reflow()
                                                     .a11y_hidden(),
                                             )
                                             .child(
@@ -1022,7 +1073,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                                     )
                                     .children((!mark.note.is_empty()).then(|| {
                                         text(mark.note.clone())
-                                            .font(TextStyle::new(13.0, 400.0).lh(18.0))
+                                            .font(ts(13.0, 400.0).leading(18.0))
                                             .color(k.c.text_muted)
                                             .wrap()
                                             .a11y_hidden()
@@ -1041,7 +1092,31 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                         k.focus_ring(
                             k.interactive(
                                 row()
-                                    .key(format!("delete-clip-{i}"))
+                                    .key(format!("edit-clip-{edit_id}"))
+                                    .size(44.0, 44.0)
+                                    .center()
+                                    .radius(999.0)
+                                    .role("button")
+                                    .label(
+                                        crate::tf!("player.edit_clip_named", "title" => mark.title),
+                                    )
+                                    .cursor(Cursor::Pointer)
+                                    .child(
+                                        icon(&hobel_icons::PENCIL, 16.0)
+                                            .color(k.c.icon_muted)
+                                            .a11y_hidden(),
+                                    )
+                                    .on_press(move |s: &mut State| s.begin_edit_clip(&edit_id)),
+                            ),
+                            2.0,
+                            -2.0,
+                        ),
+                    )
+                    .child(
+                        k.focus_ring(
+                            k.interactive(
+                                row()
+                                    .key(format!("delete-clip-{del_id}"))
                                     .size(44.0, 44.0)
                                     .center()
                                     .radius(999.0)
@@ -1054,7 +1129,7 @@ fn render_clips_page(s: &State, book: &Book, k: &Kit, top_inset: f32, bottom_ins
                                             .a11y_hidden(),
                                     )
                                     .on_press_tx(move |s: &mut State, tx| {
-                                        s.delete_clip(&del_id, time, tx);
+                                        s.delete_clip(&del_id, tx);
                                     }),
                             ),
                             2.0,
@@ -1101,15 +1176,15 @@ fn panel_header(book: &Book, s: &State, title: &str, k: &Kit) -> El {
                         .gap(2.0)
                         .child(
                             text(book.title.clone())
-                                .font(TextStyle::new(14.5, 650.0).lh(19.0))
+                                .font(ts(14.5, 650.0).leading(19.0))
                                 .color(k.c.text_base)
-                                .truncate(),
+                                .reflow(),
                         )
                         .child(
                             text(book.author.clone())
-                                .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                                .font(ts(12.5, 450.0).leading(16.0))
                                 .color(k.c.text_muted)
-                                .truncate(),
+                                .reflow(),
                         ),
                 )
                 .child(
@@ -1128,7 +1203,7 @@ fn panel_header(book: &Book, s: &State, title: &str, k: &Kit) -> El {
                                 .cursor(Cursor::Pointer)
                                 .child(
                                     text(crate::t!("app.done"))
-                                        .font(TextStyle::new(14.0, 650.0).lh(18.0))
+                                        .font(ts(14.0, 650.0).leading(18.0))
                                         .color(k.c.text_base)
                                         .a11y_hidden(),
                                 )
@@ -1167,14 +1242,14 @@ fn option_row(
                 .cursor(Cursor::Pointer)
                 .child(
                     text(label.to_string())
-                        .font(TextStyle::new(15.0, if selected { 650.0 } else { 450.0 }).lh(20.0))
+                        .font(ts(15.0, if selected { 650.0 } else { 450.0 }).leading(20.0))
                         .color(if selected {
                             k.c.text_accent
                         } else {
                             k.c.text_base
                         })
                         .grow(1.0)
-                        .truncate()
+                        .reflow()
                         .a11y_hidden(),
                 )
                 .children(trailing.map(|t| numbers(t, k.c.text_muted, 12.0).a11y_hidden()))

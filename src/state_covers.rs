@@ -135,9 +135,10 @@ impl State {
             let mut last_flush = std::time::Instant::now();
             let total = items.len();
             for (idx, (id, scanned)) in items.into_iter().enumerate() {
-                let bytes = read_cached_cover(&id).or_else(|| {
+                let cache_key = format!("{id}:{}", scanned.cover_revision());
+                let bytes = read_cached_cover(&cache_key).or_else(|| {
                     let loaded = crate::local::read_cover_bytes(&scanned)?;
-                    write_cached_cover(&id, &loaded);
+                    write_cached_cover(&cache_key, &loaded);
                     Some(loaded)
                 });
                 batch.push((id, bytes));
@@ -233,6 +234,7 @@ impl State {
                 self.covers.push_back(entry);
                 self.rebuild_cover_index();
             }
+            self.player.set_artwork(&id, &bytes);
             return;
         }
         self.player.set_artwork(&id, &bytes);
@@ -251,9 +253,7 @@ impl State {
             let evict_idx = self
                 .covers
                 .iter()
-                .position(|(k, _, _)| {
-                    active_id != Some(k.as_str()) && !seen.contains(k.as_str())
-                })
+                .position(|(k, _, _)| active_id != Some(k.as_str()) && !seen.contains(k.as_str()))
                 .or_else(|| {
                     self.covers
                         .iter()

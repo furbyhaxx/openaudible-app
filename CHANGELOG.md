@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Choose one or more server libraries, sign out without removing the source, and reconnect an existing account.
+- Browser audio and cover requests keep credentials out of URLs. Web bundles now require the media worker.
+- Downloaded books keep their chapters after restart. Interrupted downloads validate the server’s range response before appending bytes.
+- Edit individual clips, undo list removals, filter the library by metadata and search descriptions and chapters.
+- The player adapts to short landscape windows. Text follows the system size, with large titles capped at 130%. Theme colors adjust for contrast and reduced transparency.
+- Android updates require a tap and a compatible APK. A failed update check keeps an intact staged download available.
+- Screen readers no longer reach the list behind an open book page. Speed, sleep timer, skip buttons, book rows, clips and the sort choice say their value, and the panel close button names the panel. Pull to refresh no longer shares the name of the Refresh library button.
+
 ## [0.1.15] - 2026-12-20
 
 - Choose between your place on this device and a different position on Audiobookshelf before resuming. The prompt names the other device when a listening session matches.

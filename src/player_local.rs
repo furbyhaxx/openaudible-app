@@ -38,9 +38,13 @@ fn cache_saf_track(track: &LocalTrack, handle: &hobel::FileHandle) -> Result<Str
         .map(|dirs| dirs.cache().join("saf-audio"))
         .ok_or_else(|| "Could not determine cache directory for Android audio.".to_string())?;
     fs::create_dir_all(&cache_dir).map_err(|e| format!("Could not create audio cache: {e}"))?;
-    let hash = track.path.bytes().fold(0xcbf29ce484222325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-    });
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut identity = DefaultHasher::new();
+    handle.uri().or(track.uri.as_deref()).hash(&mut identity);
+    track.path.hash(&mut identity);
+    track.modified_ms.hash(&mut identity);
+    track.file_size.hash(&mut identity);
+    let hash = identity.finish();
     let track_path = PathBuf::from(&track.path);
     let ext = track_path
         .extension()
@@ -48,16 +52,34 @@ fn cache_saf_track(track: &LocalTrack, handle: &hobel::FileHandle) -> Result<Str
         .filter(|e| e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
         .unwrap_or("audio");
     let target = cache_dir.join(format!("{hash:016x}.{ext}"));
-    if !target.exists() {
-        let mut reader = handle
-            .reader()
-            .map_err(|e| format!("Could not read audio document: {e}"))?;
-        let tmp = cache_dir.join(format!("{hash:016x}.{ext}.part"));
-        let mut out =
-            fs::File::create(&tmp).map_err(|e| format!("Could not write audio cache: {e}"))?;
-        io::copy(&mut reader, &mut out)
-            .map_err(|e| format!("Could not copy audio document: {e}"))?;
-        let _ = fs::rename(&tmp, &target);
+    let mut reader = handle
+        .reader()
+        .map_err(|e| format!("Could not read audio document: {e}"))?;
+    if track.modified_ms.is_none_or(|ms| ms == 0)
+        || !fs::metadata(&target)
+            .is_ok_and(|m| m.is_file() && m.len() != 0 && Some(m.len()) == track.file_size)
+    {
+        let tmp = cache_dir.join(format!("{}.part", uuid::Uuid::new_v4()));
+        let result = (|| -> io::Result<()> {
+            let mut out = fs::File::create_new(&tmp)?;
+            let copied = io::copy(&mut reader, &mut out)?;
+            if copied == 0
+                || track
+                    .file_size
+                    .is_some_and(|size| size != 0 && size != copied)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete audio document",
+                ));
+            }
+            out.sync_all()?;
+            fs::rename(&tmp, &target)
+        })();
+        if let Err(error) = result {
+            let _ = fs::remove_file(tmp);
+            return Err(format!("Could not cache audio document: {error}"));
+        }
         prune_saf_cache(&cache_dir, MAX_CACHE_FILES, &target);
     }
     Ok(target.to_string_lossy().into_owned())
@@ -70,7 +92,7 @@ fn prune_saf_cache(dir: &std::path::Path, max_files: usize, keep: &std::path::Pa
     };
     let mut files: Vec<_> = entries
         .flatten()
-        .filter(|e| e.path() != keep)
+        .filter(|e| e.path() != keep && e.path().extension().is_none_or(|ext| ext != "part"))
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
             meta.is_file().then(|| (meta.modified().ok(), e.path()))

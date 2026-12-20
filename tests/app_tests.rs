@@ -2,20 +2,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use hobel::test::{By, TestApp};
+use hobel::{App, Key, Mods};
+use hobel_kit::SheetDetent;
 use open_audible::api::Client;
 use open_audible::i18n::LanguageMode;
 use open_audible::local::{GroupingMode, LocalSourceConfig, scan_directory};
 use open_audible::model::{
-    AppTab, BookFilter, CollectionKind, LibrarySubTab, Route, SleepTimer, SortBy, fmt_hms,
-    fmt_remaining,
+    AppTab, BookFilter, CollectionKind, FacetKind, LibrarySubTab, Route, SleepTimer, SortBy,
+    fmt_hms, fmt_remaining, fold_text,
 };
 use open_audible::sources::{LocalProgress, SourceKind};
-use open_audible::state::{ActiveDialog, OnboardingStep, PlayerPanel};
 use open_audible::state::shortcuts::play_link;
+use open_audible::state::{ActiveDialog, OnboardingStep, PlayerPanel};
 use open_audible::{State, spec};
-use hobel::test::{By, TestApp};
-use hobel::{App, Key, Mods};
-use hobel_kit::SheetDetent;
 
 fn phone(scene: &str) -> TestApp<State> {
     let mut state = State::default();
@@ -32,8 +32,16 @@ fn scenes_render_with_accessible_phone_controls() {
     let phone_scenes = [
         ("home", "hero-resume", "phone-home.png"),
         ("home-de", "home-series-section", "phone-home-de.png"),
-        ("library-listen", "listening-stats-card", "phone-library-listen.png"),
-        ("library-books", "library-action-strip", "phone-library-books.png"),
+        (
+            "library-listen",
+            "listening-stats-card",
+            "phone-library-listen.png",
+        ),
+        (
+            "library-books",
+            "library-action-strip",
+            "phone-library-books.png",
+        ),
         ("library-grid", "library-grid", "phone-library-grid.png"),
         ("library-lists", "new-list-btn", "phone-library-lists.png"),
         ("now-playing", "now-position", "phone-now-playing.png"),
@@ -42,11 +50,31 @@ fn scenes_render_with_accessible_phone_controls() {
         ("sort-sheet", "sort-opt-0", "phone-sort-sheet.png"),
         ("detail", "detail-play", "phone-detail.png"),
         ("settings", "settings-refresh", "phone-settings.png"),
-        ("onboarding-welcome", "onboard-local", "phone-onboarding-welcome.png"),
-        ("onboarding-local", "scan-add-local", "phone-onboarding-local.png"),
-        ("onboarding-server", "sign-in", "phone-onboarding-server.png"),
-        ("onboarding-ready", "start-listening", "phone-onboarding-ready.png"),
-        ("sources-settings", "settings-add-local", "phone-settings-sources.png"),
+        (
+            "onboarding-welcome",
+            "onboard-local",
+            "phone-onboarding-welcome.png",
+        ),
+        (
+            "onboarding-local",
+            "scan-add-local",
+            "phone-onboarding-local.png",
+        ),
+        (
+            "onboarding-server",
+            "sign-in",
+            "phone-onboarding-server.png",
+        ),
+        (
+            "onboarding-ready",
+            "start-listening",
+            "phone-onboarding-ready.png",
+        ),
+        (
+            "sources-settings",
+            "settings-add-local",
+            "phone-settings-sources.png",
+        ),
     ];
     for (scene, key, filename) in phone_scenes {
         let mut app = phone(scene);
@@ -61,10 +89,22 @@ fn scenes_render_with_accessible_phone_controls() {
     }
 
     for (scene, key, filename) in [
-        ("library-books", "library-action-strip", "desktop-library.png"),
+        (
+            "library-books",
+            "library-action-strip",
+            "desktop-library.png",
+        ),
         ("now-playing", "now-position", "desktop-now-playing.png"),
-        ("onboarding-welcome", "onboard-local", "desktop-onboarding-welcome.png"),
-        ("sources-settings", "settings-add-local", "desktop-settings-sources.png"),
+        (
+            "onboarding-welcome",
+            "onboard-local",
+            "desktop-onboarding-welcome.png",
+        ),
+        (
+            "sources-settings",
+            "settings-add-local",
+            "desktop-settings-sources.png",
+        ),
     ] {
         let mut state = State::default();
         state.scene(scene);
@@ -109,7 +149,10 @@ fn onboarding_wizard_flow_and_server_keyboard_clearance() {
     app.assert_a11y_guidelines();
     app.tap_key("grouping-Per Folder");
     app.settle();
-    assert_eq!(app.state().onboarding.local_grouping, GroupingMode::PerDirectory);
+    assert_eq!(
+        app.state().onboarding.local_grouping,
+        GroupingMode::PerDirectory
+    );
     app.tap_key("onboard-back");
     app.settle();
     assert_eq!(app.state().onboarding.step, OnboardingStep::Welcome);
@@ -172,7 +215,7 @@ fn library_subtabs_sort_multiselect_and_drilldowns() {
     app.tap_key("open-sort");
     app.settle();
     assert_eq!(app.state().active_dialog, Some(ActiveDialog::Sort));
-    app.tap_key("sort-opt-5");
+    app.tap_key("sort-opt-9");
     app.settle();
     assert_eq!(app.state().sort_by, SortBy::TitleAsc);
     assert_eq!(app.state().active_dialog, None);
@@ -198,7 +241,10 @@ fn library_subtabs_sort_multiselect_and_drilldowns() {
 
     app.tap_key("book-menu-moths");
     app.settle();
-    assert!(matches!(app.state().active_dialog, Some(ActiveDialog::BookMenu(_))));
+    assert!(matches!(
+        app.state().active_dialog,
+        Some(ActiveDialog::BookMenu(_))
+    ));
     app.tap_key("bm-play-next");
     app.settle();
     assert_eq!(app.state().queue.first().map(String::as_str), Some("moths"));
@@ -283,9 +329,13 @@ fn scan_progress_banner_renders_during_background_enrichment() {
 fn localization_switches_between_english_and_german() {
     let mut app = phone("home");
     app.settle();
-    assert_eq!(app.key("all-series").label.as_deref(), Some("View all series"));
+    assert_eq!(
+        app.key("all-series").label.as_deref(),
+        Some("View all series")
+    );
 
-    app.runtime_mut().update(|s, _| s.set_language(LanguageMode::German));
+    app.runtime_mut()
+        .update(|s, _| s.set_language(LanguageMode::German));
     app.settle();
     assert_eq!(
         app.key("all-series").label.as_deref(),
@@ -294,7 +344,8 @@ fn localization_switches_between_english_and_german() {
     assert_eq!(app.key("Library").label.as_deref(), Some("Bibliothek"));
     app.assert_a11y_guidelines();
 
-    app.runtime_mut().update(|s, _| s.set_language(LanguageMode::English));
+    app.runtime_mut()
+        .update(|s, _| s.set_language(LanguageMode::English));
     app.settle();
     assert_eq!(app.key("Library").label.as_deref(), Some("Library"));
 }
@@ -354,7 +405,10 @@ fn playback_controls_car_mode_queue_clips_and_sheet_drag() {
     app.settle();
     app.tap_key("timer-apply-chapters");
     app.settle();
-    assert_eq!(app.state().player.sleep_timer(), SleepTimer::EndOfChapters(2));
+    assert_eq!(
+        app.state().player.sleep_timer(),
+        SleepTimer::EndOfChapters(2)
+    );
 
     app.tap_key("now-sleep");
     app.settle();
@@ -436,12 +490,19 @@ fn clock_sleep_timer_survives_the_queue_moving_on_and_then_stops_playback() {
         s.player.set_sleep_timer(SleepTimer::Minutes(1), tx.clock());
     });
     app.advance(6.0);
-    assert_eq!(app.state().player.book().unwrap().id, next, "the queue started the next book");
+    assert_eq!(
+        app.state().player.book().unwrap().id,
+        next,
+        "the queue started the next book"
+    );
     assert!(app.state().player.is_playing());
     assert_eq!(app.state().player.sleep_timer(), SleepTimer::Minutes(1));
 
     app.advance(55.0);
-    assert!(!app.state().player.is_playing(), "the timer stops the queued book");
+    assert!(
+        !app.state().player.is_playing(),
+        "the timer stops the queued book"
+    );
     assert_eq!(app.state().player.sleep_timer(), SleepTimer::Off);
 }
 
@@ -487,7 +548,10 @@ fn sleep_timer_expires_without_frames_when_only_the_watchdog_polls() {
         std::thread::sleep(Duration::from_millis(100));
         waited += 1;
     }
-    assert!(wakes.load(Ordering::SeqCst) > 0, "the watchdog asked for a poll");
+    assert!(
+        wakes.load(Ordering::SeqCst) > 0,
+        "the watchdog asked for a poll"
+    );
     assert!(player.poll_tick(61.0).slept);
     assert!(!player.is_playing());
     assert_eq!(player.sleep_timer(), SleepTimer::Off);
@@ -495,7 +559,11 @@ fn sleep_timer_expires_without_frames_when_only_the_watchdog_polls() {
     std::thread::sleep(Duration::from_millis(1200));
     let settled = wakes.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(1200));
-    assert_eq!(wakes.load(Ordering::SeqCst), settled, "the watchdog stops with the timer");
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        settled,
+        "the watchdog stops with the timer"
+    );
 }
 
 fn running(scene: &'static str) -> TestApp<State> {
@@ -520,10 +588,14 @@ fn books_heard_into_the_credits_stay_finished_through_a_replay() {
 
     // She stops during the closing song, a minute before the end.
     let play = id.clone();
-    app.runtime_mut().update(move |s, tx| s.play_book(&play, Some(duration - 61.0), tx));
+    app.runtime_mut()
+        .update(move |s, tx| s.play_book(&play, Some(duration - 61.0), tx));
     app.advance(1.0);
     app.runtime_mut().update(|s, tx| s.toggle_play(tx));
-    assert!(finished(&app, &id), "stopping in the credits counts as heard");
+    assert!(
+        finished(&app, &id),
+        "stopping in the credits counts as heard"
+    );
 
     // A replay starts from the beginning and keeps the book finished.
     let (play, next) = (id.clone(), other.clone());
@@ -547,7 +619,8 @@ fn books_heard_into_the_credits_stay_finished_through_a_replay() {
 
     // Only "Mark as unfinished" clears it.
     let mark = id.clone();
-    app.runtime_mut().update(move |s, tx| s.mark_finished(vec![mark.clone()], false, tx));
+    app.runtime_mut()
+        .update(move |s, tx| s.mark_finished(vec![mark.clone()], false, tx));
     assert!(!finished(&app, &id));
 }
 
@@ -558,7 +631,10 @@ fn playback_text_follows_the_clock_in_and_out_of_the_player() {
     app.advance(3.2);
     let (start, _) = app.state().player.chapter_bounds().unwrap();
     let elapsed = fmt_hms(app.state().player.position() - start);
-    assert!(app.find_text(&elapsed).is_some(), "Now Playing shows {elapsed}");
+    assert!(
+        app.find_text(&elapsed).is_some(),
+        "Now Playing shows {elapsed}"
+    );
 
     let mut app = running("home");
     app.tap_key("mini-play");
@@ -580,7 +656,13 @@ fn keyboard_controls_playback_when_no_control_takes_the_key() {
     assert_eq!(app.state().player.position(), position - 15.0);
     app.press_key(Key::Right);
     assert_eq!(app.state().player.position(), position + 15.0);
-    app.press_key_with_mods(Key::Left, Mods { cmd: true, ..Mods::default() });
+    app.press_key_with_mods(
+        Key::Left,
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    );
     assert_eq!(app.state().player.position(), position + 15.0);
 }
 
@@ -597,7 +679,8 @@ fn launcher_link_plays_the_book_and_opens_the_player() {
         assert_eq!(app.state().sheet.detent(), SheetDetent::Closed);
     }
     let link = play_link(&id);
-    app.runtime_mut().update(move |s, tx| s.open_link(&link, tx));
+    app.runtime_mut()
+        .update(move |s, tx| s.open_link(&link, tx));
     app.settle();
     assert_eq!(app.state().player.book().map(|b| b.id.clone()), Some(id));
     assert!(app.state().player.is_playing());
@@ -647,7 +730,10 @@ fn wallpaper_colors_switch_appears_with_a_material_you_palette() {
     app.set_dynamic_palette(Some([light, dark]));
     app.settle();
     for _ in 0..12 {
-        if app.find_key("settings-wallpaper-colors").is_some_and(|e| e.visible[3] >= e.rect[3]) {
+        if app
+            .find_key("settings-wallpaper-colors")
+            .is_some_and(|e| e.visible[3] >= e.rect[3])
+        {
             break;
         }
         app.drag((195.0, 600.0), (195.0, 300.0), 40);
@@ -820,7 +906,11 @@ fn multisource_merge_filter_local_multitrack_playback_and_server_merge() {
     let raw: serde_json::Value = reopened.get("settings").expect("saved settings");
     assert_eq!(raw["language"], "German");
     assert_eq!(raw["local_sources"].as_array().map(Vec::len), Some(1));
-    assert!(raw["local_progress"][&multi_id]["position"].as_f64().is_some_and(|p| (p - 2.5).abs() < 0.01));
+    assert!(
+        raw["local_progress"][&multi_id]["position"]
+            .as_f64()
+            .is_some_and(|p| (p - 2.5).abs() < 0.01)
+    );
 
     // Simulate reload with persisted LocalProgress applied on rescan.
     let mut reloaded = State::default();
@@ -832,6 +922,7 @@ fn multisource_merge_filter_local_multitrack_playback_and_server_merge() {
     assert_eq!(restored.source_kind, SourceKind::Local);
 
     // If live Audiobookshelf credentials are available, merge remote + local with zero ID collisions.
+    require_live_configuration();
     if let Ok(password) = std::env::var("OPENAUDIBLE_TEST_PASSWORD")
         && !password.is_empty()
     {
@@ -846,10 +937,7 @@ fn multisource_merge_filter_local_multitrack_playback_and_server_merge() {
                 .unwrap();
             let client = Client::authorized(&account.session).unwrap();
             let libraries = client.fetch_libraries().await.unwrap();
-            let library = libraries
-                .into_iter()
-                .find(|l| l.name == "Kids Audiobooks")
-                .unwrap();
+            let library = libraries.into_iter().find(|l| test_library(l)).unwrap();
             let books = client.fetch_library_items(&library.id).await.unwrap();
             (account, library, books)
         });
@@ -877,11 +965,11 @@ fn multisource_merge_filter_local_multitrack_playback_and_server_merge() {
 
 #[test]
 fn update_ready_banner_and_settings_controls_render_cleanly() {
-    use open_audible::updater::{ReleaseInfo, UpdateStatus};
+    use open_audible::updater::{ReleaseInfo, StagedUpdate, UpdateStatus};
 
     let mut state = State::default();
     state.scene("home");
-    state.updater.status = UpdateStatus::Ready {
+    state.updater.staged = Some(StagedUpdate {
         release: ReleaseInfo {
             version: "0.9.0".into(),
             tag: "v0.9.0".into(),
@@ -892,8 +980,9 @@ fn update_ready_banner_and_settings_controls_render_cleanly() {
             asset_size: 1024,
             sha256: None,
         },
-        staged_path: "/tmp/nonexistent-update.apk".into(),
-    };
+        path: "/tmp/nonexistent-update.apk".into(),
+        permission_needed: false,
+    });
     let mut app = TestApp::phone(state, spec().view);
     app.settle();
     app.key("update-ready-banner");
@@ -913,8 +1002,58 @@ fn update_ready_banner_and_settings_controls_render_cleanly() {
     app.tap_key("home-skip-update");
     app.settle();
     assert!(app.find_key("update-ready-banner").is_none());
-    assert_eq!(app.state().updater.skipped_version.as_deref(), Some("0.9.0"));
+    assert_eq!(
+        app.state().updater.skipped_version.as_deref(),
+        Some("0.9.0")
+    );
     assert_eq!(app.state().updater.status, UpdateStatus::Idle);
+    assert!(app.state().updater.staged.is_none());
+}
+
+#[test]
+fn failed_check_keeps_update_controls_and_hints_follow_the_mode() {
+    use open_audible::updater::{ReleaseInfo, StagedUpdate, UpdateStatus};
+
+    let mut state = State::default();
+    state.scene("home");
+    state.updater.enabled = false;
+    state.updater.status = UpdateStatus::Error("Update check failed".into());
+    state.updater.staged = Some(StagedUpdate {
+        release: ReleaseInfo {
+            version: "0.9.0".into(),
+            tag: "v0.9.0".into(),
+            notes: String::new(),
+            html_url: String::new(),
+            asset_name: "open-audible-linux-x86_64".into(),
+            download_url: "http://127.0.0.1:1/open-audible-linux-x86_64".into(),
+            asset_size: 1024,
+            sha256: None,
+        },
+        path: "/tmp/nonexistent-update".into(),
+        permission_needed: false,
+    });
+    let mut app = TestApp::phone(state, spec().view);
+    app.settle();
+    app.key("update-ready-banner");
+    app.key("home-install-update");
+    app.key("home-skip-update");
+    if cfg!(not(target_os = "android")) {
+        assert!(app.find_text("does not install it").is_some());
+        assert!(app.find_text("installs when you close").is_none());
+    }
+
+    app.tap_key("Profile");
+    app.settle();
+    app.key("settings-install-update");
+    app.key("settings-skip-update");
+    assert!(app.find_text("Update check failed").is_some());
+
+    app.runtime_mut().update(|s, _| s.updater.enabled = true);
+    app.settle();
+    if cfg!(not(target_os = "android")) {
+        assert!(app.find_text("installs when you close").is_some());
+        assert!(app.find_text("does not install it").is_none());
+    }
 }
 
 #[test]
@@ -928,7 +1067,11 @@ fn automatic_update_check_waits_for_setup_to_finish() {
     app.runtime_mut().update(|s, tx| {
         assert!(!s.poll_updater(1.0, tx), "no check may start during setup");
     });
-    let due = app.state().updater.next_check_at.expect("check stays scheduled");
+    let due = app
+        .state()
+        .updater
+        .next_check_at
+        .expect("check stays scheduled");
     assert!(
         due > 1.0 && due < 60.0,
         "check during setup must be postponed briefly: due at {due}"
@@ -964,7 +1107,8 @@ fn large_series_collection_virtualizes_and_never_evicts_visible_covers() {
             chapters: Vec::new(),
             position: 0.0,
             finished: false,
-            added_at: i as u64,
+            added_at: 1000 - i as u64,
+            last_listened_at: 0,
         });
     }
     state.books = std::sync::Arc::new(books);
@@ -987,8 +1131,31 @@ fn large_series_collection_virtualizes_and_never_evicts_visible_covers() {
     );
 }
 
+fn require_live_configuration() {
+    if std::env::var_os("OPENAUDIBLE_REQUIRE_LIVE").is_some() {
+        for key in [
+            "OPENAUDIBLE_TEST_SERVER",
+            "OPENAUDIBLE_TEST_USERNAME",
+            "OPENAUDIBLE_TEST_PASSWORD",
+        ] {
+            assert!(
+                std::env::var(key).is_ok_and(|s| !s.is_empty()),
+                "missing {key}"
+            );
+        }
+    }
+}
+
+fn test_library(library: &open_audible::model::Library) -> bool {
+    library.media_type == "book"
+        && std::env::var("OPENAUDIBLE_TEST_SERVER_LIBRARY")
+            .ok()
+            .is_none_or(|name| library.name == name)
+}
+
 #[test]
 fn live_audiobookshelf_catalog_and_stream() {
+    require_live_configuration();
     let server = std::env::var("OPENAUDIBLE_TEST_SERVER")
         .unwrap_or_else(|_| "http://127.0.0.1:13378".into());
     let username = std::env::var("OPENAUDIBLE_TEST_USERNAME").unwrap_or_else(|_| "dev".into());
@@ -1010,7 +1177,7 @@ fn live_audiobookshelf_catalog_and_stream() {
         let libraries = client.fetch_libraries().await.unwrap();
         let library = libraries
             .iter()
-            .find(|library| library.name == "Kids Audiobooks")
+            .find(|library| test_library(library))
             .unwrap();
         let books = client.fetch_library_items(&library.id).await.unwrap();
         assert!(!books.is_empty());
@@ -1034,4 +1201,234 @@ fn live_audiobookshelf_catalog_and_stream() {
                 .is_empty()
         );
     });
+}
+
+#[test]
+fn filter_sheet_combines_criteria_updates_counts_and_recovers_from_zero_matches() {
+    let mut app = phone("library-books");
+    app.settle();
+    let total = app.state().filtered_sorted_books().len();
+    assert!(total > 3);
+    app.assert_a11y_guidelines();
+
+    app.tap_key("filter-open");
+    app.settle();
+    assert_eq!(app.state().active_dialog, Some(ActiveDialog::Filter));
+    app.assert_a11y_guidelines();
+    app.tap_key("filter-progress-In Progress");
+    app.settle();
+    let started: Vec<String> = app
+        .state()
+        .books
+        .iter()
+        .filter(|book| book.in_progress())
+        .map(|book| book.id.clone())
+        .collect();
+    assert_eq!(app.state().filter, BookFilter::InProgress);
+    assert_eq!(app.state().filtered_sorted_books().len(), started.len());
+
+    let (genre, _) = app
+        .state()
+        .facet_values(FacetKind::Genre)
+        .into_iter()
+        .next()
+        .expect("a genre among the started books");
+    app.tap_key(&format!("filter-genre-{}", fold_text(&genre)));
+    app.settle();
+    assert_eq!(
+        app.state().browse.facets.get(FacetKind::Genre),
+        Some(genre.as_str())
+    );
+    let expected: Vec<&String> = app
+        .state()
+        .books
+        .iter()
+        .filter(|book| book.in_progress() && book.genres.iter().any(|g| *g == genre))
+        .map(|book| &book.id)
+        .collect();
+    let shown: Vec<String> = app
+        .state()
+        .filtered_sorted_books()
+        .into_iter()
+        .map(|index| app.state().books[index].id.clone())
+        .collect();
+    assert_eq!(shown.len(), expected.len());
+    assert!(shown.iter().all(|id| expected.contains(&id)));
+    assert_eq!(app.state().active_filter_count(), 2);
+
+    app.tap_key("filter-sheet-show");
+    app.settle();
+    assert_eq!(app.state().active_dialog, None);
+    app.key("filter-chips");
+    app.assert_a11y_guidelines();
+
+    app.tap_key("toggle-grid");
+    app.settle();
+    app.key("library-grid");
+    app.tap_key("toggle-grid");
+    app.settle();
+
+    app.tap_key("filter-chip-genre");
+    app.settle();
+    assert_eq!(app.state().browse.facets.get(FacetKind::Genre), None);
+    assert_eq!(app.state().filter, BookFilter::InProgress);
+    assert_eq!(app.state().filtered_sorted_books().len(), started.len());
+
+    app.state_mut()
+        .browse
+        .facets
+        .set(FacetKind::Decade, Some("1900".into()));
+    app.runtime_mut().invalidate();
+    app.settle();
+    assert!(app.state().filtered_sorted_books().is_empty());
+    app.find_text("No titles match these filters")
+        .expect("the zero-match state names the problem");
+    app.tap_key("filter-clear-all");
+    app.settle();
+    assert_eq!(app.state().active_filter_count(), 0);
+    assert_eq!(app.state().filtered_sorted_books().len(), total);
+}
+
+#[test]
+fn show_in_library_reveals_the_book_and_keeps_the_back_stack_shallow() {
+    let mut app = phone("detail");
+    app.settle();
+    let Route::BookDetail(id) = app.state().nav.current().clone() else {
+        panic!("the detail scene shows a book");
+    };
+    {
+        let state = app.state_mut();
+        state.filter = if state.book(&id).unwrap().finished {
+            BookFilter::Unplayed
+        } else {
+            BookFilter::Finished
+        };
+        state.library_subtab = LibrarySubTab::Lists;
+    }
+    app.settle();
+
+    app.tap_key("detail-more");
+    app.settle();
+    assert!(
+        app.find_key("bm-details").is_none(),
+        "the menu must not offer the screen it is on"
+    );
+    app.press_back();
+    app.settle();
+
+    app.tap_key("detail-show-library");
+    app.settle();
+    assert_eq!(app.state().filter, BookFilter::All);
+    assert_eq!(app.state().library_subtab, LibrarySubTab::Audiobooks);
+    assert_eq!(*app.state().nav.active_tab(), AppTab::Library);
+    assert!(!app.state().nav.active_stack().can_pop());
+    assert_eq!(app.state().browse.highlight.as_deref(), Some(id.as_str()));
+    app.key("library-highlight");
+}
+
+#[test]
+fn see_all_links_open_unfiltered_listings_in_their_own_order() {
+    let mut state = State::default();
+    state.scene("home");
+    let mut app = TestApp::new((390.0, 2600.0), state, spec().view);
+    app.settle();
+    app.state_mut().filter = BookFilter::Finished;
+    app.tap_key("all-books");
+    app.settle();
+    assert_eq!(
+        *app.state().nav.current(),
+        Route::Collection(CollectionKind::RecentlyAdded)
+    );
+    assert_eq!(app.state().filter, BookFilter::Finished);
+    app.key("collection-view");
+    assert_eq!(app.state().recently_added(3).len(), 3);
+    app.press_back();
+    app.settle();
+    assert!(!app.state().nav.active_stack().can_pop());
+}
+
+#[test]
+fn recent_shelves_follow_listening_time_and_addition_time_independently() {
+    let mut state = State::default();
+    state.scene("home");
+    {
+        let books = std::sync::Arc::make_mut(&mut state.books);
+        for book in books.iter_mut() {
+            book.position = 0.0;
+            book.finished = false;
+            book.last_listened_at = 0;
+        }
+        books[3].position = 60.0;
+        books[3].last_listened_at = 1_000;
+        books[7].position = 60.0;
+        books[7].last_listened_at = 9_000;
+        books[5].position = 60.0;
+        books[5].added_at = 1_000_000;
+    }
+    let continuing = state.continue_listening();
+    assert_eq!(continuing, vec![7, 3, 5]);
+    let newest = state.recently_added(2);
+    assert_eq!(newest[0], 5);
+    assert!(state.books[newest[1]].added_at < 1_000_000);
+}
+
+#[test]
+fn search_reads_descriptions_and_stays_inside_the_chosen_source() {
+    let mut state = State::default();
+    state.scene("home");
+    {
+        let books = std::sync::Arc::make_mut(&mut state.books);
+        for (book, source) in books.iter_mut().zip(["srv-a", "srv-b"].into_iter().cycle()) {
+            book.source_id = source.into();
+            book.description = "plain".into();
+        }
+        books[0].description = "A heron over the Müllerstraße".into();
+        books[1].description = "Another heron, in the other library".into();
+    }
+    state.search = hobel::TextEdit::new("heron");
+    assert_eq!(state.search_results().len(), 2);
+    state.search = hobel::TextEdit::new("MULLERSTRASSE heron");
+    assert_eq!(*state.search_results(), vec![0]);
+    state.search = hobel::TextEdit::new("heron");
+    state.set_search_source(Some("srv-b".into()));
+    assert_eq!(*state.search_results(), vec![1]);
+    state.set_search_source(None);
+    assert_eq!(state.search_results().len(), 2);
+}
+
+#[test]
+fn removing_a_source_needs_explicit_confirmation() {
+    let mut app = phone("sources-settings");
+    app.settle();
+    assert!(
+        app.find_key("src-signout-srv-1").is_none(),
+        "no session, nothing to sign out of"
+    );
+    app.key("src-reconnect-srv-1");
+
+    app.tap_key("src-remove-srv-1");
+    app.settle();
+    app.key("src-confirm-srv-1");
+    app.assert_a11y_guidelines();
+    assert_eq!(app.state().server_sources.len(), 1);
+
+    app.tap_key("src-confirm-cancel-srv-1");
+    app.settle();
+    assert!(app.find_key("src-confirm-srv-1").is_none());
+    assert_eq!(
+        app.state().server_sources.len(),
+        1,
+        "cancel keeps the source"
+    );
+
+    app.tap_key("src-remove-srv-1");
+    app.settle();
+    app.tap_key("src-confirm-ok-srv-1");
+    app.settle();
+    assert!(app.state().server_sources.is_empty());
+    assert_eq!(
+        app.state().local_sources.len(),
+        1,
+        "only the confirmed source goes"
+    );
 }

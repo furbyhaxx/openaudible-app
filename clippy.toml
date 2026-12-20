@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "hobel_core::tok::TextStyle::new", reason = "use theme::ts so text follows the platform text size" },
+    { path = "hobel_core::tok::TextStyle::lh", reason = "use theme::Leading::leading so line height follows the platform text size" },
+]

@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use hobel::{FileHandle, FolderHandle};
 
 use super::{
-    mp4_chapters, probe, probe_book_on_demand, read_cover_bytes, scan_directory,
-    scan_directory_progressive, scan_folder_handle, GroupingMode, LocalSourceConfig, ScanProgress,
-    ScannedBook,
+    GroupingMode, LocalSourceConfig, ScanProgress, ScannedBook, mp4_chapters, probe,
+    probe_book_on_demand, read_cover_bytes, scan_directory, scan_directory_progressive,
+    scan_folder_handle,
 };
 
 struct Fixture(PathBuf);
@@ -461,6 +461,7 @@ fn wma_asf_header_supplies_duration_tags_and_cover() {
             *b"\xa1\xdc\xab\x8c\x47\xa9\xcf\x11\x8e\xe4\x00\xc0\x0c\x20\x53\x65",
             &properties,
         ),
+        asf_stream(ASF_AUDIO),
         object(
             *b"\x33\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c",
             &content,
@@ -624,9 +625,11 @@ fn progressive_scan_indexes_fast_then_enriches_with_progress() {
             total,
             batch,
         } => {
-            assert!(batch
-                .iter()
-                .all(|b| b.metadata_complete && b.duration > 0.0));
+            assert!(
+                batch
+                    .iter()
+                    .all(|b| b.metadata_complete && b.duration > 0.0)
+            );
             enriched_updates.push((completed, total));
         }
     })
@@ -636,9 +639,11 @@ fn progressive_scan_indexes_fast_then_enriches_with_progress() {
     assert_eq!(quick_incomplete, 2);
     assert_eq!(final_books.len(), 2);
     assert_eq!(enriched_updates.last(), Some(&(2, 2)));
-    assert!(final_books
-        .iter()
-        .all(|b| b.metadata_complete && b.duration > 0.0));
+    assert!(
+        final_books
+            .iter()
+            .all(|b| b.metadata_complete && b.duration > 0.0)
+    );
 
     // On-demand probing fills duration/chapters for a quick-indexed book before Pass 2 reaches it.
     let mut quick = Vec::new();
@@ -697,9 +702,11 @@ fn incremental_scan_skips_unchanged_books_and_matches_stem_covers() {
     .unwrap();
     assert_eq!(second.len(), 2);
     assert_eq!(enriched_batches, 0);
-    assert!(second
-        .iter()
-        .all(|b| b.metadata_complete && b.duration > 0.0));
+    assert!(
+        second
+            .iter()
+            .all(|b| b.metadata_complete && b.duration > 0.0)
+    );
 
     // Adding a third book only probes the 1 new book.
     dir.put("Bibi/003-Limonade.wav", wav_pcm(2.0, 8_000));
@@ -729,4 +736,413 @@ fn mounted_library_smoke() {
         "expected at least one audiobook under {}",
         library.display()
     );
+}
+
+const ASF_AUDIO: [u8; 16] = *b"\x40\x9e\x69\xf8\x4d\x5b\xcf\x11\xa8\xfd\x00\x80\x5f\x5c\x44\x2b";
+const ASF_VIDEO: [u8; 16] = *b"\xc0\xef\x19\xbc\x4d\x5b\xcf\x11\xa8\xfd\x00\x80\x5f\x5c\x44\x2b";
+
+fn asf_object(guid: [u8; 16], payload: &[u8]) -> Vec<u8> {
+    [
+        guid.as_slice(),
+        &(24 + payload.len() as u64).to_le_bytes(),
+        payload,
+    ]
+    .concat()
+}
+
+fn asf_stream(kind: [u8; 16]) -> Vec<u8> {
+    let mut payload = kind.to_vec();
+    payload.extend([0; 38]);
+    payload[40..44].copy_from_slice(&18_u32.to_le_bytes());
+    payload.extend([0; 18]);
+    asf_object(
+        *b"\x91\x07\xdc\xb7\xb7\xa9\xcf\x11\x8e\xe6\x00\xc0\x0c\x20\x53\x65",
+        &payload,
+    )
+}
+
+fn asf_file(streams: &[Vec<u8>]) -> Vec<u8> {
+    let payload = [vec![streams.len() as u8, 0, 0, 0, 1, 2], streams.concat()].concat();
+    asf_object(
+        *b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c",
+        &payload,
+    )
+}
+
+/// A document provider whose reads can end early or fail, like a flaky network or SAF backend.
+struct Provider {
+    data: Vec<u8>,
+    declared: Option<u64>,
+    deliver: usize,
+    fail: Option<std::io::ErrorKind>,
+}
+
+impl Provider {
+    fn whole(data: Vec<u8>) -> Self {
+        Self {
+            declared: Some(data.len() as u64),
+            deliver: data.len(),
+            data,
+            fail: None,
+        }
+    }
+
+    fn handle(self, name: &str) -> FileHandle {
+        FileHandle::from_provider(name, self)
+    }
+}
+
+impl hobel::FileHandleProvider for Provider {
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        use std::io::Read;
+        let head = Cursor::new(self.data[..self.deliver].to_vec());
+        match self.fail {
+            Some(kind) => Ok(Box::new(head.chain(FailingReader(kind)))),
+            None => Ok(Box::new(head)),
+        }
+    }
+
+    fn size(&self) -> Option<u64> {
+        self.declared
+    }
+}
+
+struct FailingReader(std::io::ErrorKind);
+
+impl std::io::Read for FailingReader {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+}
+
+fn not_audio() -> Vec<u8> {
+    b"This is a text file that merely carries an audio extension. ".repeat(200)
+}
+
+#[test]
+fn only_a_complete_read_proves_a_file_is_not_audio() {
+    let text = not_audio();
+    let verified = Provider::whole(text.clone()).handle("notes.mp3");
+    assert_eq!(probe::track(&verified).playable, Some(false));
+
+    let valid = Provider::whole(mp3(40, &[])).handle("track.mp3");
+    assert_eq!(probe::track(&valid).playable, Some(true));
+
+    let denied = Provider {
+        fail: Some(std::io::ErrorKind::PermissionDenied),
+        deliver: 100,
+        ..Provider::whole(text.clone())
+    };
+    assert_eq!(probe::track(&denied.handle("denied.mp3")).playable, None);
+
+    let short = Provider {
+        deliver: 4_000,
+        ..Provider::whole(text)
+    };
+    assert_eq!(probe::track(&short.handle("short.mp3")).playable, None);
+
+    let missing = FileHandle::from_path("/nonexistent/openaudible/absent.mp3");
+    assert_eq!(probe::track(&missing).playable, None);
+}
+
+#[test]
+fn asf_without_an_audio_stream_is_not_playable() {
+    let audio = asf_file(&[asf_stream(ASF_AUDIO)]);
+    let handle = Provider::whole(audio.clone()).handle("a.wma");
+    assert_eq!(probe::track(&handle).playable, Some(true));
+
+    for streams in [vec![], vec![asf_stream(ASF_VIDEO)]] {
+        let handle = Provider::whole(asf_file(&streams)).handle("tags-only.wma");
+        assert_eq!(probe::track(&handle).playable, Some(false));
+    }
+
+    let wrong = Provider::whole(not_audio()).handle("fake.wma");
+    assert_eq!(probe::track(&wrong).playable, Some(false));
+
+    let truncated = Provider {
+        deliver: audio.len() - 10,
+        ..Provider::whole(audio.clone())
+    };
+    assert_eq!(probe::track(&truncated.handle("cut.wma")).playable, None);
+    let failing = Provider {
+        deliver: 40,
+        fail: Some(std::io::ErrorKind::TimedOut),
+        ..Provider::whole(audio)
+    };
+    assert_eq!(probe::track(&failing.handle("slow.wma")).playable, None);
+}
+
+#[test]
+fn unreadable_files_stay_unknown_until_a_rescan_reads_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Fixture::new();
+    dir.put("Author/Book/Book.mp3", mp3(40, &[]));
+    dir.put("Author/Fake/Fake.mp3", not_audio());
+    let locked = dir.0.join("Author/Book/Book.mp3");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&locked).is_ok() {
+        // Running with privileges that ignore file modes.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    let cfg = LocalSourceConfig {
+        id: "local-flaky".into(),
+        name: "Flaky".into(),
+        path: dir.0.to_string_lossy().into_owned(),
+        grouping: GroupingMode::Auto,
+        enabled: true,
+    };
+    let first = scan_directory_progressive(&cfg, |_| {}).unwrap();
+    let book = first.iter().find(|b| b.title == "Book").unwrap();
+    assert!(!book.metadata_complete);
+    assert_eq!(book.tracks[0].playable, None);
+    let fake = first.iter().find(|b| b.title == "Fake").unwrap();
+    assert!(fake.metadata_complete);
+    assert_eq!(fake.tracks[0].playable, Some(false));
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+    let existing: std::collections::HashMap<String, _> =
+        first.into_iter().map(|b| (b.id.clone(), b)).collect();
+    let mut reprobed = 0;
+    let second = crate::local::scan_directory_incremental(&cfg, &existing, |event| {
+        if let ScanProgress::Enriched { batch, .. } = event {
+            reprobed += batch.len();
+        }
+    })
+    .unwrap();
+    assert_eq!(reprobed, 1);
+    let book = second.iter().find(|b| b.title == "Book").unwrap();
+    assert!(book.metadata_complete && book.duration > 0.0);
+    assert_eq!(book.tracks[0].playable, Some(true));
+}
+
+fn config(dir: &Fixture, id: &str) -> LocalSourceConfig {
+    LocalSourceConfig {
+        id: id.into(),
+        name: id.into(),
+        path: dir.0.to_string_lossy().into_owned(),
+        grouping: GroupingMode::Auto,
+        enabled: true,
+    }
+}
+
+fn quick_index(cfg: &LocalSourceConfig) -> Vec<ScannedBook> {
+    let mut quick = Vec::new();
+    scan_directory_progressive(cfg, |event| {
+        if let ScanProgress::Indexed { books } = event {
+            quick = books;
+        }
+    })
+    .unwrap();
+    quick
+}
+
+#[test]
+fn sidecar_edits_invalidate_the_incremental_fingerprint() {
+    let dir = Fixture::new();
+    dir.put("Writer/Saga/One/One.wav", wav_pcm(1.0, 8_000));
+    dir.put("Writer/author.nfo", "<author><name>Writer</name></author>");
+    dir.put(
+        "Writer/Saga/series.nfo",
+        "<series><title>Saga</title></series>",
+    );
+    dir.put("Writer/Saga/One/metadata.json", r#"{"title":"One"}"#);
+    let cfg = config(&dir, "local-sidecars");
+    let first = scan_directory_progressive(&cfg, |_| {}).unwrap();
+    assert_eq!(first[0].title, "One");
+    let existing: std::collections::HashMap<String, _> =
+        first.into_iter().map(|b| (b.id.clone(), b)).collect();
+    let rescanned = |existing: &std::collections::HashMap<String, ScannedBook>| {
+        let mut probed = 0;
+        let books = crate::local::scan_directory_incremental(&cfg, existing, |event| {
+            if let ScanProgress::Enriched { batch, .. } = event {
+                probed += batch.len();
+            }
+        })
+        .unwrap();
+        (books, probed)
+    };
+    let (_, probed) = rescanned(&existing);
+    assert_eq!(probed, 0);
+
+    dir.put(
+        "Writer/Saga/One/metadata.json",
+        r#"{"title":"One, revised"}"#,
+    );
+    let (books, probed) = rescanned(&existing);
+    assert_eq!((probed, &*books[0].title), (1, "One, revised"));
+
+    dir.put("Writer/Saga/One/metadata.json", r#"{"title":"One"}"#);
+    dir.put(
+        "Writer/author.nfo",
+        "<author><name>Writer Two</name></author>",
+    );
+    let (books, probed) = rescanned(&existing);
+    assert_eq!((probed, &*books[0].author), (1, "Writer Two"));
+
+    dir.put("Writer/author.nfo", "<author><name>Writer</name></author>");
+    dir.put(
+        "Writer/Saga/series.nfo",
+        "<series><title>Saga Prime</title></series>",
+    );
+    let (books, probed) = rescanned(&existing);
+    assert_eq!(probed, 1);
+    assert!(
+        books[0].series.starts_with("Saga Prime"),
+        "{}",
+        books[0].series
+    );
+}
+
+#[test]
+fn cover_revision_follows_replaced_art_under_the_same_name() {
+    let dir = Fixture::new();
+    dir.put("Book/Book.wav", wav_pcm(1.0, 8_000));
+    dir.put("Book/cover.jpg", b"first");
+    let books = scan_directory(&config(&dir, "local-art")).unwrap();
+    let before = books[0].cover_revision();
+    assert_eq!(before, books[0].cover_revision());
+    dir.put("Book/cover.jpg", b"second, larger");
+    assert_ne!(before, books[0].cover_revision());
+}
+
+#[test]
+fn on_demand_enrichment_orders_tracks_and_chapters_like_a_full_scan() {
+    let dir = Fixture::new();
+    dir.put("Writer/Discs/CD2/01.mp3", mp3(50, &[]));
+    dir.put("Writer/Discs/CD 01/02.mp3", mp3(60, &[]));
+    dir.put("Writer/Discs/CD 01/01.mp3", mp3(80, &[]));
+    let cfg = config(&dir, "local-discs");
+    let quick = quick_index(&cfg);
+    assert_eq!(quick.len(), 1);
+    assert!(quick[0].chapters.is_empty());
+    let full = scan_directory(&cfg).unwrap();
+    let probed = probe_book_on_demand(&quick[0]);
+    let paths = |book: &ScannedBook| {
+        book.tracks
+            .iter()
+            .map(|track| (track.path.clone(), track.start_offset))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paths(&probed), paths(&full[0]));
+    assert_eq!(probed.chapters, full[0].chapters);
+    assert_eq!(probed.chapters.len(), 3);
+    assert!(
+        probed
+            .chapters
+            .iter()
+            .all(|chapter| chapter.end > chapter.start)
+    );
+    assert_eq!(probed.duration, full[0].duration);
+}
+
+#[test]
+fn on_demand_enrichment_applies_tags_but_keeps_sidecar_values() {
+    let dir = Fixture::new();
+    dir.put(
+        "Hexen.mp3",
+        mp3(
+            40,
+            &[
+                (b"TIT2", b"\0Der Titel"),
+                (b"TPE2", b"\0Die Autorin"),
+                (b"TLAN", b"\0deu"),
+            ],
+        ),
+    );
+    dir.put(
+        "Other.mp3",
+        mp3(40, &[(b"TIT2", b"\0Tag loses"), (b"TLAN", b"\0fra")]),
+    );
+    dir.put(
+        "Other/audiobook.nfo",
+        "<audiobook><title>Sidecar wins</title></audiobook>",
+    );
+    let cfg = config(&dir, "local-tags");
+    let quick = quick_index(&cfg);
+    let full = scan_directory(&cfg).unwrap();
+    let hexen = quick.iter().find(|book| book.title == "Hexen").unwrap();
+    let probed = probe_book_on_demand(hexen);
+    assert_eq!(
+        (&*probed.title, &*probed.author, &*probed.language),
+        ("Der Titel", "Die Autorin", "deu")
+    );
+    let other = quick
+        .iter()
+        .find(|book| book.title == "Sidecar wins")
+        .unwrap();
+    let probed = probe_book_on_demand(other);
+    assert_eq!((&*probed.title, &*probed.language), ("Sidecar wins", "fra"));
+    for book in &full {
+        let enriched = probe_book_on_demand(quick.iter().find(|q| q.id == book.id).unwrap());
+        assert_eq!(
+            (&*enriched.title, &*enriched.language),
+            (&*book.title, &*book.language)
+        );
+    }
+}
+
+fn probed_file(duration: f64, chapters: &[(f64, f64, &str)]) -> super::probe::TrackProbe {
+    super::probe::TrackProbe {
+        metadata: super::sidecar::Metadata {
+            duration,
+            chapters: chapters
+                .iter()
+                .map(|(start, end, title)| super::LocalChapter {
+                    id: 0,
+                    start: *start,
+                    end: *end,
+                    title: (*title).into(),
+                })
+                .collect(),
+            ..Default::default()
+        },
+        playable: Some(true),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn multi_file_chapters_keep_embedded_tables_at_book_offsets() {
+    use super::timeline::timeline;
+    let entries = vec![
+        (
+            "Disc one".to_owned(),
+            probed_file(100.0, &[(0.0, 40.0, "Intro"), (40.0, 100.0, "Plot")]),
+        ),
+        ("Disc two".to_owned(), probed_file(50.0, &[])),
+        (
+            "Disc three".to_owned(),
+            probed_file(30.0, &[(0.0, 30.0, "Epilogue")]),
+        ),
+    ];
+    let mut meta = super::sidecar::Metadata::default();
+    let timeline = timeline(entries, false, false, 0.0, &mut meta);
+    let spans: Vec<_> = super::probe::finish_chapters(timeline.chapters, timeline.duration)
+        .into_iter()
+        .map(|chapter| (chapter.start, chapter.end, chapter.title))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (0.0, 40.0, "Intro".to_owned()),
+            (40.0, 100.0, "Plot".to_owned()),
+            (100.0, 150.0, "Disc two".to_owned()),
+            (150.0, 180.0, "Epilogue".to_owned()),
+        ]
+    );
+    assert_eq!(timeline.duration, 180.0);
+    assert!(timeline.complete);
+
+    let unprobed = vec![
+        ("One".to_owned(), super::probe::TrackProbe::default()),
+        ("Two".to_owned(), super::probe::TrackProbe::default()),
+    ];
+    let timeline = timeline_of(unprobed);
+    assert!(timeline.chapters.is_empty() && !timeline.complete);
+}
+
+fn timeline_of(entries: Vec<(String, super::probe::TrackProbe)>) -> super::timeline::Timeline {
+    let mut meta = super::sidecar::Metadata::default();
+    super::timeline::timeline(entries, false, false, 0.0, &mut meta)
 }

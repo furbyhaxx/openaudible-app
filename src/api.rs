@@ -16,6 +16,8 @@ mod transport;
 #[path = "api_web.rs"]
 mod transport;
 
+mod search;
+
 const JSON_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const COVER_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -74,6 +76,7 @@ impl Account {
             book.position = progress.current_time.clamp(0.0, book.duration);
             book.finished =
                 progress.is_finished || crate::model::reached_end(book.position, book.duration);
+            book.last_listened_at = progress.last_update;
         }
     }
 }
@@ -244,13 +247,18 @@ impl Client {
 
     /// The book's audio files with their direct file URLs and sizes, for downloading. Unlike
     /// [`Client::start_play_session`], this does not start a listening session.
-    pub async fn fetch_item_tracks(&self, id: &str) -> Result<Vec<crate::downloads::RemoteTrack>> {
+    pub async fn fetch_item_tracks(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<Chapter>, Vec<crate::downloads::RemoteTrack>)> {
         #[derive(Deserialize)]
         struct Expanded {
             media: ExpandedMedia,
         }
         #[derive(Deserialize)]
         struct ExpandedMedia {
+            #[serde(default)]
+            chapters: Vec<Chapter>,
             #[serde(default)]
             tracks: Vec<ExpandedTrack>,
         }
@@ -275,7 +283,9 @@ impl Client {
         let mut url = self.url(&["api", "items", id]);
         url.query_pairs_mut().append_pair("expanded", "1");
         let item: Expanded = self.json("GET", url, None).await?;
-        Ok(item
+        let mut chapters = item.media.chapters;
+        normalize_chapters(&mut chapters);
+        let tracks = item
             .media
             .tracks
             .into_iter()
@@ -286,10 +296,13 @@ impl Client {
                 duration: t.duration,
                 mime_type: t.mime_type,
             })
-            .collect())
+            .collect();
+        Ok((chapters, tracks))
     }
 
     pub async fn start_play_session(&self, id: &str) -> Result<PlaySession> {
+        #[cfg(target_arch = "wasm32")]
+        transport::enable_media().await?;
         let url = self.url(&["api", "items", id, "play"]);
         let mut play: PlaySession = self.json("POST", url, Some(json!({
             "deviceInfo": {"deviceId": "openaudible", "clientName": "OpenAudible"},
@@ -337,12 +350,6 @@ impl Client {
     pub async fn fetch_cover_bytes(&self, id: &str) -> Result<Vec<u8>> {
         let mut url = self.url(&["api", "items", id, "cover"]);
         url.query_pairs_mut().append_pair("width", "400");
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.append_token(&mut url)?;
-            return transport::request("GET", url, None, None, COVER_LIMIT).await;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
         self.bytes("GET", url, None, COVER_LIMIT).await
     }
 
@@ -368,8 +375,11 @@ impl Client {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let mut url = url;
-            self.append_token(&mut url)?;
+            let token = self
+                .token
+                .as_deref()
+                .ok_or_else(|| Error("Sign in first.".into()))?;
+            transport::authorize_media(&self.base, token)?;
             Ok(Stream { url: url.into() })
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -384,14 +394,17 @@ impl Client {
         })
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn append_token(&self, url: &mut Url) -> Result<()> {
-        let token = self
-            .token
-            .as_ref()
-            .ok_or_else(|| Error("Sign in first.".into()))?;
-        url.query_pairs_mut().append_pair("token", token);
-        Ok(())
+    /// Stops browser audio requests from using this account. Call when it signs out or its
+    /// source is removed; native builds send the account per request and keep nothing.
+    pub fn revoke_media(&self) {
+        #[cfg(target_arch = "wasm32")]
+        transport::revoke_media(&self.base);
+    }
+
+    /// Stops browser audio requests from using any account.
+    pub fn revoke_all_media() {
+        #[cfg(target_arch = "wasm32")]
+        transport::revoke_all_media();
     }
 
     fn url(&self, segments: &[&str]) -> Url {
@@ -456,7 +469,7 @@ pub(crate) fn no_libraries() -> Error {
     Error("This account has no audiobook libraries.".into())
 }
 
-fn status_error(status: u16) -> Error {
+pub(crate) fn status_error(status: u16) -> Error {
     match status {
         401 | 403 => {
             Error("Audiobookshelf rejected these credentials or the session has expired.".into())
@@ -505,6 +518,11 @@ struct Item {
     added_at: u64,
 }
 
+fn normalize_chapters(chapters: &mut Vec<Chapter>) {
+    chapters.retain(|chapter| chapter.start >= 0.0 && chapter.start < chapter.end);
+    chapters.sort_by(|a, b| a.start.total_cmp(&b.start));
+}
+
 impl Item {
     fn into_book(self) -> Book {
         let Media {
@@ -515,12 +533,15 @@ impl Item {
             mut chapters,
         } = self.media;
         let duration = duration.unwrap_or(0.0).max(0.0);
-        chapters.retain(|chapter| chapter.start >= 0.0 && chapter.start < chapter.end);
-        chapters.sort_by(|a, b| a.start.total_cmp(&b.start));
+        normalize_chapters(&mut chapters);
         let position = self
             .user_media_progress
             .as_ref()
             .map_or(0.0, |p| p.current_time.clamp(0.0, duration));
+        let last_listened_at = self
+            .user_media_progress
+            .as_ref()
+            .map_or(0, |p| p.last_update);
         let finished = self.user_media_progress.is_some_and(|p| p.is_finished)
             || crate::model::reached_end(position, duration);
         Book {
@@ -544,6 +565,7 @@ impl Item {
             position,
             finished,
             added_at: self.added_at,
+            last_listened_at,
         }
     }
 }

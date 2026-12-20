@@ -1,6 +1,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::Ordering;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
@@ -16,7 +19,8 @@ mod local;
 mod media;
 
 pub use local::{local_track_at, resolve_local_track_path};
-use media::{PollOutcome, poll_player, track_at, track_position};
+pub(crate) use media::listened_secs;
+use media::{PollOutcome, live_position, poll_player, track_at, track_position};
 
 pub const RATES: [f32; 6] = [0.7, 1.0, 1.2, 1.5, 1.7, 2.0];
 pub const MIN_RATE: f32 = 0.5;
@@ -78,21 +82,29 @@ pub struct Tick {
     pub slept: bool,
 }
 
-/// How often the sleep-timer watchdog asks for a poll while a timer runs. Frames are not
-/// drawn on a locked screen, so the timer cannot rely on them.
+/// How often the background clock asks for a poll while a sleep timer runs, so the timer
+/// ends playback on time. Frames are not drawn on a locked screen.
 #[cfg(not(target_arch = "wasm32"))]
-const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
+const TIMER_INTERVAL_MS: u64 = 500;
+
+/// How often it asks while only playing: position, chapter and the progress checkpoints
+/// keep moving with the screen off, bounded well below the five-second listening cap.
+#[cfg(not(target_arch = "wasm32"))]
+const CHECKPOINT_INTERVAL_MS: u64 = 2_000;
 
 pub struct PlaybackController {
     pub(super) active: Option<Active>,
     pub(super) controls: MediaControls,
     wake: Option<Waker>,
-    /// Alive while the watchdog thread should keep polling; dropping it stops the thread.
-    watchdog: Option<Arc<()>>,
+    /// Alive while the background clock thread should keep polling; dropping it stops the
+    /// thread. Holds the interval in milliseconds to wait between polls.
+    watchdog: Option<Arc<AtomicU64>>,
     pub rate: f32,
     pub skip: (u32, u32),
     pub error: Option<String>,
     failed_track: Option<LocalTrack>,
+    /// The clock reading of the latest poll or timer change, so a view can show time left.
+    clock: f64,
     /// Downloaded and cached server tracks; a stored track plays from disk instead of the network.
     pub(crate) files: crate::downloads::Store,
 }
@@ -108,6 +120,7 @@ impl Default for PlaybackController {
             skip: (15, 30),
             error: None,
             failed_track: None,
+            clock: 0.0,
             files: crate::downloads::Store::default(),
         }
     }
@@ -139,6 +152,23 @@ impl PlaybackController {
             .is_some_and(|active| matches!(active.transport, Transport::Playing { .. }))
     }
 
+    pub(crate) fn audio_started(&self) -> bool {
+        self.is_playing()
+            && self.error.is_none()
+            && self.active.as_ref().is_some_and(|a| {
+                a.source
+                    .player()
+                    .is_none_or(|p| matches!(p.state(), PlayerState::Playing))
+            })
+    }
+
+    pub(crate) fn clock_deadline(&self) -> Option<f64> {
+        match self.active.as_ref()?.timer {
+            Timer::Minutes { due, .. } => Some(due),
+            _ => None,
+        }
+    }
+
     pub fn sleep_timer(&self) -> SleepTimer {
         match self.active.as_ref().map(|active| &active.timer) {
             Some(Timer::Minutes { minutes, .. }) => SleepTimer::Minutes(*minutes),
@@ -148,11 +178,13 @@ impl PlaybackController {
         }
     }
 
-    pub fn sleep_timer_remaining(&self, now: f64) -> Option<f64> {
+    /// Time left on the running timer at the player's latest clock reading: wall time for a
+    /// duration, playing time at the current rate for chapter and book ends.
+    pub fn sleep_timer_remaining(&self) -> Option<f64> {
         let active = self.active.as_ref()?;
         match active.timer {
             Timer::Off => None,
-            Timer::Minutes { due, .. } => Some((due - now).max(0.0)),
+            Timer::Minutes { due, .. } => Some((due - self.clock).max(0.0)),
             Timer::Chapters { end, .. } | Timer::Book { end } => {
                 Some(((end - active.position).max(0.0)) / f64::from(self.rate.max(0.1)))
             }
@@ -169,7 +201,7 @@ impl PlaybackController {
         let active = self.active.as_ref()?;
         let index = active.book.chapter_at(active.position)?;
         let ch = &active.book.chapters[index];
-        Some((ch.start, ch.end.max(ch.start + 1.0)))
+        Some((ch.start, ch.end))
     }
 
     /// The book being streamed from a server: its tracks and the index playing now.
@@ -186,32 +218,45 @@ impl PlaybackController {
     /// Moves the playing stream onto its just-downloaded file at the same position, so the
     /// rest of the track no longer depends on the network. Returns whether it switched.
     pub fn adopt_cached(&mut self, book_id: &str, track_index: usize) -> bool {
-        let Some(active) = &self.active else { return false };
-        let Source::Live { session, track, .. } = &active.source else { return false };
+        self.sync_clock();
+        let Some(active) = &self.active else {
+            return false;
+        };
+        let Source::Live { session, track, .. } = &active.source else {
+            return false;
+        };
         if active.book.id != book_id || *track != track_index {
             return false;
         }
-        let Some(path) = self.files.cached_track(book_id, track_index) else { return false };
+        let Some(path) = self.files.cached_track(book_id, track_index) else {
+            return false;
+        };
         let offset = session.audio_tracks[track_index].start_offset;
         let playing = self.is_playing();
         let position = self.position();
-        let Ok(replacement) = self.open_local_path(&path.to_string_lossy(), (position - offset).max(0.0))
+        let Ok(replacement) =
+            self.open_local_path(&path.to_string_lossy(), (position - offset).max(0.0))
         else {
             return false;
         };
         if playing {
             replacement.play();
         }
-        if let Some(Active { source: Source::Live { player, .. }, .. }) = &mut self.active {
+        if let Some(Active {
+            source: Source::Live { player, .. },
+            ..
+        }) = &mut self.active
+        {
             *player = replacement;
         }
+        self.publish_status();
         true
     }
 
     pub fn just_finished(&self) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|a| !self.is_playing() && a.book.duration > 0.0 && a.position >= a.book.duration)
+        self.active.as_ref().is_some_and(|a| {
+            !self.is_playing() && a.book.duration > 0.0 && a.position >= a.book.duration
+        })
     }
 
     pub fn load_demo(&mut self, book: Book, now: f64, play: bool) {
@@ -284,9 +329,20 @@ impl PlaybackController {
         self.failed_track = None;
         // A clock timer belongs to the listener, not to one book, so it survives the queue
         // moving on; chapter and book timers end with their book.
-        let timer = match self.active.as_ref().map(|active| active.timer) {
-            Some(timer @ Timer::Minutes { .. }) => timer,
-            _ => Timer::Off,
+        let (timer, artwork) = match self.active.take() {
+            Some(previous) => (
+                match previous.timer {
+                    timer @ Timer::Minutes { .. } => timer,
+                    _ => Timer::Off,
+                },
+                // The same book keeps its artwork while its source changes.
+                if previous.book.id == book.id {
+                    previous.artwork
+                } else {
+                    None
+                },
+            ),
+            None => (Timer::Off, None),
         };
         self.active = Some(Active {
             book,
@@ -294,7 +350,7 @@ impl PlaybackController {
             position,
             transport: Transport::Paused,
             timer,
-            artwork: None,
+            artwork,
             last_chapter: None,
         });
         if play {
@@ -304,37 +360,63 @@ impl PlaybackController {
         self.sync_watchdog();
     }
 
-    /// Keeps a background thread polling while a sleep timer runs: a locked screen draws no
-    /// frames, so without it a timer would only take effect once the screen is unlocked.
+    /// Keeps a background thread asking for polls while playback runs: a locked screen draws
+    /// no frames, so without it timers, chapter changes and progress checkpoints would only
+    /// happen once the screen is unlocked. The thread ends when playback pauses.
     fn sync_watchdog(&mut self) {
-        let needed = self.is_playing()
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|active| !matches!(active.timer, Timer::Off));
-        if !needed {
+        if !self.is_playing() {
             self.watchdog = None;
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.watchdog.is_none()
-            && let Some(wake) = self.wake.clone()
         {
-            let token = Arc::new(());
-            let alive = Arc::downgrade(&token);
-            let spawned = std::thread::Builder::new()
-                .name("sleep-timer".into())
-                .spawn(move || {
-                    loop {
-                        std::thread::sleep(WATCHDOG_INTERVAL);
-                        if alive.strong_count() == 0 {
-                            break;
+            let interval = if self
+                .active
+                .as_ref()
+                .is_some_and(|active| !matches!(active.timer, Timer::Off))
+            {
+                TIMER_INTERVAL_MS
+            } else {
+                CHECKPOINT_INTERVAL_MS
+            };
+            if let Some(clock) = &self.watchdog {
+                clock.store(interval, Ordering::Relaxed);
+            } else if let Some(wake) = self.wake.clone() {
+                let clock = Arc::new(AtomicU64::new(interval));
+                let alive = Arc::downgrade(&clock);
+                let spawned = std::thread::Builder::new()
+                    .name("playback-clock".into())
+                    .spawn(move || {
+                        loop {
+                            let Some(clock) = alive.upgrade() else { break };
+                            let wait = Duration::from_millis(clock.load(Ordering::Relaxed));
+                            drop(clock);
+                            std::thread::sleep(wait);
+                            if alive.strong_count() == 0 {
+                                break;
+                            }
+                            wake();
                         }
-                        wake();
-                    }
-                });
-            if spawned.is_ok() {
-                self.watchdog = Some(token);
+                    });
+                if spawned.is_ok() {
+                    self.watchdog = Some(clock);
+                }
+            }
+        }
+    }
+
+    /// Whether the background clock thread is polling.
+    pub fn background_clock_running(&self) -> bool {
+        self.watchdog.is_some()
+    }
+
+    /// Stores the position the backend reports now, so relative seeks, source hand-offs and
+    /// chapter lookups start from what is audible instead of from the last poll.
+    pub fn sync_clock(&mut self) {
+        if let Some(active) = &self.active {
+            let position = live_position(active);
+            if let Some(active) = &mut self.active {
+                active.position = position;
             }
         }
     }
@@ -391,6 +473,7 @@ impl PlaybackController {
     }
 
     pub fn seek(&mut self, position: f64) {
+        self.sync_clock();
         if !position.is_finite() {
             return;
         }
@@ -461,10 +544,12 @@ impl PlaybackController {
     }
 
     pub fn skip_back(&mut self) {
+        self.sync_clock();
         self.seek(self.position() - f64::from(self.skip.0));
     }
 
     pub fn skip_forward(&mut self) {
+        self.sync_clock();
         self.seek(self.position() + f64::from(self.skip.1));
     }
 
@@ -490,6 +575,8 @@ impl PlaybackController {
     }
 
     pub fn set_sleep_timer(&mut self, timer: SleepTimer, now: f64) {
+        self.clock = now;
+        self.sync_clock();
         let index = self.chapter_index();
         if let Some(active) = &mut self.active {
             active.timer = match timer {
@@ -507,8 +594,8 @@ impl PlaybackController {
                         active.book.duration
                     } else {
                         let start_idx = index.unwrap_or(0);
-                        let target_idx =
-                            (start_idx + (count as usize).saturating_sub(1)).min(active.book.chapters.len() - 1);
+                        let target_idx = (start_idx + (count as usize).saturating_sub(1))
+                            .min(active.book.chapters.len() - 1);
                         active.book.chapters[target_idx].end
                     };
                     Timer::Chapters { count, end }
@@ -528,8 +615,9 @@ impl PlaybackController {
     ) -> Option<Bookmark> {
         let book = self.book()?;
         Some(Bookmark {
+            id: String::new(),
             library_item_id: book.id.clone(),
-            time: self.position(),
+            time: self.active.as_ref().map_or(0.0, live_position),
             title: title.into(),
             note: note.into(),
         })
@@ -538,19 +626,31 @@ impl PlaybackController {
     pub fn set_artwork(&mut self, id: &str, bytes: &[u8]) {
         if let Some(active) = &mut self.active
             && active.book.id == id
+            && active.artwork.as_deref() != Some(bytes)
         {
             active.artwork = Some(bytes.to_vec());
             self.publish_metadata();
         }
     }
 
-    pub fn next_wake(&self, now: f64) -> Option<f64> {
+    /// The id of the active book while it has no artwork yet.
+    pub fn missing_artwork(&self) -> Option<&str> {
+        self.active
+            .as_ref()
+            .filter(|active| active.artwork.is_none())
+            .map(|active| active.book.id.as_str())
+    }
+
+    /// When the next poll is due. Seconds only matter on a visible screen; with the window
+    /// hidden the background clock thread carries playback, so only a timer asks for a frame.
+    pub fn next_wake(&self, now: f64, visible: bool) -> Option<f64> {
         let active = self.active.as_ref()?;
         let timer = match active.timer {
             Timer::Minutes { due, .. } => Some(due),
             _ => None,
         };
         if !self.is_playing()
+            || (!visible && self.watchdog.is_some())
             || active
                 .source
                 .player()
@@ -564,6 +664,7 @@ impl PlaybackController {
     }
 
     pub fn poll_tick(&mut self, now: f64) -> Tick {
+        self.clock = now;
         let before = (self.is_playing(), self.sleep_timer(), self.chapter_index());
         let second = self.position().floor();
         let previous_error = self.error.is_some();
@@ -592,7 +693,13 @@ impl PlaybackController {
                     ..
                 } => {
                     let next_offset = session.audio_tracks.get(*track + 1).map(|t| t.start_offset);
-                    match poll_player(player, &active.source, active.position, active.book.duration, next_offset) {
+                    match poll_player(
+                        player,
+                        &active.source,
+                        active.position,
+                        active.book.duration,
+                        next_offset,
+                    ) {
                         PollOutcome::Position(pos) => active.position = pos,
                         PollOutcome::Ended(next) => track_end = Some(next),
                         PollOutcome::PauseReady => pause_ready = true,
@@ -606,7 +713,13 @@ impl PlaybackController {
                     track,
                 } => {
                     let next_offset = tracks.get(*track + 1).map(|t| t.start_offset);
-                    match poll_player(player, &active.source, active.position, active.book.duration, next_offset) {
+                    match poll_player(
+                        player,
+                        &active.source,
+                        active.position,
+                        active.book.duration,
+                        next_offset,
+                    ) {
                         PollOutcome::Position(pos) => active.position = pos,
                         PollOutcome::Ended(next) => track_end = Some(next),
                         PollOutcome::PauseReady => pause_ready = true,
@@ -683,9 +796,14 @@ impl PlaybackController {
         position: f64,
     ) -> Result<Player, crate::api::Error> {
         let track = &session.audio_tracks[track_index];
-        if let Some(path) = self.files.cached_track(book_id, track_index) {
+        if self.files.matches_session(book_id, &session.audio_tracks)
+            && let Some(path) = self.files.cached_track(book_id, track_index)
+        {
             return self
-                .open_local_path(&path.to_string_lossy(), (position - track.start_offset).max(0.0))
+                .open_local_path(
+                    &path.to_string_lossy(),
+                    (position - track.start_offset).max(0.0),
+                )
                 .map_err(crate::api::Error::from);
         }
         let stream = client.stream(&track.content_url)?;

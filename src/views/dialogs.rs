@@ -1,12 +1,14 @@
-use hobel::{col, el, icon, row, text, text_input, Color, Cursor, Cx, El, Icon, TextStyle, Tx};
+use crate::theme::{Leading, Reflow, ts};
+use hobel::{Color, Cursor, Cx, El, Icon, Tx, col, el, icon, row, text, text_input};
 use hobel_kit::{Dialog, Kit};
 
 use super::action;
-use crate::model::{fmt_hms, CollectionKind, Route, SortBy};
-use crate::state::download_manager::DownloadStatus;
-use crate::state::ActiveDialog;
-use crate::theme::{body, cover_art, hairline};
 use crate::State;
+use crate::model::{CollectionKind, Route, SortBy, fmt_hms};
+use crate::state::ActiveDialog;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::state::download_manager::DownloadStatus;
+use crate::theme::{body, cover_art, hairline};
 
 pub fn mount(s: &State, k: &Kit, cx: &mut Cx<State>) {
     let Some(dialog) = s.active_dialog.as_ref() else {
@@ -15,9 +17,10 @@ pub fn mount(s: &State, k: &Kit, cx: &mut Cx<State>) {
     let mut layer = Vec::new();
     match dialog {
         ActiveDialog::Sort => build_sort_dialog(s, k, &mut layer),
+        ActiveDialog::Filter => super::filter_sheet::build(s, k, &mut layer),
         ActiveDialog::BookMenu(id) => build_book_menu_dialog(s, id, k, &mut layer),
         ActiveDialog::AddToList(ids) => build_add_to_list_dialog(s, ids, k, &mut layer),
-        ActiveDialog::NewList => build_list_name_dialog(s, None, k, &mut layer),
+        ActiveDialog::NewList(_) => build_list_name_dialog(s, None, k, &mut layer),
         ActiveDialog::RenameList(list_id) => {
             build_list_name_dialog(s, Some(list_id), k, &mut layer)
         }
@@ -33,8 +36,15 @@ pub fn mount_position_prompt(s: &State, k: &Kit, cx: &mut Cx<State>) {
     let Some(prompt) = s.position_prompt() else {
         return;
     };
-    let remote = fmt_hms(prompt.remote);
-    let local = fmt_hms(prompt.local);
+    let stamp = |seconds: f64, finished: bool| {
+        if finished {
+            format!("{} · {}", fmt_hms(seconds), crate::t!("book.finished"))
+        } else {
+            fmt_hms(seconds)
+        }
+    };
+    let remote = stamp(prompt.remote, prompt.remote_finished);
+    let local = stamp(prompt.local, prompt.local_finished);
     let (title, message) = match prompt.device.as_deref().filter(|device| !device.is_empty()) {
         Some(device) => (
             crate::tf!("dialog.position_title_device", "device" => device),
@@ -120,20 +130,18 @@ fn build_sort_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                         .radius(10.0)
                         .role("button")
                         .label(sort.label())
+                        .checked(selected)
                         .cursor(Cursor::Pointer)
                         .child(
                             text(sort.label())
-                                .font(
-                                    TextStyle::new(15.0, if selected { 650.0 } else { 500.0 })
-                                        .lh(20.0),
-                                )
+                                .font(ts(15.0, if selected { 650.0 } else { 500.0 }).leading(20.0))
                                 .color(if selected {
                                     k.c.text_accent
                                 } else {
                                     k.c.text_base
                                 })
                                 .grow(1.0)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden(),
                         )
                         .children(selected.then(|| {
@@ -185,15 +193,15 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
                 .gap(2.0)
                 .child(
                     text(book.title.clone())
-                        .font(TextStyle::new(15.0, 650.0).lh(19.0))
+                        .font(ts(15.0, 650.0).leading(19.0))
                         .color(k.c.text_base)
-                        .truncate(),
+                        .reflow(),
                 )
                 .child(
                     text(book.author.clone())
-                        .font(TextStyle::new(13.0, 450.0).lh(17.0))
+                        .font(ts(13.0, 450.0).leading(17.0))
                         .color(k.c.text_muted)
-                        .truncate(),
+                        .reflow(),
                 ),
         );
 
@@ -210,17 +218,16 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
         crate::tf!("book.by_author", "author" => author)
     };
 
-    let mut items = col()
-        .w_full()
-        .child(header)
-        .child(hairline(k))
-        .child(menu_row(
+    let mut items = col().w_full().child(header).child(hairline(k));
+    if !s.already_showing(id) {
+        items = items.child(menu_row(
             "bm-details",
             crate::t!("dialog.book_details"),
             &hobel_icons::BOOK_OPEN,
             k,
             move |s, tx| s.open_book(id_detail.clone(), tx),
         ));
+    }
     if !author.is_empty() {
         let author_nav = author.clone();
         items = items.child(menu_row(
@@ -296,7 +303,9 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
                 s.share(&id_share, tx);
             },
         ));
+    #[cfg(not(target_arch = "wasm32"))]
     let id_download = id.to_owned();
+    #[cfg(not(target_arch = "wasm32"))]
     let download_row = match s.download_status(id) {
         DownloadStatus::Unavailable => None,
         DownloadStatus::NotDownloaded => Some(menu_row(
@@ -321,6 +330,29 @@ fn build_book_menu_dialog(s: &State, id: &str, k: &Kit, layer: &mut Vec<El>) {
             move |s, tx| s.remove_download(&id_download, tx),
         )),
     };
+    let list_remove = match s.nav.active_stack().current() {
+        Route::Collection(CollectionKind::CustomList(list_id)) => s
+            .custom_lists
+            .iter()
+            .find(|list| &list.id == list_id && list.book_ids.iter().any(|b| b == id))
+            .map(|list| {
+                let list_id = list.id.clone();
+                let book_id = id.to_owned();
+                menu_row(
+                    "bm-list-remove",
+                    &crate::tf!("dialog.remove_from_list", "name" => list.name),
+                    &hobel_icons::TRASH_2,
+                    k,
+                    move |s, tx| {
+                        s.active_dialog = None;
+                        s.remove_from_list(&list_id, &book_id, tx);
+                    },
+                )
+            }),
+        _ => None,
+    };
+    let items = items.children(list_remove);
+    #[cfg(not(target_arch = "wasm32"))]
     let items = items.children(download_row);
 
     Dialog::new("book-menu-dialog", crate::t!("dialog.book_options"))
@@ -340,17 +372,7 @@ fn build_add_to_list_dialog(s: &State, ids: &[String], k: &Kit, layer: &mut Vec<
         crate::t!("library.favorites"),
         &hobel_icons::HEART,
         k,
-        move |s, tx| {
-            for id in &ids_fav {
-                if !s.is_favorite(id) {
-                    s.favorites.push(id.clone());
-                }
-            }
-            s.active_dialog = None;
-            s.select_mode = false;
-            s.selected_books.clear();
-            s.toast(crate::t!("toast.added_favorites"), tx);
-        },
+        move |s, tx| s.add_books_to_favorites(ids_fav.clone(), tx),
     ));
 
     for custom in &s.custom_lists {
@@ -365,14 +387,15 @@ fn build_add_to_list_dialog(s: &State, ids: &[String], k: &Kit, layer: &mut Vec<
         ));
     }
 
+    let ids_new = ids.to_vec();
     list = list.child(hairline(k)).child(menu_row(
         "add-new-list",
         crate::t!("dialog.create_new_list"),
         &hobel_icons::PLUS,
         k,
-        |s, _| {
+        move |s, _| {
             s.list_name_input = hobel::TextEdit::new("");
-            s.active_dialog = Some(ActiveDialog::NewList);
+            s.active_dialog = Some(ActiveDialog::NewList(ids_new.clone()));
         },
     ));
 
@@ -395,7 +418,7 @@ fn build_list_name_dialog(s: &State, rename_id: Option<&str>, k: &Kit, layer: &m
     let rename_submit = rename_id.map(str::to_owned);
     let rename_btn = rename_id.map(str::to_owned);
 
-    let input = text_input(&s.list_name_input, TextStyle::new(15.0, 450.0).lh(20.0))
+    let input = text_input(&s.list_name_input, ts(15.0, 450.0).leading(20.0))
         .key("list-name-input")
         .single_line()
         .w_full()
@@ -436,7 +459,7 @@ fn build_list_name_dialog(s: &State, rename_id: Option<&str>, k: &Kit, layer: &m
                 .cursor(Cursor::Pointer)
                 .child(
                     text(save_label)
-                        .font(TextStyle::new(15.0, 650.0).lh(20.0))
+                        .font(ts(15.0, 650.0).leading(20.0))
                         .color(k.c.submit_fg)
                         .a11y_hidden(),
                 )
@@ -491,10 +514,10 @@ pub fn menu_row(
                 .child(icon(symbol, 20.0).color(k.c.text_base).a11y_hidden())
                 .child(
                     text(label.to_string())
-                        .font(TextStyle::new(15.0, 500.0).lh(20.0))
+                        .font(ts(15.0, 500.0).leading(20.0))
                         .color(k.c.text_base)
                         .grow(1.0)
-                        .truncate()
+                        .reflow()
                         .a11y_hidden(),
                 )
                 .on_press_tx(f),
@@ -508,7 +531,7 @@ pub fn collection_title(s: &State, kind: &CollectionKind) -> String {
     match kind {
         CollectionKind::Favorites => crate::t!("library.favorites").into(),
         CollectionKind::Queue => crate::t!("library.up_next").into(),
-        CollectionKind::Finished => crate::t!("browse.route_finished").into(),
+        CollectionKind::RecentlyAdded => crate::t!("library.recently_added").into(),
         CollectionKind::InProgress => crate::t!("browse.route_in_progress").into(),
         CollectionKind::Series(name) => name.clone(),
         CollectionKind::Author(name) | CollectionKind::Narrator(name) => name.clone(),
@@ -538,9 +561,5 @@ pub fn subtle_badge(label: impl Into<String>, color: Color) -> El {
         .py(3.0)
         .radius(999.0)
         .fill(color.alpha(0.18))
-        .child(
-            text(label)
-                .font(TextStyle::new(11.5, 600.0).lh(14.0))
-                .color(color),
-        )
+        .child(text(label).font(ts(11.5, 600.0).leading(14.0)).color(color))
 }

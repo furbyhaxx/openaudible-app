@@ -1,10 +1,11 @@
-use hobel::{col, icon, row, text, Cursor, El, Icon, TextStyle};
+use hobel::{Cursor, El, Icon, col, icon, row, text};
 use hobel_kit::Kit;
 
 use super::{margins, viewport};
+use crate::State;
 use crate::model::{CollectionKind, Route};
 use crate::state::ActiveDialog;
-use crate::State;
+use crate::theme::{Leading, Reflow, ts};
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
     let pad = margins(width);
@@ -30,13 +31,13 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
                 )
                 .child(
                     text(crate::t!("library.new_list"))
-                        .font(TextStyle::new(14.0, 650.0).lh(18.0))
+                        .font(ts(14.0, 650.0).leading(18.0))
                         .color(k.c.text_base)
                         .a11y_hidden(),
                 )
                 .on_press(|s: &mut State| {
                     s.list_name_input = hobel::TextEdit::new("");
-                    s.active_dialog = Some(ActiveDialog::NewList);
+                    s.active_dialog = Some(ActiveDialog::NewList(Vec::new()));
                 }),
         ),
         2.0,
@@ -53,7 +54,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
         .child(list_tile_card(
             "list-favorites",
             crate::t!("library.favorites"),
-            crate::tp!("count.titles", s.favorites.len()),
+            s.member_summary(&s.favorites),
             &hobel_icons::HEART,
             None,
             k,
@@ -62,7 +63,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
         .child(list_tile_card(
             "list-queue",
             crate::t!("library.up_next"),
-            crate::tp!("count.titles", s.queue.len()),
+            s.member_summary(&s.queue),
             &hobel_icons::LIST_MUSIC,
             None,
             k,
@@ -155,7 +156,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
         rows = rows.child(list_tile_card(
             &format!("custom-list-{}", custom.id),
             &custom.name,
-            crate::tp!("count.titles", custom.book_ids.len()),
+            s.member_summary(&custom.book_ids),
             &hobel_icons::LIST,
             Some(trailing),
             k,
@@ -206,16 +207,16 @@ fn list_tile_card(
                         .gap(3.0)
                         .child(
                             text(title.to_string())
-                                .font(TextStyle::new(16.0, 650.0).lh(20.0))
+                                .font(ts(16.0, 650.0).leading(20.0))
                                 .color(k.c.text_base)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden(),
                         )
                         .child(
                             text(subtitle)
-                                .font(TextStyle::new(13.0, 450.0).lh(17.0))
+                                .font(ts(13.0, 450.0).leading(17.0))
                                 .color(k.c.text_muted)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden(),
                         ),
                 )

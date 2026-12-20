@@ -19,6 +19,8 @@ mod scan;
 mod sidecar;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod timeline;
 
 /// How audio files are divided into books.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -270,6 +272,40 @@ impl ScannedBook {
             return Some(uri.to_owned());
         }
         self.cover_uri.clone()
+    }
+
+    /// A key that changes whenever the book's artwork source changes: the external cover's
+    /// location, size and modification time, or for embedded art the audio files' sizes and
+    /// modification times. Use it to expire cached thumbnails and decoded covers. Reads file
+    /// metadata, so call it on a worker thread.
+    pub fn cover_revision(&self) -> u64 {
+        let mut hash = 0xcbf29ce484222325_u64;
+        let mut feed = |bytes: &[u8]| {
+            for &byte in bytes {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let external = self
+            .cover
+            .as_ref()
+            .map(|file| (file.size(), file.modified_ms()));
+        #[cfg(target_arch = "wasm32")]
+        let external: Option<(Option<u64>, Option<u64>)> = None;
+        if let Some((size, modified)) = external {
+            feed(b"external\0");
+            feed(self.cover_path.as_deref().unwrap_or_default().as_bytes());
+            feed(&size.unwrap_or(0).to_le_bytes());
+            feed(&modified.unwrap_or(0).to_le_bytes());
+        } else if self.has_embedded_cover {
+            feed(b"embedded\0");
+            for track in &self.tracks {
+                feed(track.path.as_bytes());
+                feed(&track.file_size.unwrap_or(0).to_le_bytes());
+                feed(&track.modified_ms.unwrap_or(0).to_le_bytes());
+            }
+        }
+        hash
     }
 
     /// An optional subtitle from the book's metadata.

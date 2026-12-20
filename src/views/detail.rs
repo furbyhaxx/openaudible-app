@@ -1,14 +1,18 @@
-use hobel::{col, el, icon, row, text, Align, Color, Cursor, El, GrowthSpec, TextStyle};
+use hobel::{Align, Color, Cursor, El, GrowthSpec, col, el, icon, row, text};
 use hobel_kit::{EmptyState, Kit};
 
 use super::glyphs;
 use super::{margins, viewport};
-use crate::model::{fmt_duration_short, fmt_hms, AppTab, Book, CollectionKind, Route};
-use crate::sources::SourceKind;
-use crate::state::ActiveDialog;
-use crate::state::download_manager::DownloadStatus;
-use crate::theme::{body, book_accent, cover_art, hairline, heading, numbers};
 use crate::State;
+use crate::model::{Book, CollectionKind, Route, fmt_duration_short, fmt_hms};
+use crate::sources::SourceKind;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::state::ActiveDialog;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::state::download_manager::DownloadStatus;
+use crate::theme::{
+    Leading, Reflow, body, book_accent, cover_art, glass, hairline, heading, numbers, ts,
+};
 
 pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_pad: f32) -> El {
     let Some(book) = s.book(id) else {
@@ -73,9 +77,9 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                 )
                 .child(
                     text(play_label)
-                        .font(TextStyle::new(16.0, 700.0).lh(20.0))
+                        .font(ts(16.0, 700.0).leading(20.0))
                         .color(play_fg)
-                        .truncate()
+                        .reflow()
                         .a11y_hidden(),
                 )
                 .on_press_tx(move |s: &mut State, tx| {
@@ -90,36 +94,26 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         2.0,
     );
 
+    let library_id = book.id.clone();
     let library_btn = outlined_action_pill(
         "detail-show-library",
         crate::t!("book.show_in_library"),
         Some(&hobel_icons::LIBRARY),
         k,
-        |s, _| {
-            s.select_tab(AppTab::Library);
-        },
+        move |s, _| s.show_in_library(&library_id),
     );
 
-    let menu_id = book.id.clone();
-    let more_btn = outlined_action_pill(
-        "detail-more-options",
-        crate::t!("book.more_options"),
-        None,
-        k,
-        move |s, _| {
-            s.active_dialog = Some(ActiveDialog::BookMenu(menu_id.clone()));
-        },
-    );
-
+    #[cfg(not(target_arch = "wasm32"))]
     let download_btn = download_pill(s, &book.id, k);
+    #[cfg(target_arch = "wasm32")]
+    let download_btn: Option<El> = None;
 
     let actions_stack = col()
         .w_full()
         .gap(10.0)
         .child(play_btn)
         .children(download_btn)
-        .child(library_btn)
-        .child(more_btn);
+        .child(library_btn);
 
     let mut sub_meta = Vec::new();
     sub_meta.push(crate::t!("book.audiobook").to_string());
@@ -149,11 +143,11 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
             .gap(6.0)
             .center_y()
             .radius(999.0)
-            .fill(k.c.layer_02.alpha(0.85))
+            .fill(glass(k.c.layer_02.alpha(0.85), k.c.layer_02))
             .child(icon(sym, 12.0).color(k.c.text_accent).a11y_hidden())
             .child(
                 text(label)
-                    .font(TextStyle::new(11.5, 600.0).lh(15.0))
+                    .font(ts(11.5, 600.0).leading(15.0))
                     .color(k.c.text_muted),
             )
     });
@@ -215,7 +209,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         if !book.series.is_empty() {
             info = info.child(
                 text(book.series.clone())
-                    .font(TextStyle::new(16.0, 500.0).lh(21.0))
+                    .font(ts(16.0, 500.0).leading(21.0))
                     .color(k.c.text_base.alpha(0.88))
                     .w_full()
                     .align(Align::Center)
@@ -225,7 +219,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         if !meta_line.is_empty() {
             info = info.child(
                 text(meta_line)
-                    .font(TextStyle::new(14.0, 450.0).lh(19.0))
+                    .font(ts(14.0, 450.0).leading(19.0))
                     .color(k.c.text_muted)
                     .w_full()
                     .wrap()
@@ -255,14 +249,14 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
         if !book.series.is_empty() {
             info = info.child(
                 text(book.series.clone())
-                    .font(TextStyle::new(17.0, 500.0).lh(22.0))
+                    .font(ts(17.0, 500.0).leading(22.0))
                     .color(k.c.text_base.alpha(0.88)),
             );
         }
         if !meta_line.is_empty() {
             info = info.child(
                 text(meta_line)
-                    .font(TextStyle::new(14.0, 450.0).lh(20.0))
+                    .font(ts(14.0, 450.0).leading(20.0))
                     .color(k.c.text_muted)
                     .wrap(),
             );
@@ -334,7 +328,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                             } else {
                                 crate::t!("book.show_more")
                             })
-                            .font(TextStyle::new(14.5, 700.0).lh(19.0))
+                            .font(ts(14.5, 700.0).leading(19.0))
                             .color(k.c.text_base)
                             .a11y_hidden(),
                         )
@@ -377,7 +371,7 @@ pub fn render(s: &State, id: &str, k: &Kit, width: f32, top_inset: f32, bottom_p
                             .cursor(Cursor::Pointer)
                             .child(
                                 text(g.clone())
-                                    .font(TextStyle::new(14.0, 650.0).lh(18.0))
+                                    .font(ts(14.0, 650.0).leading(18.0))
                                     .color(k.c.text_base)
                                     .a11y_hidden(),
                             )
@@ -449,41 +443,43 @@ fn credit(
         .gap(4.0)
         .child(
             text(label.to_string())
-                .font(TextStyle::new(11.5, 650.0).lh(15.0).tracking(0.6))
+                .font(ts(11.5, 650.0).leading(15.0).tracking(0.6))
                 .color(k.c.text_muted)
                 .a11y_hidden(),
         )
-        .child(k.focus_ring(
-            k.interactive(
-                row()
-                    .key(key)
-                    .w_full()
-                    .min_w(44.0)
-                    .min_h(24.0)
-                    .px(8.0)
-                    .py(2.0)
-                    .center()
-                    .radius(8.0)
-                    .hit_outset_sides(0.0, 10.0, 0.0, 10.0)
-                    .role("link")
-                    .label(name.to_string())
-                    .cursor(Cursor::Pointer)
-                    .child(
-                        text(name.to_string())
-                            .font(TextStyle::new(15.5, 650.0).lh(20.0))
-                            .color(color)
-                            .align(Align::Center)
-                            .w_full()
-                            .min_w(0.0)
-                            .wrap()
-                            .max_lines(3)
-                            .a11y_hidden(),
-                    )
-                    .on_press(open),
+        .child(
+            k.focus_ring(
+                k.interactive(
+                    row()
+                        .key(key)
+                        .w_full()
+                        .min_w(44.0)
+                        .min_h(24.0)
+                        .px(8.0)
+                        .py(2.0)
+                        .center()
+                        .radius(8.0)
+                        .hit_outset_sides(0.0, 10.0, 0.0, 10.0)
+                        .role("link")
+                        .label(name.to_string())
+                        .cursor(Cursor::Pointer)
+                        .child(
+                            text(name.to_string())
+                                .font(ts(15.5, 650.0).leading(20.0))
+                                .color(color)
+                                .align(Align::Center)
+                                .w_full()
+                                .min_w(0.0)
+                                .wrap()
+                                .max_lines(3)
+                                .a11y_hidden(),
+                        )
+                        .on_press(open),
+                ),
+                2.0,
+                -2.0,
             ),
-            2.0,
-            -2.0,
-        ))
+        )
 }
 
 fn outlined_action_pill(
@@ -510,9 +506,9 @@ fn outlined_action_pill(
                 .children(symbol.map(|sym| icon(sym, 18.0).color(k.c.text_base).a11y_hidden()))
                 .child(
                     text(label.to_string())
-                        .font(TextStyle::new(15.5, 700.0).lh(20.0))
+                        .font(ts(15.5, 700.0).leading(20.0))
                         .color(k.c.text_base)
-                        .truncate()
+                        .reflow()
                         .a11y_hidden(),
                 )
                 .on_press_tx(f),
@@ -555,8 +551,7 @@ pub(super) fn chapter_rows(book: &Book, k: &Kit, from_player: bool) -> El {
                 }
                 .expect("book");
                 let chapter = &book.chapters[i];
-                let active = s.is_loaded(&book.id)
-                    && s.player.chapter_index() == Some(i);
+                let active = s.is_loaded(&book.id) && s.player.chapter_index() == Some(i);
                 let id = target.clone();
                 let title = chapter.title.clone();
                 let position = chapter.start;
@@ -590,9 +585,9 @@ pub(super) fn chapter_rows(book: &Book, k: &Kit, from_player: bool) -> El {
                     .child(
                         text(title)
                             .font(if active {
-                                TextStyle::new(15.0, 650.0).lh(20.0)
+                                ts(15.0, 650.0).leading(20.0)
                             } else {
-                                TextStyle::new(15.0, 450.0).lh(20.0)
+                                ts(15.0, 450.0).leading(20.0)
                             })
                             .color(if active {
                                 k.c.text_base
@@ -601,7 +596,7 @@ pub(super) fn chapter_rows(book: &Book, k: &Kit, from_player: bool) -> El {
                             })
                             .grow(1.0)
                             .min_w(0.0)
-                            .truncate()
+                            .reflow()
                             .a11y_hidden(),
                     )
                     .children(active.then(|| {
@@ -647,6 +642,7 @@ fn fmt_hms_padded(seconds: f64) -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The book page's download button: start, progress (tap cancels), or done (tap opens the
 /// book menu, which removes it). `None` for books that are already on the device.
 fn download_pill(s: &State, id: &str, k: &Kit) -> Option<El> {

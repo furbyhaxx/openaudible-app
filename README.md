@@ -1,6 +1,6 @@
 # OpenAudible
 
-OpenAudible is a Hobel app for browsing and listening to your Audiobookshelf library on Linux, Android, and the web. You can try the interface without an account: choose **Use Demo Library** on the sign-in screen.
+OpenAudible is a Hobel app for browsing and listening to your Audiobookshelf library on Linux, Android, and the web. You can try the interface without an account: choose **Try Demo Library** on the sign-in screen.
 
 ```sh
 cargo run -- --scene home
@@ -8,15 +8,19 @@ cargo run -- --scene home
 
 Run `cargo run` to sign in to a server. Open a book to read its synopsis or jump to a chapter. Select the mini-player to change playback speed, set a sleep timer, or bookmark your place. With a keyboard, Space plays or pauses and the Left and Right arrows skip back and forward.
 
-On Android, you can pause and resume from the lock screen. The player advances to the next track while locked and shows Play when the book finishes and the queue is empty. Playback pauses when Android reports that wired or Bluetooth headphones or an external speaker disconnected. Press Play to resume.
+Use an audiobook library. Podcast playback and ebook reading are not supported yet. Demo playback uses a simulated clock, without audio. Choose **Leave demo** in Profile to return to your library.
 
-Tap **Download** on a book from an Audiobookshelf server to listen without internet. While a book streams, OpenAudible keeps the playing and the next track on the device (up to 1 GB); Profile › Downloads shows the space used and can clear it. A book that is both in a local folder and on a server shows once and plays from the local files.
+On Android, use the media notification to pause or resume. The app pauses when Android reports an audio route disconnect. Secure-lock playback and physical headset disconnects still need device verification.
+
+On Linux and Android, tap **Download** on a book from an Audiobookshelf server to listen without internet. While a book streams, OpenAudible keeps the playing and the next track on the device (up to 1 GB); Profile › Downloads shows the space used and can clear it. A book that is both in a local folder and on a server shows once and plays from the local files.
 
 For server books, OpenAudible checks your place when you return to the player and before playback. If another device changed it, choose **Continue** for its position or **Stay** for yours. The app saves your place when you leave or close it. Offline saves survive a restart and sync when you reconnect.
 
 Turn off **Profile › Progress sync › Sync listening progress** to keep positions and finished marks on this device. This also cancels pending uploads. You can still stream and download books.
 
-Long-press the app icon to resume the playing book or another book in progress. These shortcuts open `openaudible://play?book=<id>` links. On Android 12 and newer, **Wallpaper colors** under Profile › Appearance colors the app from your wallpaper.
+On Android, long-press the app icon for recent listening shortcuts. They use `openaudible://play?book=<id>` and only work for books available in the current library. On Android 12 and newer, **Wallpaper colors** under Profile › Appearance uses colors from your wallpaper.
+
+Use **Sign out** to forget a login while keeping the source and unsent positions. **Sign in again** reconnects that account. **Remove** also deletes the source’s saved progress and downloaded files. Bookmarks and lists are stored locally. Progress sync does not upload clip edits or report listening time.
 
 ## Build and run
 
@@ -26,7 +30,7 @@ Set up Git credentials for `git.viitrium.io` before the first build. If Cargo ca
 
 Run `bash scripts/owned-deps.sh --install` once per clone with Git that supports `git hook list` and GNU `timeout`. On `dev`, checkout, merge, history rewrites and pre-commit check owned HTTPS Git dependencies in `Cargo.lock` against upstream `dev` or the default branch. Run `bash scripts/owned-deps.sh` to check manually. Warnings never block Git. See `AGENTS.md` for the update and feature planning rules.
 
-For the web, use `hobel run -d web` to preview and `hobel build web` to bundle. Serve the bundle from the Audiobookshelf origin or use a reverse proxy that routes the UI and Audiobookshelf API through the same origin. Stock Audiobookshelf does not allow cross-origin login, and an HTTPS page cannot fetch a plain HTTP server other than browser-permitted local addresses.
+For the web, run `just web-bundle`. Serve `target/web` at the root of an HTTPS or localhost origin. Keep `oa-media-sw.js` next to `index.html` and proxy the Audiobookshelf API and login through the same origin. The service worker adds authentication to audio requests. If the browser blocks it, playback cannot start. Browser downloads and offline playback are unavailable.
 
 Preferences and bookmarks are stored locally. On Linux and Android, OpenAudible stores the sign-in token in the system credential store when available. On the web, sign in again after reloading.
 
@@ -40,13 +44,18 @@ cargo run -- --scene now-playing --size 390x844 --scale 1 --snap player.png
 
 Scenes: `demo`, `home`, `library`, `detail`, `now-playing`, `settings`. The live integration test uses `OPENAUDIBLE_TEST_SERVER`, `OPENAUDIBLE_TEST_USERNAME`, and `OPENAUDIBLE_TEST_PASSWORD`; without the password it skips the server request. For unattended development login, set `OPENAUDIBLE_AUTO_LOGIN=1` and pass the dev account password through `OPENAUDIBLE_PASSWORD`.
 
-### Real library for development
+### Disposable Audiobookshelf server
 
-On devsrv01, `scripts/dev-library.sh` starts the Audiobookshelf dev server on port 13378 over the kids library on stor01 (account `dev`, password `openaudible-dev`). With `ANDROID_SERIAL` set, it also copies six small books from that library to `/sdcard/Audiobooks` on the emulator.
+With Docker and FFmpeg available, run these commands from the checkout. The lab generates its own audio and users. Keep `session.env` private.
 
 ```sh
-ANDROID_SERIAL=emulator-5554 scripts/dev-library.sh
-OPENAUDIBLE_TEST_PASSWORD=openaudible-dev HOBEL_PAINT_KEEP_STRICT=1 cargo test
+bash scripts/qa-lab.sh up
+source "$(bash scripts/qa-lab.sh env-file)"
+OPENAUDIBLE_REQUIRE_LIVE=1 cargo test
+bash scripts/qa-lab.sh web target/web
+bash scripts/qa-lab.sh down "$OA_QA_RUN"
 ```
 
-In the app, add **Local Audiobook Folder** › **Browse Folder** › `Audiobooks`, then **Audiobookshelf Server** with `http://10.0.2.2:13378`. The same books exist in both sources, so each appears twice.
+Use `OPENAUDIBLE_TEST_LIBRARY` for a local directory and `OPENAUDIBLE_TEST_SERVER_LIBRARY` for the server library name. Local and server copies that match appear once. For example, six matching local titles plus 54 server titles give 54 rows.
+
+Debug builds only check for updates against a local fixture endpoint. Run `bash scripts/qa-lab.sh updates "$OA_QA_RUN_DIR/updates"` and set `OPENAUDIBLE_UPDATE_API_URL="$OPENAUDIBLE_UPDATE_API_URL_BASE/good/latest"` before launching. The generated packages are for download tests only. Release builds use GitHub. Android opens the installer only when you tap **Update**. On desktop, automatic mode applies a staged update on close.

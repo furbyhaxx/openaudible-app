@@ -1,12 +1,33 @@
-use hobel::{col, el, icon, row, text, Color, Cursor, El, Icon, TextStyle};
+use hobel::{Color, Cursor, El, Icon, col, el, icon, row, text};
 
 use super::glyphs;
 use hobel_kit::{Checkbox, Kit, SwipeAction, SwipeActionRow, SwipeActionState};
 
-use crate::model::{fmt_duration_short, fmt_remaining, Book};
-use crate::state::{ActiveDialog, RowAction};
-use crate::theme::cover_art;
 use crate::State;
+use crate::model::{Book, fmt_duration_short, fmt_remaining};
+use crate::state::{ActiveDialog, RowAction};
+use crate::theme::{Leading, Reflow, cover_art, ts};
+
+/// What a screen reader adds to a book's name: author, progress and download state.
+pub(super) fn book_description(s: &State, book: &Book) -> String {
+    let mut parts = Vec::with_capacity(3);
+    if !book.author.is_empty() {
+        parts.push(crate::tf!("book.by_author", "author" => book.author).to_string());
+    } else if !book.narrator.is_empty() {
+        parts.push(book.narrator.clone());
+    }
+    parts.push(if book.finished {
+        crate::t!("book.finished").to_string()
+    } else if book.in_progress() {
+        fmt_remaining((book.duration - book.position).max(0.0))
+    } else {
+        fmt_duration_short(book.duration)
+    });
+    if s.downloads.store.is_pinned(&book.id) && s.downloads.store.is_complete(&book.id) {
+        parts.push(crate::t!("download.downloaded").to_string());
+    }
+    parts.join(", ")
+}
 
 pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable: bool) -> El {
     let id = book.id.clone();
@@ -16,7 +37,7 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
 
     let progress_line = if book.finished {
         text(crate::t!("book.finished"))
-            .font(TextStyle::new(12.5, 500.0).lh(16.0))
+            .font(ts(12.5, 500.0).leading(16.0))
             .color(k.c.text_muted)
             .a11y_hidden()
     } else if book.in_progress() {
@@ -36,14 +57,14 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
             )
             .child(
                 text(rem)
-                    .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                    .font(ts(12.0, 500.0).leading(16.0))
                     .font_features([(*b"tnum", 1)])
                     .color(k.c.text_muted)
-                    .truncate(),
+                    .reflow(),
             )
     } else {
         text(fmt_duration_short(book.duration))
-            .font(TextStyle::new(12.5, 450.0).lh(16.0))
+            .font(ts(12.5, 450.0).leading(16.0))
             .font_features([(*b"tnum", 1)])
             .color(k.c.text_muted)
             .a11y_hidden()
@@ -87,6 +108,7 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
                 } else {
                     crate::tf!("book.open", "title" => book.title)
                 })
+                .description(book_description(s, book))
                 .cursor(Cursor::Pointer)
                 .child(cover_art(book, s.cover(&id), 64.0, k))
                 .child(
@@ -97,7 +119,7 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
                         .child(
                             text(book.title.clone())
                                 .w_full()
-                                .font(TextStyle::new(15.0, 650.0).lh(19.5))
+                                .font(ts(15.0, 650.0).leading(19.5))
                                 .color(k.c.text_base)
                                 .wrap()
                                 .max_lines(2)
@@ -106,9 +128,9 @@ pub fn audible_book_row(s: &State, book: &Book, k: &Kit, swipe: bool, selectable
                         .child(
                             text(author_line)
                                 .w_full()
-                                .font(TextStyle::new(13.0, 450.0).lh(17.0))
+                                .font(ts(13.0, 450.0).leading(17.0))
                                 .color(k.c.text_muted)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden(),
                         )
                         .child(progress_line),
@@ -311,16 +333,16 @@ pub fn nav_card_row(
                         .gap(2.0)
                         .child(
                             text(title)
-                                .font(TextStyle::new(15.5, 600.0).lh(20.0))
+                                .font(ts(15.5, 600.0).leading(20.0))
                                 .color(k.c.text_base)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden(),
                         )
                         .children(subtitle.map(|sub| {
                             text(sub)
-                                .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                                .font(ts(12.5, 450.0).leading(16.0))
                                 .color(k.c.text_muted)
-                                .truncate()
+                                .reflow()
                                 .a11y_hidden()
                         })),
                 )

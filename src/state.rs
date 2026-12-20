@@ -18,27 +18,30 @@ use crate::model::{
 use crate::player::PlaybackController;
 use crate::sources::{LocalProgress, ServerSourceConfig, SourceStatus};
 
+#[path = "state_browse.rs"]
+mod browse;
 #[path = "state_covers.rs"]
 mod covers;
+#[path = "state_downloads.rs"]
+pub mod download_manager;
 #[path = "state_library.rs"]
 mod library;
 #[path = "state_network.rs"]
 mod network;
-#[path = "state_progress.rs"]
-mod progress;
 #[path = "state_onboarding.rs"]
 mod onboarding;
+#[path = "state_progress.rs"]
+mod progress;
+#[path = "state_shortcuts.rs"]
+pub mod shortcuts;
 #[path = "state_sources.rs"]
 mod sources;
 #[path = "state_storage.rs"]
 mod storage;
 #[path = "state_updater.rs"]
 mod updater;
-#[path = "state_downloads.rs"]
-pub mod download_manager;
-#[path = "state_shortcuts.rs"]
-pub mod shortcuts;
 
+pub use browse::{BrowseState, SearchLimit};
 pub use onboarding::{OnboardingState, OnboardingStep};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -76,9 +79,10 @@ pub enum PlayerPanel {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActiveDialog {
     Sort,
+    Filter,
     BookMenu(String),
     AddToList(Vec<String>),
-    NewList,
+    NewList(Vec<String>),
     RenameList(String),
 }
 
@@ -100,6 +104,7 @@ pub struct State {
     pub refresh: PullToRefreshState,
     pub books: Arc<Vec<Book>>,
     pub search: TextEdit,
+    pub browse: BrowseState,
     pub filter: BookFilter,
     pub sort_by: SortBy,
     pub library_subtab: LibrarySubTab,
@@ -113,6 +118,8 @@ pub struct State {
     pub select_mode: bool,
     pub selected_books: HashSet<String>,
     pub queue: Vec<String>,
+    queue_start: Option<(String, Option<f64>)>,
+    before_demo: Option<Box<storage::Settings>>,
     pub favorites: Vec<String>,
     pub custom_lists: Vec<CustomList>,
     pub stats: ListeningStats,
@@ -130,6 +137,10 @@ pub struct State {
     pub car_notice_open: bool,
     pub detail_desc_expanded: bool,
     pub clip_toast_until: f64,
+    pub clip_editing: Option<String>,
+    pub last_clip_id: Option<String>,
+    pub(crate) list_undo: Option<library::ListUndo>,
+    next_item_id: u64,
     car_keep_awake: bool,
     pub audio_routes: Vec<AudioRouteDevice>,
     pub audio_routes_loading: bool,
@@ -170,13 +181,17 @@ pub struct State {
     cover_wake: Option<Waker>,
     detail_cache: HashMap<String, Book>,
     detail_order: VecDeque<String>,
+    source_requests: HashMap<String, u64>,
+    source_sequence: u64,
+    pub credential_errors: HashSet<String>,
     connection_seq: u64,
     detail_seq: u64,
     play_seq: u64,
     toast_seq: u64,
     toast_due: f64,
     listen_accum_secs: f64,
-    last_listen_clock: Option<f64>,
+    /// Wall clock and playback position at the last listening-time sample.
+    last_listen_clock: Option<(f64, f64)>,
     demo_scene: bool,
     storage: storage::Storage,
     progress: progress::ProgressSync,
@@ -185,6 +200,8 @@ pub struct State {
     shortcuts_dirty: bool,
     published_shortcuts: Vec<(String, String)>,
     shown_position: (u64, u64),
+    /// Minutes the sleep timer showed last, so its chip repaints as they pass.
+    shown_timer_minutes: Option<u64>,
     share_fallback: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
@@ -206,6 +223,7 @@ impl Default for State {
             refresh: PullToRefreshState::default(),
             books: Arc::default(),
             search: TextEdit::new(""),
+            browse: BrowseState::default(),
             filter: BookFilter::All,
             sort_by: SortBy::RecentActivity,
             library_subtab: LibrarySubTab::Listen,
@@ -219,6 +237,8 @@ impl Default for State {
             select_mode: false,
             selected_books: HashSet::new(),
             queue: Vec::new(),
+            queue_start: None,
+            before_demo: None,
             favorites: Vec::new(),
             custom_lists: Vec::new(),
             stats: ListeningStats::default(),
@@ -236,6 +256,10 @@ impl Default for State {
             car_notice_open: false,
             detail_desc_expanded: false,
             clip_toast_until: 0.0,
+            clip_editing: None,
+            last_clip_id: None,
+            list_undo: None,
+            next_item_id: 0,
             car_keep_awake: false,
             audio_routes: Vec::new(),
             audio_routes_loading: false,
@@ -273,6 +297,9 @@ impl Default for State {
             cover_wake: None,
             detail_cache: HashMap::new(),
             detail_order: VecDeque::new(),
+            source_requests: HashMap::new(),
+            source_sequence: 0,
+            credential_errors: HashSet::new(),
             connection_seq: 0,
             detail_seq: 0,
             play_seq: 0,
@@ -288,6 +315,7 @@ impl Default for State {
             shortcuts_dirty: true,
             published_shortcuts: Vec::new(),
             shown_position: (0, 0),
+            shown_timer_minutes: None,
             share_fallback: Default::default(),
         }
     }
@@ -304,7 +332,10 @@ impl State {
     }
 
     pub fn on_visibility(&mut self, visible: bool) {
+        // A hidden app may have played on without a poll: take the audible position first.
+        self.player.sync_clock();
         if visible {
+            self.update_book_position();
             self.check_current_position();
         } else {
             self.flush_storage();
@@ -379,6 +410,14 @@ impl State {
     }
 
     pub fn use_demo(&mut self) {
+        if self.demo_mode {
+            return;
+        }
+        self.before_demo = Some(Box::new(self.snapshot_settings()));
+        self.queue.clear();
+        self.favorites.clear();
+        self.custom_lists.clear();
+        self.stats = ListeningStats::default();
         self.reset_library();
         self.demo_mode = true;
         self.onboarding.open = false;
@@ -388,12 +427,14 @@ impl State {
         self.bookmarks = if self.storage.demo_bookmarks.is_empty() {
             vec![
                 Bookmark {
+                    id: "demo-clip-1".into(),
                     library_item_id: "lantern".into(),
                     time: 2910.0,
                     title: "Brass lantern clue".into(),
                     note: "Letter found inside the lighthouse keeper's locker.".into(),
                 },
                 Bookmark {
+                    id: "demo-clip-2".into(),
                     library_item_id: "lantern".into(),
                     time: 7420.0,
                     title: "Storm warning".into(),
@@ -436,11 +477,16 @@ impl State {
     pub fn select_tab(&mut self, tab: AppTab) {
         self.select_mode = false;
         self.selected_books.clear();
+        self.browse.highlight = None;
         self.nav.select_or_pop_to_root(tab);
     }
 
     pub fn open_book(&mut self, id: String, tx: &mut Tx) {
         self.active_dialog = None;
+        if self.already_showing(&id) {
+            return;
+        }
+        self.browse.highlight = None;
         self.detail_desc_expanded = false;
         self.nav.push(Route::BookDetail(id.clone()));
         self.request_detail(id, tx);
@@ -448,17 +494,21 @@ impl State {
 
     pub fn open_route(&mut self, route: Route) {
         self.active_dialog = None;
+        self.select_mode = false;
+        self.selected_books.clear();
         self.nav.push(route);
     }
 
     pub fn open_author(&mut self, author: String) {
         self.active_dialog = None;
-        self.nav.push(Route::Collection(CollectionKind::Author(author)));
+        self.nav
+            .push(Route::Collection(CollectionKind::Author(author)));
     }
 
     pub fn open_narrator(&mut self, narrator: String) {
         self.active_dialog = None;
-        self.nav.push(Route::Collection(CollectionKind::Narrator(narrator)));
+        self.nav
+            .push(Route::Collection(CollectionKind::Narrator(narrator)));
     }
 
     pub(crate) fn rebuild_book_index(&mut self) {
@@ -467,6 +517,9 @@ impl State {
         self.book_index.reserve(self.books.len());
         for (i, book) in self.books.iter().enumerate() {
             self.book_index.insert(book.id.clone(), i);
+            if let Some(copy) = self.server_copies.get(&book.id) {
+                self.book_index.insert(copy.id.clone(), i);
+            }
         }
     }
 
@@ -512,9 +565,7 @@ impl State {
             let was_empty = demand.is_empty();
             if demand.len() < 32 && !demand.iter().any(|existing| existing == id) {
                 demand.push(id.to_owned());
-                if was_empty
-                    && let Some(wake) = &self.cover_wake
-                {
+                if was_empty && let Some(wake) = &self.cover_wake {
                     wake();
                 }
             }
@@ -591,7 +642,7 @@ impl State {
             }
             PlayerPanel::Sleep => {
                 self.panel_sheet
-                    .open_with(SheetDetent::Fraction(0.68), &[0.68]);
+                    .open_with(SheetDetent::Fraction(0.9), &[0.9]);
             }
             PlayerPanel::Overflow | PlayerPanel::AudioOutput => {
                 self.panel_sheet
@@ -604,6 +655,7 @@ impl State {
     }
 
     pub fn toggle_play(&mut self, tx: &mut Tx) {
+        self.cancel_play_request();
         if self.player.error.is_some()
             && let Some(id) = self.player.book().map(|book| book.id.clone())
         {
@@ -620,6 +672,7 @@ impl State {
     }
 
     pub fn resume_playback(&mut self, tx: &mut Tx) {
+        self.cancel_play_request();
         if let Some(book) = self.player.book()
             && self.check_before_play(&book.id.clone(), None)
         {
@@ -631,7 +684,7 @@ impl State {
     fn resume_checked(&mut self, tx: &mut Tx) {
         self.player.play(tx.clock());
         if self.player.is_playing() {
-            self.last_listen_clock = Some(tx.clock());
+            self.last_listen_clock = Some((tx.clock(), self.player.position()));
             self.stats.sessions = self.stats.sessions.saturating_add(1);
             if self.stats.streak_days == 0 {
                 self.stats.streak_days = 1;
@@ -646,7 +699,13 @@ impl State {
     /// control took arrive here, and only without modifiers.
     pub fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
-        if mods.shift || mods.ctrl || mods.alt || mods.cmd || mods.logo || self.player.book().is_none() {
+        if mods.shift
+            || mods.ctrl
+            || mods.alt
+            || mods.cmd
+            || mods.logo
+            || self.player.book().is_none()
+        {
             return false;
         }
         match &event.key {
@@ -679,15 +738,36 @@ impl State {
     pub fn playback_changed(&mut self, tx: &mut Tx) {
         self.update_book_position();
         self.sync_progress(tx.clock(), true);
+        self.attach_active_artwork();
+        self.commit_queue_start(tx);
         self.shortcuts_dirty = true;
+        #[cfg(not(target_arch = "wasm32"))]
         self.cache_around_playback();
-        if let Some(due) = self.player.next_wake(tx.clock()) {
+        if let Some(due) = self.player.next_wake(tx.clock(), tx.window_visible()) {
             tx.wake_at(due);
+        }
+    }
+
+    /// Hands the active book the cover the library already holds, whichever source started
+    /// it. A cover that arrives later reaches the player through `store_cover`.
+    fn attach_active_artwork(&mut self) {
+        let Some(id) = self.player.missing_artwork().map(str::to_owned) else {
+            return;
+        };
+        let key = self.library_id(&id).to_owned();
+        let index = self
+            .cover_index
+            .get(&id)
+            .or_else(|| self.cover_index.get(&key));
+        if let Some(&(_, _, ref bytes)) = index.and_then(|&index| self.covers.get(index)) {
+            let bytes = bytes.clone();
+            self.player.set_artwork(&id, &bytes);
         }
     }
 
     pub fn toast(&mut self, title: impl Into<String>, tx: &mut Tx) {
         self.toast_seq += 1;
+        self.list_undo = None;
         self.toast_msg = Some((self.toast_seq, title.into()));
         self.toast_due = tx.clock() + 3.0;
         tx.wake_at(self.toast_due);
@@ -706,8 +786,10 @@ impl State {
             None => {}
         }
         let mut changed = self.poll_playback(now, tx);
+        self.poll_progress(now);
         if self.toast_msg.is_some() && now >= self.toast_due {
             self.toast_msg = None;
+            self.list_undo = None;
             changed = true;
         }
         if self.clip_toast_until > 0.0 && now >= self.clip_toast_until {
@@ -720,6 +802,10 @@ impl State {
         if self.poll_pending_link(tx) {
             changed = true;
         }
+        if self.poll_search(now, tx) {
+            changed = true;
+        }
+        self.poll_reveal(tx);
         self.sync_shortcuts();
         self.flush_cover_demand();
         changed || action_changed
@@ -748,7 +834,9 @@ impl State {
         let was_playing = self.player.is_playing();
         let had_error = self.player.error.is_some();
         let tick = self.player.poll_tick(now);
-        if !was_playing && self.player.is_playing()
+        self.commit_queue_start(tx);
+        if !was_playing
+            && self.player.is_playing()
             && let Some(id) = self.player.book().map(|book| book.id.clone())
             && self.check_before_play(&id, None)
         {
@@ -756,9 +844,7 @@ impl State {
             return true;
         }
         let mut changed = tick.status;
-        if !had_error
-            && let Some(err) = self.player.error.clone()
-        {
+        if !had_error && let Some(err) = self.player.error.clone() {
             self.toast(err, tx);
             changed = true;
         }
@@ -766,9 +852,12 @@ impl State {
             self.verify_failed_track(track);
         }
         if self.player.is_playing() {
-            if let Some(last) = self.last_listen_clock {
-                let dt = (now - last).clamp(0.0, 5.0);
-                self.listen_accum_secs += dt;
+            if let Some((last_clock, last_position)) = self.last_listen_clock {
+                self.listen_accum_secs += crate::player::listened_secs(
+                    now - last_clock,
+                    self.player.position() - last_position,
+                    self.player.rate,
+                );
                 if self.listen_accum_secs >= 60.0 {
                     let mins = (self.listen_accum_secs / 60.0).floor() as u64;
                     self.listen_accum_secs -= mins as f64 * 60.0;
@@ -780,7 +869,7 @@ impl State {
                     changed = true;
                 }
             }
-            self.last_listen_clock = Some(now);
+            self.last_listen_clock = Some((now, self.player.position()));
         } else {
             self.last_listen_clock = None;
         }
@@ -790,9 +879,10 @@ impl State {
             }
             self.sync_progress(now, was_playing && !self.player.is_playing());
             if was_playing && !tick.slept && self.player.just_finished() {
-                if let Some(next_id) = self.pop_next_queued() {
-                    self.play_book(&next_id, None, tx);
-                    self.toast(crate::t!("toast.playing_next"), tx);
+                if let Some(next_id) = self.queue.first().cloned()
+                    && self.book(&next_id).is_some()
+                {
+                    self.play_queued(&next_id, true, tx);
                     changed = true;
                 }
             }
@@ -802,8 +892,17 @@ impl State {
                 changed = true;
             }
         }
+        let timer_minutes = self
+            .player
+            .sleep_timer_remaining()
+            .map(|left| (left / 60.0).ceil() as u64);
+        if timer_minutes != self.shown_timer_minutes {
+            self.shown_timer_minutes = timer_minutes;
+            changed = true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.cache_around_playback();
-        if let Some(due) = self.player.next_wake(now) {
+        if let Some(due) = self.player.next_wake(now, tx.window_visible()) {
             tx.wake_at(due);
         }
         changed
@@ -816,11 +915,16 @@ impl State {
             return;
         };
         let id = self.library_id(&book.id).to_owned();
+        let (played, source) = (book.id.clone(), book.source_id.clone());
         let position = self.player.position();
         let reached = crate::model::reached_end(position, book.duration);
+        self.write_through_position(&played, &source, position, reached);
         if let Some(&idx) = self.book_index.get(&id)
             && let Some(book) = Arc::make_mut(&mut self.books).get_mut(idx)
         {
+            if (book.position - position).abs() >= 0.5 {
+                book.last_listened_at = crate::model::now_ms();
+            }
             book.position = position;
             book.finished |= reached;
         }
@@ -840,19 +944,43 @@ impl State {
 
     /// Whether the player holds this book or, for a local book, its server copy.
     pub fn is_loaded(&self, id: &str) -> bool {
-        self.player.book().is_some_and(|book| {
-            book.id == id || self.server_copies.get(id).is_some_and(|copy| copy.id == book.id)
-        })
+        self.player
+            .book()
+            .is_some_and(|book| self.library_id(&book.id) == self.library_id(id))
     }
 
     /// Whether the library shows this book as finished.
     pub(crate) fn is_finished(&self, id: &str) -> bool {
-        self.book(self.library_id(id)).is_some_and(|book| book.finished)
+        self.book(self.library_id(id))
+            .is_some_and(|book| book.finished)
+    }
+
+    pub fn leave_demo(&mut self) {
+        if !self.demo_mode {
+            return;
+        }
+        self.reset_library();
+        self.demo_mode = false;
+        self.last_listen_clock = None;
+        self.listen_accum_secs = 0.0;
+        if let Some(saved) = self.before_demo.take() {
+            self.queue = saved.queue;
+            self.favorites = saved.favorites;
+            self.custom_lists = saved.custom_lists;
+            self.stats = saved.stats;
+            self.bookmarks = saved.local_bookmarks;
+        }
+        self.rebuild_merged_catalog();
+        if !self.has_configured_sources() {
+            self.open_onboarding_welcome();
+        }
     }
 
     fn reset_library(&mut self) {
+        self.queue_start = None;
         self.server_copies.clear();
         self.connection_seq += 1;
+        self.source_requests.clear();
         self.detail_seq += 1;
         self.play_seq += 1;
         self.pending_link = None;
@@ -872,6 +1000,7 @@ impl State {
         self.detail_loading = None;
         self.play_loading = None;
         self.search = TextEdit::new("");
+        self.browse = BrowseState::default();
         self.filter = BookFilter::All;
         self.source_filter = None;
         self.select_mode = false;
@@ -881,6 +1010,9 @@ impl State {
         self.panel_sheet.close();
         self.sheet.close();
         self.clip_toast_until = 0.0;
+        self.clip_editing = None;
+        self.last_clip_id = None;
+        self.list_undo = None;
         self.car_notice_open = false;
         self.detail_desc_expanded = false;
         self.refresh.complete();

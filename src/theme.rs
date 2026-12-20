@@ -1,29 +1,235 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use hobel::{
-    col, el, icon, oklch, row, rule, text, Color, Cx, El, Pixels, Shadow, SurfaceFit, TextStyle,
+    Color, Cx, El, Pixels, Shadow, SurfaceFit, TextStyle, col, el, icon, oklch, row, rule, text,
 };
 use hobel_kit::Kit;
 
-use crate::model::Book;
 use crate::State;
+use crate::model::Book;
+use crate::state::ThemeMode;
 
 const MAX_TINT_CACHE: usize = 24;
 
 thread_local! {
     static COVER_HUE_CACHE: RefCell<VecDeque<((u64, u64), Option<f32>)>> =
         const { RefCell::new(VecDeque::new()) };
+    static SOLID_SURFACES: Cell<bool> = const { Cell::new(false) };
+    static TEXT_SCALE: Cell<f32> = const { Cell::new(1.0) };
 }
 
 fn rgb(value: &str) -> Color {
     hobel::color::hex(value).expect("design color")
 }
 
+/// The platform text size as a type scale: finite, within what the layouts are tested for,
+/// and exactly `1.0` at the default size.
+pub fn text_scale(platform: f32) -> f32 {
+    if !platform.is_finite() {
+        return 1.0;
+    }
+    let scale = (platform.clamp(0.85, 2.0) * 100.0).round() / 100.0;
+    if (scale - 1.0).abs() < 0.005 {
+        1.0
+    } else {
+        scale
+    }
+}
+
+/// How much the platform text size grows a style of `size` points: fully up to 16, and from 28
+/// on no more than 1.3 times, as Android's nonlinear font scaling does, so large titles stay on
+/// screen at the largest setting.
+fn size_factor(size: f32, scale: f32) -> f32 {
+    let cap = scale.min(1.3);
+    scale + (cap - scale) * ((size - 16.0) / 12.0).clamp(0.0, 1.0)
+}
+
+/// Text style at the platform text size. Every text size in the app comes from here, so the
+/// whole interface follows the system setting.
+#[allow(clippy::disallowed_methods)]
+pub fn ts(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size * size_factor(size, TEXT_SCALE.get()), weight)
+}
+
+/// One line cut with an ellipsis at the normal text size; up to three wrapped lines once the
+/// platform text size is enlarged, so the words stay readable.
+pub trait Reflow {
+    fn reflow(self) -> Self;
+}
+
+impl Reflow for El {
+    fn reflow(self) -> Self {
+        if TEXT_SCALE.get() > 1.0 {
+            self.wrap().max_lines(3)
+        } else {
+            self.truncate()
+        }
+    }
+}
+
+/// A hobel-kit text style at the platform text size.
+fn scaled(mut style: TextStyle) -> TextStyle {
+    let factor = size_factor(style.size, TEXT_SCALE.get());
+    style.size *= factor;
+    style.line_height *= factor;
+    style
+}
+
+/// Line height that grows with the platform text size.
+pub trait Leading {
+    fn leading(self, points: f32) -> Self;
+}
+
+impl Leading for TextStyle {
+    #[allow(clippy::disallowed_methods)]
+    fn leading(self, points: f32) -> Self {
+        self.lh(points * size_factor(points / 1.25, TEXT_SCALE.get()))
+    }
+}
+
+/// WCAG contrast ratio between two opaque colors.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance(), b.luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn worst_contrast(color: Color, grounds: &[Color]) -> f32 {
+    grounds.iter().fold(f32::MAX, |worst, ground| {
+        worst.min(contrast(color, *ground))
+    })
+}
+
+/// `color` moved along lightness, keeping its hue, until it reaches `min` against every ground.
+fn legible(color: Color, grounds: &[Color], min: f32) -> Color {
+    if worst_contrast(color, grounds) >= min {
+        return color;
+    }
+    let mean = grounds.iter().map(|g| g.luminance()).sum::<f32>() / grounds.len() as f32;
+    let lighten = mean < 0.179;
+    let [l, a, b, alpha] = color.to_oklab();
+    let mut best = color;
+    for step in 1..=100 {
+        let shift = step as f32 * 0.01;
+        let l = if lighten { l + shift } else { l - shift }.clamp(0.0, 1.0);
+        best = Color::from_oklab([l, a, b, alpha]);
+        if worst_contrast(best, grounds) >= min {
+            break;
+        }
+    }
+    best
+}
+
+/// Text or icon color for a filled surface: keeps `color` when it reads, else the better of
+/// white and black.
+fn on_fill(color: Color, fill: Color, min: f32) -> Color {
+    if contrast(color, fill) >= min {
+        return color;
+    }
+    if contrast(Color::WHITE, fill) >= contrast(Color::BLACK, fill) {
+        Color::WHITE
+    } else {
+        Color::BLACK
+    }
+}
+
+/// Raises every text, icon, edge and fill pair of the palette to the contrast WCAG asks for
+/// (4.5:1 text, 3:1 essential graphics; 7:1 and 4.5:1 when the system asks for more contrast;
+/// the accent fill stays at 3:1 so its label can reach 7:1).
+fn ensure_contrast(k: &mut Kit, increased: bool) {
+    let (text, graphic) = if increased { (7.0, 4.5) } else { (4.5, 3.0) };
+    let c = &mut k.c;
+    let grounds = [c.bg_base, c.layer_01, c.layer_02];
+    for color in [
+        &mut c.text_muted,
+        &mut c.text_weak,
+        &mut c.text_faint,
+        &mut c.text_accent,
+    ] {
+        *color = legible(*color, &grounds, text);
+    }
+    for color in [
+        &mut c.icon_muted,
+        &mut c.icon_faint,
+        &mut c.icon_weaker,
+        &mut c.icon_accent,
+        &mut c.border_strong,
+        &mut c.border_focus,
+        &mut c.std_border,
+    ] {
+        *color = legible(*color, &grounds, graphic);
+    }
+    // The accent fill stands 3:1 off the page and moves away from its label until that reads.
+    c.bg_accent = legible(c.bg_accent, &grounds, 3.0);
+    for label in [c.submit_fg, Color::WHITE, Color::BLACK] {
+        let fill = legible(c.bg_accent, &[label], text);
+        if worst_contrast(fill, &grounds) >= 3.0 && contrast(label, fill) >= text {
+            c.bg_accent = fill;
+            c.submit_fg = label;
+            c.submit_icon = label;
+            c.text_contrast = label;
+            c.icon_contrast = label;
+            break;
+        }
+    }
+    c.bg_contrast = c.bg_accent;
+    c.bg_icon_button_contrast = c.bg_accent;
+    c.knob = c.bg_accent;
+    c.text_contrast = on_fill(c.text_contrast, c.bg_contrast, text);
+    c.icon_contrast = on_fill(c.icon_contrast, c.bg_icon_button_contrast, text);
+    c.submit_fg = on_fill(c.submit_fg, c.bg_accent, text);
+    c.submit_icon = on_fill(c.submit_icon, c.bg_accent, text);
+}
+
+/// Whether translucent gradients and tints must give way to opaque semantic surfaces.
+fn solid_surfaces() -> bool {
+    SOLID_SURFACES.get()
+}
+
+/// The native window scheme for a theme choice.
+pub fn window_scheme(mode: ThemeMode) -> hobel::ColorScheme {
+    match mode {
+        ThemeMode::System => hobel::ColorScheme::System,
+        ThemeMode::Dark => hobel::ColorScheme::Dark,
+        ThemeMode::Light => hobel::ColorScheme::Light,
+    }
+}
+
+/// `translucent` over art, or the opaque `solid` when the system asks for reduced transparency
+/// or more contrast.
+pub fn glass(translucent: Color, solid: Color) -> Color {
+    if solid_surfaces() { solid } else { translucent }
+}
+
+/// Ground for the status and navigation bar insets when the system draws their icons for a
+/// theme other than the app's: the icons follow the system theme, so the insets take the ground
+/// those icons were drawn for. None when icons and app agree or the platform has no such bars.
+pub fn system_bar_ground(has_bars: bool, system_dark: bool, app_dark: bool) -> Option<Color> {
+    (has_bars && system_dark != app_dark)
+        .then(|| rgb(if system_dark { "#070D14" } else { "#F5F7FA" }))
+}
+
+/// Covers the top and bottom system-bar insets of `content` with `ground`.
+pub fn guard_system_bars(content: El, [top, _, bottom, _]: [f32; 4], ground: Option<Color>) -> El {
+    let Some(ground) = ground else { return content };
+    let band = |key: &'static str, height: f32| row().key(key).h(height).fill(ground).a11y_hidden();
+    col()
+        .key("system-bar-guard")
+        .w_full()
+        .h_full()
+        .child(content)
+        .child(band("system-bar-top", top).pin(Some(0.0), Some(0.0), Some(0.0), None))
+        .child(band("system-bar-bottom", bottom).pin(Some(0.0), None, Some(0.0), Some(0.0)))
+}
+
 pub fn kit(s: &State, cx: &Cx<State>) -> Kit {
     let dark = s.theme_mode.dark(cx.env().system_dark);
-    let system = cx.system_contrast().is_some()
-        || (s.wallpaper_colors && cx.dynamic_palette_for_appearance(dark).is_some());
+    let forced = cx.system_contrast().is_some();
+    let increased = cx.system_increased_contrast();
+    SOLID_SURFACES.set(forced || increased || cx.system_reduced_transparency());
+    TEXT_SCALE.set(text_scale(cx.system_text_scale()));
+    let system =
+        forced || (s.wallpaper_colors && cx.dynamic_palette_for_appearance(dark).is_some());
     let mut k = if system {
         let mut k = Kit::dynamic_for_cx(dark, cx);
         k.c.border_active = k.c.text_accent;
@@ -31,12 +237,25 @@ pub fn kit(s: &State, cx: &Cx<State>) -> Kit {
     } else {
         brand_kit(dark, cx)
     };
-    k.ty.body = TextStyle::new(15.0, 400.0).lh(22.0);
-    k.ty.body_medium = TextStyle::new(15.0, 600.0).lh(22.0);
-    k.ty.ui = TextStyle::new(14.0, 400.0).lh(20.0);
-    k.ty.ui_medium = TextStyle::new(14.0, 600.0).lh(20.0);
-    k.ty.small = TextStyle::new(12.0, 400.0).lh(16.0);
-    k.ty.small_medium = TextStyle::new(12.0, 600.0).lh(16.0);
+    if !forced {
+        ensure_contrast(&mut k, increased);
+    }
+    k.ty.body = ts(15.0, 400.0).leading(22.0);
+    k.ty.body_medium = ts(15.0, 600.0).leading(22.0);
+    k.ty.ui = ts(14.0, 400.0).leading(20.0);
+    k.ty.ui_medium = ts(14.0, 600.0).leading(20.0);
+    k.ty.small = ts(12.0, 400.0).leading(16.0);
+    k.ty.small_medium = ts(12.0, 600.0).leading(16.0);
+    for style in [
+        &mut k.ty.ui_compact,
+        &mut k.ty.text_small,
+        &mut k.ty.text_small_medium,
+        &mut k.ty.text_xsmall,
+        &mut k.ty.text_xsmall_medium,
+        &mut k.ty.mono,
+    ] {
+        *style = scaled(*style);
+    }
     k.radius.lg = 14.0;
     k.radius.xl = 18.0;
     k
@@ -47,17 +266,29 @@ fn brand_kit(dark: bool, cx: &Cx<State>) -> Kit {
     let mut k = Kit::for_cx(dark, cx);
     let colors = if dark {
         [
-            "#070D14", "#0F1A26", "#172536", "#213247", "#F5F8FB", "#96A8BC", "#63768C", "#F7991C",
-            "#FFA933", "#233447", "#354B63", "#070D14",
+            "#070D14", "#0F1A26", "#172536", "#213247", "#F5F8FB", "#96A8BC", "#7F92A8", "#F7991C",
+            "#FFA933", "#233447", "#6C7F95", "#070D14",
         ]
     } else {
         [
-            "#F5F7FA", "#FFFFFF", "#EAEFF5", "#DCE4EE", "#0E1724", "#556477", "#7D8C9F", "#E07B00",
-            "#B95F00", "#D7DFE9", "#B9C6D6", "#FFFFFF",
+            "#F5F7FA", "#FFFFFF", "#EAEFF5", "#DCE4EE", "#0E1724", "#556477", "#5E6E82", "#D46E00",
+            "#954B00", "#D7DFE9", "#728295", "#0E1724",
         ]
     };
-    let [base, layer, raised, selected, ink, muted, faint, accent, accent_ink, border, strong, on_accent] =
-        colors.map(rgb);
+    let [
+        base,
+        layer,
+        raised,
+        selected,
+        ink,
+        muted,
+        faint,
+        accent,
+        accent_ink,
+        border,
+        strong,
+        on_accent,
+    ] = colors.map(rgb);
     let c = &mut k.c;
     c.page = base;
     c.bg_base = base;
@@ -100,7 +331,7 @@ fn brand_kit(dark: bool, cx: &Cx<State>) -> Kit {
     c.text_strong = ink;
     c.text_weak = muted;
     c.icon_weaker = faint;
-    c.std_border = border;
+    c.std_border = strong;
     c.std_text = ink;
     c.std_icon = muted;
     c.std_icon_strong = ink;
@@ -110,11 +341,7 @@ fn brand_kit(dark: bool, cx: &Cx<State>) -> Kit {
 pub fn heading(value: impl Into<String>, size: f32, k: &Kit) -> El {
     let tracking = if size >= 22.0 { -0.35 } else { -0.15 };
     text(value)
-        .font(
-            TextStyle::new(size, 700.0)
-                .lh(size + 5.0)
-                .tracking(tracking),
-        )
+        .font(ts(size, 700.0).leading(size + 5.0).tracking(tracking))
         .color(k.c.text_base)
         .role("heading")
         .wrap()
@@ -126,13 +353,13 @@ pub fn body(value: impl Into<String>, k: &Kit) -> El {
 
 pub fn eyebrow(value: impl Into<String>, k: &Kit) -> El {
     text(value)
-        .font(TextStyle::new(11.0, 650.0).lh(15.0).tracking(0.6))
+        .font(ts(11.0, 650.0).leading(15.0).tracking(0.6))
         .color(k.c.text_accent)
 }
 
 pub fn numbers(value: impl Into<String>, color: Color, size: f32) -> El {
     text(value)
-        .font(TextStyle::new(size, 500.0).lh(size + 4.0))
+        .font(ts(size, 500.0).leading(size + 4.0))
         .font_features([(*b"tnum", 1)])
         .color(color)
 }
@@ -262,33 +489,54 @@ pub fn book_hue(book: &Book, pixels: Option<&Pixels>) -> f32 {
         .unwrap_or_else(|| deterministic_hue(book))
 }
 
+/// A cover-tinted ground that keeps the faintest text readable.
+fn art_ground(tint: Color, k: &Kit) -> Color {
+    legible(tint, &[k.c.text_faint], 4.5)
+}
+
 /// Atmospheric top-to-bottom gradient pair for Book Detail hero and Continue Listening cards.
+/// Plain surfaces when the system asks for solid or high-contrast rendering.
 pub fn book_accent(book: &Book, pixels: Option<&Pixels>, k: &Kit) -> (Color, Color) {
+    if solid_surfaces() {
+        return (k.c.bg_base, k.c.bg_base);
+    }
     let hue = book_hue(book, pixels);
     if k.dark {
-        (oklch(0.29, 0.078, hue), k.c.bg_base)
+        (art_ground(oklch(0.29, 0.078, hue), k), k.c.bg_base)
     } else {
-        (oklch(0.90, 0.042, hue), k.c.bg_base)
+        (art_ground(oklch(0.90, 0.042, hue), k), k.c.bg_base)
     }
 }
 
 /// Rich full-bleed ambient gradient for the Now Playing sheet.
 pub fn book_sheet_gradient(book: &Book, pixels: Option<&Pixels>, k: &Kit) -> (Color, Color) {
+    if solid_surfaces() {
+        return (k.c.bg_base, k.c.bg_base);
+    }
     let hue = book_hue(book, pixels);
     if k.dark {
-        (oklch(0.32, 0.075, hue), k.c.bg_base)
+        (art_ground(oklch(0.32, 0.075, hue), k), k.c.bg_base)
     } else {
-        (oklch(0.90, 0.045, hue), oklch(0.97, 0.010, hue))
+        (
+            art_ground(oklch(0.90, 0.045, hue), k),
+            art_ground(oklch(0.97, 0.010, hue), k),
+        )
     }
 }
 
 /// Card gradient for the Home "Continue listening" hero card.
 pub fn book_hero_gradient(book: &Book, pixels: Option<&Pixels>, k: &Kit) -> (Color, Color) {
+    if solid_surfaces() {
+        return (k.c.layer_01, k.c.layer_01);
+    }
     let hue = book_hue(book, pixels);
     if k.dark {
-        (oklch(0.24, 0.062, hue), k.c.layer_01)
+        (art_ground(oklch(0.24, 0.062, hue), k), k.c.layer_01)
     } else {
-        (oklch(0.93, 0.036, hue), oklch(0.985, 0.010, hue))
+        (
+            art_ground(oklch(0.93, 0.036, hue), k),
+            art_ground(oklch(0.985, 0.010, hue), k),
+        )
     }
 }
 
@@ -384,6 +632,7 @@ fn cover(book: &Book, pixels: Option<&Pixels>, size: f32, k: &Kit, shadow: bool)
     outer.child(inner)
 }
 
+#[allow(clippy::disallowed_methods)]
 fn fallback_cover(book: &Book, hue: f32, size: f32, radius: f32, rim: Color) -> El {
     let top = oklch(0.41, 0.092, hue);
     let bottom = oklch(0.22, 0.070, (hue + 14.0) % 360.0);
@@ -473,3 +722,6 @@ fn fallback_cover(book: &Book, hue: f32, size: f32, radius: f32, rim: Color) -> 
                 .truncate(),
         )
 }
+
+#[cfg(test)]
+mod tests;

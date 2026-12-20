@@ -1,10 +1,10 @@
-use hobel::{col, el, icon, row, text, Color, Cursor, El, TextStyle, Tx};
+use hobel::{Color, Cursor, El, Tx, col, el, icon, row, text};
 use hobel_kit::Kit;
 
-use crate::model::{fmt_hms, Book};
-use crate::state::PlayerPanel;
-use crate::theme::{body, cover_art, heading, numbers};
 use crate::State;
+use crate::model::{Book, fmt_hms};
+use crate::state::PlayerPanel;
+use crate::theme::{Leading, Reflow, body, cover_art, heading, numbers, ts};
 
 pub fn render_chapters_queue(
     s: &State,
@@ -29,7 +29,11 @@ pub fn render_chapters_queue(
                         .center()
                         .radius(999.0)
                         .role("button")
-                        .label(crate::t!("player.close_chapters"))
+                        .label(if is_chapters {
+                            crate::t!("player.close_chapters")
+                        } else {
+                            crate::t!("player.close_up_next")
+                        })
                         .cursor(Cursor::Pointer)
                         .child(
                             icon(&hobel_icons::X, 22.0)
@@ -44,10 +48,10 @@ pub fn render_chapters_queue(
         )
         .child(
             text(book.title.clone())
-                .font(TextStyle::new(16.0, 700.0).lh(20.0))
+                .font(ts(16.0, 700.0).leading(20.0))
                 .color(k.c.text_base)
                 .grow(1.0)
-                .truncate(),
+                .reflow(),
         );
 
     let tabs = row()
@@ -133,11 +137,11 @@ fn render_chapter_cards(s: &State, book: &Book, blue: Color, k: &Kit) -> El {
                     )
                     .child(
                         text(ch.title.clone())
-                            .font(TextStyle::new(15.5, if active { 700.0 } else { 550.0 }).lh(20.0))
+                            .font(ts(15.5, if active { 700.0 } else { 550.0 }).leading(20.0))
                             .color(k.c.text_base)
                             .grow(1.0)
                             .min_w(0.0)
-                            .truncate()
+                            .reflow()
                             .a11y_hidden(),
                     )
                     .child(numbers(dur, k.c.text_base.alpha(0.85), 14.0).a11y_hidden())
@@ -195,22 +199,21 @@ fn render_up_next(s: &State, k: &Kit) -> El {
                                             .gap(2.0)
                                             .child(
                                                 text(book.title.clone())
-                                                    .font(TextStyle::new(14.5, 650.0).lh(19.0))
+                                                    .font(ts(14.5, 650.0).leading(19.0))
                                                     .color(k.c.text_base)
-                                                    .truncate()
+                                                    .reflow()
                                                     .a11y_hidden(),
                                             )
                                             .child(
                                                 text(crate::tf!("book.by_author", "author" => book.author))
-                                                    .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                                                    .font(ts(12.5, 450.0).leading(16.0))
                                                     .color(k.c.text_muted)
-                                                    .truncate()
+                                                    .reflow()
                                                     .a11y_hidden(),
                                             ),
                                     )
                                     .on_press_tx(move |s: &mut State, tx| {
-                                        s.remove_from_queue(&play_id, tx);
-                                        s.play_book(&play_id, None, tx);
+                                        s.play_queued(&play_id, false, tx);
                                         s.set_player_panel(PlayerPanel::Main, tx);
                                     }),
                             ),
@@ -272,15 +275,15 @@ fn render_up_next(s: &State, k: &Kit) -> El {
                             .gap(2.0)
                             .child(
                                 text(book.title.clone())
-                                    .font(TextStyle::new(14.5, 650.0).lh(19.0))
+                                    .font(ts(14.5, 650.0).leading(19.0))
                                     .color(k.c.text_base)
-                                    .truncate(),
+                                    .reflow(),
                             )
                             .child(
                                 text(crate::tf!("book.by_author", "author" => book.author))
-                                    .font(TextStyle::new(12.5, 450.0).lh(16.0))
+                                    .font(ts(12.5, 450.0).leading(16.0))
                                     .color(k.c.text_muted)
-                                    .truncate(),
+                                    .reflow(),
                             ),
                     )
                     .child(
@@ -339,7 +342,7 @@ fn dual_tab(
                 .cursor(Cursor::Pointer)
                 .child(
                     text(label.to_string())
-                        .font(TextStyle::new(15.5, if active { 700.0 } else { 550.0 }).lh(20.0))
+                        .font(ts(15.5, if active { 700.0 } else { 550.0 }).leading(20.0))
                         .color(if active {
                             k.c.text_base
                         } else {

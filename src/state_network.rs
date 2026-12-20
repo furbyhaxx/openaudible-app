@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use hobel::{AppHandle, TextEdit, Tx};
 
-use super::storage::{self, background};
 use super::State;
+use super::storage::{self, background};
 use crate::api::{Client, Error, PlaySession};
-use crate::model::Book;
 use crate::local::{LocalTrack, ScannedBook};
-use crate::player::{local_track_at, resolve_local_track_path};
+use crate::model::Book;
 use crate::playable::FileStamp;
+use crate::player::{local_track_at, resolve_local_track_path};
 use crate::sources::book_from_scanned;
 use crate::sources::{SourceKind, tag_server_book};
 
@@ -18,7 +18,10 @@ const MAX_DETAILS: usize = 24;
 impl State {
     pub fn on_ready(&mut self, handle: AppHandle<Self>, _tx: &mut Tx) {
         self.handle = Some(handle.clone());
-        // Android drains app updates while locked, but defers frame polls until unlock.
+        self.sync_window_scheme();
+        // Android drains app updates while locked, but defers frame polls until unlock. The
+        // player's background clock and the media controls wake this poll, which keeps the
+        // position, chapter and progress checkpoints moving with the screen off.
         let media = handle.clone();
         self.player.setup(Arc::new(move || {
             media.update_if(|state, tx| state.poll_playback(tx.clock(), tx));
@@ -28,13 +31,26 @@ impl State {
             let wake = handle.clone();
             self._net_sub = Some(hobel::connectivity::subscribe(move || {
                 let status = hobel::connectivity::current();
-                wake.update_if(move |state, _| {
+                wake.update_if(move |state, tx| {
                     if state.network_status != status {
+                        let reconnect = !state.network_status.online() && status.online();
                         state.network_status = status;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        state.enforce_download_policy();
+                        if reconnect {
+                            let ids: Vec<_> = state
+                                .server_sources
+                                .iter()
+                                .filter(|s| s.enabled)
+                                .map(|s| s.id.clone())
+                                .collect();
+                            for id in ids {
+                                state.refresh_server_source(&id, tx);
+                            }
+                        }
                         if status.online() {
                             state.flush_progress();
                             state.check_current_position();
-                            state.pump_downloads();
                         }
                         true
                     } else {
@@ -54,15 +70,16 @@ impl State {
             let password = auto
                 .then(|| std::env::var("OPENAUDIBLE_PASSWORD").ok())
                 .flatten();
+            #[cfg(not(target_arch = "wasm32"))]
             let loaded_handle = handle.clone();
             handle.update_if(move |state, tx| {
                 tx.instant();
                 state.apply_storage(loaded.storage, loaded.settings);
+                #[cfg(not(target_arch = "wasm32"))]
                 let store = state.downloads.store.clone();
+                #[cfg(not(target_arch = "wasm32"))]
                 background("downloads-load", async move {
-                    #[cfg(not(target_arch = "wasm32"))]
                     store.load();
-                    let _ = &store;
                     loaded_handle.update_if(|state, _| {
                         state.downloads_loaded();
                         true
@@ -81,19 +98,14 @@ impl State {
                     state.onboarding.open = false;
                     // Hydrate persisted local library entries immediately so the full library
                     // appears on frame 1 without waiting for any filesystem/SAF scan.
-                    let local_ids: Vec<String> = state
-                        .local_sources
-                        .iter()
-                        .filter(|s| s.enabled)
-                        .map(|s| s.id.clone())
-                        .collect();
+                    let local_ids: Vec<String> =
+                        state.local_sources.iter().map(|s| s.id.clone()).collect();
                     let server_ids: Vec<String> = state
                         .server_sources
                         .iter()
                         .filter(|s| s.enabled)
                         .map(|s| s.id.clone())
                         .collect();
-                    let mut hydrated_any = false;
                     for id in &local_ids {
                         if let Some(persisted) = loaded.library_db.sources.get(id)
                             && !persisted.is_empty()
@@ -109,11 +121,12 @@ impl State {
                                 scanned,
                                 crate::sources::SourceStatus::Ready { count },
                             );
-                            hydrated_any = true;
                         }
                     }
-                    let _ = hydrated_any;
                     for id in local_ids {
+                        if !state.local_sources.iter().any(|s| s.id == id && s.enabled) {
+                            continue;
+                        }
                         state.scan_local_source_quiet(&id, tx);
                     }
                     for id in server_ids {
@@ -138,6 +151,7 @@ impl State {
     }
 
     pub fn refresh_library(&mut self, tx: &mut Tx) {
+        self.flush_progress();
         self.check_current_position();
         self.refresh_all_sources(tx);
     }
@@ -179,9 +193,10 @@ impl State {
                 background("local-detail", async move {
                     let enriched = crate::local::probe_book_on_demand(&scanned);
                     handle.update_if(move |state, _| {
-                        if state.detail_seq == attempt {
-                            state.detail_loading = None;
+                        if state.detail_seq != attempt {
+                            return false;
                         }
+                        state.detail_loading = None;
                         if !state.local_sources.iter().any(|s| s.id == source_id) {
                             return false;
                         }
@@ -258,12 +273,57 @@ impl State {
     }
 
     pub fn play_book(&mut self, id: &str, at: Option<f64>, tx: &mut Tx) {
+        self.cancel_play_request();
         if !self.check_before_play(id, at) {
             self.play_checked(id, at, tx);
         }
     }
 
+    pub(super) fn cancel_play_request(&mut self) {
+        self.play_seq += 1;
+        self.play_loading = None;
+        self.queue_start = None;
+    }
+
+    pub fn play_queued(&mut self, id: &str, automatic: bool, tx: &mut Tx) {
+        self.cancel_play_request();
+        let deadline = automatic.then(|| self.player.clock_deadline()).flatten();
+        self.queue_start = Some((id.to_owned(), deadline));
+        if !self.check_before_play(id, None) {
+            self.play_checked(id, None, tx);
+        }
+    }
+
+    pub(super) fn queue_expired(&mut self, now: f64) -> bool {
+        if self
+            .queue_start
+            .as_ref()
+            .is_some_and(|(_, due)| due.is_some_and(|end| now >= end))
+        {
+            self.cancel_play_request();
+            self.player
+                .set_sleep_timer(crate::model::SleepTimer::Off, now);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn commit_queue_start(&mut self, tx: &mut Tx) {
+        let Some((id, _)) = &self.queue_start else {
+            return;
+        };
+        if self.is_loaded(id) && self.player.audio_started() {
+            self.queue.retain(|item| item != id);
+            self.queue_start = None;
+            self.save_preferences();
+            self.toast(crate::t!("toast.playing_next"), tx);
+        }
+    }
+
     pub(super) fn play_checked(&mut self, id: &str, at: Option<f64>, tx: &mut Tx) {
+        if self.queue_expired(tx.clock()) {
+            return;
+        }
         if self.play_loading.as_deref() == Some(id) {
             return;
         }
@@ -418,18 +478,20 @@ impl State {
             let mut records = records;
             crate::playable::reconcile(&mut records, &scanned);
             let prepared = prepare_local(&book, &scanned, &records, at);
-            let resolved = prepared.as_ref().map(|prepared| {
-                resolve_local_track_path(&prepared.tracks[prepared.track_idx])
-            });
+            let resolved = prepared
+                .as_ref()
+                .map(|prepared| resolve_local_track_path(&prepared.tracks[prepared.track_idx]));
             let cover = crate::local::read_cover_bytes(&scanned);
             handle.update_if(move |state, tx| {
-                if state.play_seq != attempt {
+                if state.play_seq != attempt || state.queue_expired(tx.clock()) {
                     return false;
                 }
                 state.play_loading = None;
                 crate::playable::reconcile(&mut state.unplayable_files, &scanned);
                 state.save_preferences();
-                state.scanned_books.insert(scanned.id.clone(), scanned.clone());
+                state
+                    .scanned_books
+                    .insert(scanned.id.clone(), scanned.clone());
                 state.refresh_local_catalog(&scanned.id);
                 let Some(prepared) = prepared else {
                     if state.play_server_copy(&id, at, tx) {
@@ -481,7 +543,8 @@ impl State {
         let Some(copy) = self.server_copies.get(local_id).cloned() else {
             return false;
         };
-        if self.client_for(&copy.source_id).is_none() {
+        if self.client_for(&copy.source_id).is_none() && !self.downloads.store.is_complete(&copy.id)
+        {
             return false;
         }
         let at = at.or_else(|| {
@@ -525,6 +588,7 @@ impl State {
     }
 
     fn play_server(&mut self, book: Book, at: Option<f64>, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
         if self.play_downloaded(book.clone(), at, tx) {
             return;
         }
@@ -549,7 +613,7 @@ impl State {
         if !background("play", async move {
             let result = prepare_play(&client, book, &remote_id, &source_id, &source_name).await;
             handle.update_if(move |state, tx| {
-                if state.play_seq != attempt {
+                if state.play_seq != attempt || state.queue_expired(tx.clock()) {
                     return false;
                 }
                 state.play_loading = None;
@@ -577,7 +641,7 @@ impl State {
         }
     }
 
-    fn attach_cached_artwork(&mut self, id: &str) {
+    pub(super) fn attach_cached_artwork(&mut self, id: &str) {
         if let Some((_, _, bytes)) = self.covers.iter().find(|(key, _, _)| key == id) {
             self.player.set_artwork(id, bytes);
         }
@@ -599,7 +663,6 @@ impl State {
             tx,
         );
     }
-
 }
 
 fn request_playback_notification_permission() {
@@ -645,7 +708,11 @@ fn prepare_local(
 ) -> Option<PreparedLocal> {
     let projected = crate::playable::project(scanned, records)?;
     let position = at
-        .unwrap_or(if book.finished { 0.0 } else { book.position })
+        .unwrap_or(if crate::model::reached_end(book.position, book.duration) {
+            0.0
+        } else {
+            book.position
+        })
         .clamp(0.0, projected.duration.max(0.0));
     let track_idx = local_track_at(&projected.tracks, position);
     let finished = book.finished;

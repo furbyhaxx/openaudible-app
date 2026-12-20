@@ -2,9 +2,10 @@
 //! they open.
 
 use hobel::Tx;
-use hobel::app_shortcuts::{self, Action};
+use hobel::app_shortcuts::{self, Action, Error};
 
 use super::State;
+use crate::model::Book;
 use crate::sources::SourceKind;
 
 /// The app's link scheme; `Hobel.toml` registers it with Android.
@@ -45,10 +46,37 @@ pub fn parse_play_link(link: &str) -> Option<String> {
 
 /// A launcher id that stays with its book, so a pinned shortcut keeps resuming that book.
 fn shortcut_id(book_id: &str) -> String {
-    let hash = book_id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
+    let hash = book_id
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
     format!("book-{hash:016x}")
+}
+
+/// The launcher entries for `books`: the first few with a title that are not demo content,
+/// each book once, as `(book id, title)`.
+fn eligible_shortcuts<'a>(books: impl Iterator<Item = &'a Book>) -> Vec<(String, String)> {
+    let mut wanted: Vec<(String, String)> = Vec::with_capacity(MAX_SHORTCUTS);
+    for book in books {
+        if wanted.len() == MAX_SHORTCUTS {
+            break;
+        }
+        if book.source_kind != SourceKind::Demo
+            && !book.title.trim().is_empty()
+            && wanted.iter().all(|(id, _)| *id != book.id)
+        {
+            wanted.push((book.id.clone(), book.title.clone()));
+        }
+    }
+    wanted
+}
+
+/// What to log for a failed publish. A publish that a newer one replaced is the expected
+/// result of rapid playback changes, not a failure: the newer list is what the launcher gets.
+fn publish_failure(error: &Error) -> Option<String> {
+    (!matches!(error, Error::Superseded))
+        .then(|| format!("open-audible: launcher shortcuts: {error}"))
 }
 
 impl State {
@@ -110,11 +138,7 @@ impl State {
                 .iter()
                 .filter(|book| book.in_progress() && !self.is_loaded(&book.id)),
         );
-        let wanted: Vec<(String, String)> = books
-            .filter(|book| book.source_kind != SourceKind::Demo && !book.title.trim().is_empty())
-            .take(MAX_SHORTCUTS)
-            .map(|book| (book.id.clone(), book.title.clone()))
-            .collect();
+        let wanted = eligible_shortcuts(books);
         if wanted == self.published_shortcuts {
             return;
         }
@@ -127,8 +151,8 @@ impl State {
             .collect();
         self.published_shortcuts = wanted;
         app_shortcuts::publish(actions, |result| {
-            if let Err(error) = result {
-                eprintln!("open-audible: launcher shortcuts: {error}");
+            if let Some(message) = result.err().as_ref().and_then(publish_failure) {
+                eprintln!("{message}");
             }
         });
     }
@@ -136,7 +160,19 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_play_link, play_link, shortcut_id};
+    use hobel::app_shortcuts::{Error, Publication};
+
+    use super::{eligible_shortcuts, parse_play_link, play_link, publish_failure, shortcut_id};
+    use crate::model::{Book, demo_books};
+    use crate::sources::SourceKind;
+
+    fn book(id: &str, title: &str, kind: SourceKind) -> Book {
+        let mut book = demo_books().remove(0);
+        book.id = id.into();
+        book.title = title.into();
+        book.source_kind = kind;
+        book
+    }
 
     #[test]
     fn play_links_round_trip_any_book_id_and_refuse_other_links() {
@@ -164,5 +200,45 @@ mod tests {
         assert_ne!(a, shortcut_id("src-1:li_9f9 é"));
         assert!(a.len() <= 128);
         assert!(a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
+    }
+
+    #[test]
+    fn launcher_entries_are_the_first_three_distinct_titled_non_demo_books() {
+        let books = [
+            book("demo", "Demo", SourceKind::Demo),
+            book("a", "A", SourceKind::Server),
+            book("blank", "  ", SourceKind::Local),
+            book("a", "A again", SourceKind::Server),
+            book("b", "B", SourceKind::Local),
+            book("c", "C", SourceKind::Server),
+            book("d", "D", SourceKind::Server),
+        ];
+        let wanted = eligible_shortcuts(books.iter());
+        let ids: Vec<_> = wanted.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(wanted[0].1, "A");
+        assert_eq!(eligible_shortcuts(books[..2].iter()).len(), 1);
+        assert!(eligible_shortcuts([].iter()).is_empty());
+    }
+
+    #[test]
+    fn a_superseded_publish_is_quiet_and_real_failures_are_reported() {
+        assert_eq!(publish_failure(&Error::Superseded), None);
+        let rate_limited = Error::RateLimited(Publication {
+            published: vec![],
+            omitted: vec![],
+        });
+        for error in [
+            Error::Busy,
+            Error::Locked,
+            Error::Failed("boom".into()),
+            rate_limited,
+        ] {
+            let message = publish_failure(&error).expect("reported");
+            assert!(
+                message.starts_with("open-audible: launcher shortcuts: "),
+                "{message}"
+            );
+        }
     }
 }

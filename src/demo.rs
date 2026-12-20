@@ -51,6 +51,7 @@ pub fn demo_books() -> Vec<Book> {
                 position,
                 finished: position >= duration,
                 added_at: (CATALOG.len() - index) as u64,
+                last_listened_at: 0,
             }
         })
         .collect()

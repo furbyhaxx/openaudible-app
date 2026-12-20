@@ -1,4 +1,4 @@
-use super::{State, COVER_SIDE, MAX_COVERS};
+use super::{COVER_SIDE, MAX_COVERS, State};
 
 fn png(width: u32, height: u32) -> Vec<u8> {
     hobel::FramePixels {

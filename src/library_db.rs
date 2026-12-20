@@ -241,7 +241,9 @@ fn save_newest(
     db: &LibraryDb,
     revision: u64,
 ) -> Result<(), String> {
-    let mut written = written.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut written = written
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if revision <= *written {
         return Ok(());
     }
@@ -452,11 +454,17 @@ mod tests {
         std::thread::scope(|scope| {
             for revision in (1..=32).rev() {
                 let (written, path) = (&written, &path);
-                scope.spawn(move || save_newest(written, path, &snapshot(revision), revision).unwrap());
+                scope.spawn(move || {
+                    save_newest(written, path, &snapshot(revision), revision).unwrap()
+                });
             }
         });
         let loaded = load_db_from(&path);
-        assert!(loaded.sources.contains_key("rev-32"), "{:?}", loaded.sources.keys());
+        assert!(
+            loaded.sources.contains_key("rev-32"),
+            "{:?}",
+            loaded.sources.keys()
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

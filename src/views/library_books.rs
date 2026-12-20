@@ -1,29 +1,28 @@
 use std::sync::Arc;
 
-use hobel::{col, icon, row, text, Color, Cursor, El, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx};
+use hobel::{Color, Cursor, El, GrowthSpec, Icon, ScrollSpec, Tx, col, icon, row, text};
 use hobel_kit::{EmptyState, Kit};
 
 use super::book_row::audible_book_row;
 use super::library::tile;
 use super::margins;
-use crate::model::BookFilter;
-use crate::state::ActiveDialog;
-use crate::theme::{hairline};
 use crate::State;
+use crate::model::{BookFilter, FacetKind};
+use crate::state::ActiveDialog;
+use crate::theme::{Leading, Reflow, hairline, ts};
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool) -> El {
     let indexes = s.filtered_sorted_books();
     let pad = margins(width);
     let blue = k.c.border_active;
     let enabled_sources = s.enabled_sources();
-    let active_filters =
-        usize::from(s.filter != BookFilter::All) + usize::from(s.source_filter.is_some());
+    let active_filters = s.active_filter_count();
 
     // Horizontal filter pill row matching Audible: [ Filter ] [ Unplayed ] [ In Progress ] [ Finished ]
     let filter_btn = pill_button(
-        "filter-reset",
+        "filter-open",
         if active_filters > 0 {
-            format!("{active_filters}")
+            format!("{} · {active_filters}", crate::t!("filter.button"))
         } else {
             crate::t!("filter.button").into()
         },
@@ -32,21 +31,14 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         active_filters > 0,
         blue,
         k,
-        |s| {
-            if s.filter != BookFilter::All || s.source_filter.is_some() {
-                s.filter = BookFilter::All;
-                s.source_filter = None;
-            } else {
-                s.active_dialog = Some(ActiveDialog::Sort);
-            }
-        },
+        |s| s.active_dialog = Some(ActiveDialog::Filter),
     );
 
     let filter_bar = row()
         .key("filter-pills")
         .w_full()
         .gap(8.0)
-        .scroll_x()
+        .flex_wrap()
         .px(pad)
         .pt(10.0)
         .pb(8.0)
@@ -62,11 +54,11 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
                 blue,
                 k,
                 move |s| {
-                    if s.filter == filter {
-                        s.filter = BookFilter::All;
+                    s.set_progress_filter(if s.filter == filter {
+                        BookFilter::All
                     } else {
-                        s.filter = filter;
-                    }
+                        filter
+                    });
                 },
             )
         }));
@@ -76,7 +68,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .key("source-filter-pills")
             .w_full()
             .gap(8.0)
-            .scroll_x()
+            .flex_wrap()
             .px(pad)
             .pb(6.0)
             .child(pill_button(
@@ -116,6 +108,59 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             }))
     });
 
+    let chips_bar = (active_filters > 0).then(|| {
+        let mut chips = Vec::new();
+        for kind in FacetKind::ALL {
+            if let Some(value) = s.browse.facets.get(kind) {
+                let name = kind.display(value);
+                chips.push(pill_button(
+                    &format!("filter-chip-{}", kind.key()),
+                    name.clone(),
+                    None,
+                    true,
+                    true,
+                    blue,
+                    k,
+                    move |s| {
+                        s.browse.facets.set(kind, None);
+                        s.browse.highlight = None;
+                    },
+                ));
+            }
+        }
+        if let Some(downloaded) = s.browse.facets.downloaded {
+            chips.push(pill_button(
+                "filter-chip-downloaded",
+                if downloaded {
+                    crate::t!("filter.downloaded_yes").into()
+                } else {
+                    crate::t!("filter.downloaded_no").into()
+                },
+                None,
+                true,
+                true,
+                blue,
+                k,
+                |s| s.set_downloaded_filter(None),
+            ));
+        }
+        chips.push(strip_button(
+            "filter-clear-all",
+            crate::t!("filter.clear_all"),
+            None,
+            k,
+            |s, _| s.clear_filters(),
+        ));
+        row()
+            .key("filter-chips")
+            .w_full()
+            .gap(8.0)
+            .flex_wrap()
+            .px(pad)
+            .pb(6.0)
+            .children(chips)
+    });
+
     // Action strip: "12 Titles · Grid/List · Sort · Select" OR "N selected · Done"
     let action_strip = if s.select_mode {
         row()
@@ -126,7 +171,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .center_y()
             .child(
                 text(crate::tf!("count.selected", "count" => s.selected_books.len()))
-                    .font(TextStyle::new(15.0, 700.0).lh(20.0))
+                    .font(ts(15.0, 700.0).leading(20.0))
                     .color(k.c.text_base)
                     .grow(1.0),
             )
@@ -145,13 +190,22 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
             .py(2.0)
             .center_y()
             .gap(4.0)
-            .child(
-                text(crate::tp!("count.titles_cap", indexes.len()))
-                    .font(TextStyle::new(15.0, 700.0).lh(20.0))
+            .child({
+                let count = crate::tp!("count.titles_cap", indexes.len());
+                let label = if active_filters > 0 {
+                    format!("{count}, {}", crate::tp!("filter.active", active_filters))
+                } else {
+                    count.clone()
+                };
+                text(count)
+                    .key("library-count")
+                    .role("status")
+                    .label(label)
+                    .font(ts(15.0, 700.0).leading(20.0))
                     .font_features([(*b"tnum", 1)])
                     .color(k.c.text_base)
-                    .grow(1.0),
-            )
+                    .grow(1.0)
+            })
             .child(strip_button(
                 "toggle-grid",
                 if s.grid_mode {
@@ -190,12 +244,19 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
     };
 
     let list = if indexes.is_empty() {
-        col().w_full().grow(1.0).pb(extra_pad).child(
+        let empty = if active_filters > 0 {
             EmptyState::new(crate::t!("library.no_match_title"))
                 .icon(&hobel_icons::LIBRARY)
                 .description(crate::t!("library.no_match_desc"))
-                .build(k),
-        )
+                .action(crate::t!("filter.clear_all"), |s: &mut State| {
+                    s.clear_filters()
+                })
+        } else {
+            EmptyState::new(crate::t!("home.no_books_title"))
+                .icon(&hobel_icons::LIBRARY)
+                .description(crate::t!("home.no_books_desc"))
+        };
+        col().w_full().grow(1.0).pb(extra_pad).child(empty.build(k))
     } else if s.grid_mode && !s.select_mode {
         let gap = if width < 540.0 { 14.0 } else { 18.0 };
         let usable = width - 2.0 * pad;
@@ -229,7 +290,18 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
                         (tile_width, tile_height),
                         move |s: &State, i| s.books[keys[i]].id.as_str().into(),
                         move |s: &State, i| {
-                            tile(s, &s.books[indexes[i]], &k, tile_width, match_cover)
+                            let book = &s.books[indexes[i]];
+                            let tile = tile(s, book, &k, tile_width, match_cover);
+                            if s.browse.highlight.as_deref() == Some(book.id.as_str()) {
+                                col()
+                                    .key("library-highlight")
+                                    .radius(14.0)
+                                    .continuous_corners()
+                                    .outline(2.0, 2.0, k.c.border_active)
+                                    .child(tile)
+                            } else {
+                                tile
+                            }
                         },
                     )
                     .virtual_grid_cols(cols),
@@ -257,16 +329,20 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
                         86.0,
                         move |s: &State, i| s.books[keys[i]].id.as_str().into(),
                         move |s: &State, i| {
-                            col()
-                                .w_full()
-                                .child(audible_book_row(
-                                    s,
-                                    &s.books[indexes[i]],
-                                    &k,
-                                    !selectable,
-                                    selectable,
-                                ))
-                                .child(hairline(&k))
+                            let book = &s.books[indexes[i]];
+                            let row = audible_book_row(s, book, &k, !selectable, selectable);
+                            let row = if s.browse.highlight.as_deref() == Some(book.id.as_str()) {
+                                col()
+                                    .key("library-highlight")
+                                    .w_full()
+                                    .radius(12.0)
+                                    .continuous_corners()
+                                    .fill(k.c.bg_accent.alpha(0.14))
+                                    .child(row)
+                            } else {
+                                row
+                            };
+                            col().w_full().child(row).child(hairline(&k))
                         },
                     ),
             )
@@ -279,6 +355,7 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, match_cover: bool
         .min_h(0.0)
         .child(filter_bar)
         .children(source_bar)
+        .children(chips_bar)
         .child(action_strip)
         .child(list);
 
@@ -308,7 +385,7 @@ fn multi_select_bar(s: &State, k: &Kit, pad: f32) -> El {
             disabled,
             k,
             |s, tx| {
-                let ids: Vec<String> = s.selected_books.iter().cloned().collect();
+                let ids = s.selected_ids_in_order();
                 s.add_to_queue(ids, tx);
             },
         ))
@@ -377,13 +454,13 @@ fn bulk_btn(
         )
         .child(
             text(label.to_string())
-                .font(TextStyle::new(13.0, 600.0).lh(17.0))
+                .font(ts(13.0, 600.0).leading(17.0))
                 .color(if disabled {
                     k.c.text_faint
                 } else {
                     k.c.text_base
                 })
-                .truncate()
+                .reflow()
                 .a11y_hidden(),
         );
     if !disabled {
@@ -393,7 +470,7 @@ fn bulk_btn(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pill_button(
+pub(super) fn pill_button(
     key: &str,
     label: String,
     leading: Option<&'static Icon>,
@@ -433,7 +510,7 @@ fn pill_button(
                 }))
                 .child(
                     text(label)
-                        .font(TextStyle::new(14.0, 600.0).lh(18.0))
+                        .font(ts(14.0, 600.0).leading(18.0))
                         .color(k.c.text_base)
                         .a11y_hidden(),
                 )
@@ -472,7 +549,7 @@ fn strip_button(
                 .children(symbol.map(|s| icon(s, 15.0).color(k.c.text_base).a11y_hidden()))
                 .child(
                     text(label.to_string())
-                        .font(TextStyle::new(13.5, 600.0).lh(18.0))
+                        .font(ts(13.5, 600.0).leading(18.0))
                         .color(k.c.text_base)
                         .a11y_hidden(),
                 )

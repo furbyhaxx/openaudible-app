@@ -1,10 +1,11 @@
 mod book_row;
 mod browse;
-mod cards;
-mod glyphs;
 mod car_mode;
+mod cards;
 mod detail;
 mod dialogs;
+mod filter_sheet;
+mod glyphs;
 mod home;
 mod library;
 mod library_books;
@@ -20,17 +21,29 @@ mod player_queue;
 mod search;
 mod settings;
 
-use hobel::{col, el, icon, row, text, Color, Cursor, Cx, El, Icon, ScrollSpec, TextStyle, Tx};
+use hobel::{Color, Cursor, Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
 use hobel_kit::{
     Button, ButtonVariant, IconButton, IconButtonVariant, Kit, NavDestination, NavigationBar,
     Navigator, Scaffold, Spinner, Toast, ToastRegion, TopAppBar,
 };
 
+use crate::State;
 use crate::model::{AppTab, Route};
 use crate::theme;
-use crate::State;
+use crate::theme::{Leading, Reflow, ts};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let screen = screen(s, cx);
+    let system_dark = cx.env().system_dark;
+    let ground = theme::system_bar_ground(
+        cfg!(target_os = "android"),
+        system_dark,
+        s.theme_mode.dark(system_dark),
+    );
+    theme::guard_system_bars(screen, cx.safe_area(), ground)
+}
+
+fn screen(s: &State, cx: &mut Cx<State>) -> El {
     s.begin_cover_frame();
     crate::i18n::sync_locale(s.language_mode, cx.system_languages());
     let k = theme::kit(s, cx);
@@ -42,9 +55,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bottom_pad = if compact { 24.0 } else { 32.0 };
 
     if let Some((id, message)) = &s.toast_msg {
-        ToastRegion::new()
-            .toast(Toast::new(id.to_string(), message).build(&k))
-            .mount(&k, cx);
+        let mut toast = Toast::new(id.to_string(), message);
+        if s.list_undo.is_some() {
+            toast = toast.action(&k, crate::t!("toast.undo"), true, |s: &mut State, tx| {
+                s.undo_list_removal(tx);
+            });
+        }
+        ToastRegion::new().toast(toast.build(&k)).mount(&k, cx);
     }
     if !s.is_library_ready() {
         return Scaffold::<State>::new(onboarding::render(s, &k, compact)).build(&k, cx);
@@ -80,10 +97,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )
                 .child(
                     text(crate::t!("app.name"))
-                        .font(TextStyle::new(16.0, 700.0).lh(20.0).tracking(-0.25))
+                        .font(ts(16.0, 700.0).leading(20.0).tracking(-0.25))
                         .color(k.c.text_base)
                         .grow(1.0)
-                        .truncate(),
+                        .reflow(),
                 ),
         );
     for (dest_tab, symbol) in [
@@ -104,41 +121,43 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     });
 
-        // Avoid a redundant fullscreen overdraw of `bg_base` when the root scaffold already paints
-        // it, except while a pushed route slides over the root underneath it.
-        let body = Navigator::new(
-            format!("navigator-{}", tab.key()),
-            stack,
-            |route, cx: &mut Cx<State>| {
-                let body = match route {
-                    Route::BookDetail(id) => detail::render(s, id, &k, usable, top_inset, bottom_pad),
-                    Route::Series | Route::Authors | Route::Genres => {
-                        browse::render_groups(s, route, &k, usable, bottom_pad)
-                    }
-                    Route::Collection(kind) => {
-                        browse::render_collection(s, kind, &k, usable, bottom_pad)
-                    }
-                    Route::Root => match tab {
-                        AppTab::Home => home::render(s, &k, usable, bottom_pad, !stack.can_pop()),
-                        AppTab::Library => library::render(s, &k, usable, bottom_pad, !stack.can_pop()),
-                        AppTab::Search => search::render(s, &k, usable, bottom_pad),
-                        AppTab::Settings => settings::render(
-                            s,
-                            &k,
-                            usable,
-                            bottom_pad,
-                            cx.dynamic_palette().is_some(),
-                        ),
-                    },
-                };
-                if matches!(route, Route::Root) {
-                    body
-                } else {
-                    body.fill(k.c.bg_base)
+    // Avoid a redundant fullscreen overdraw of `bg_base` when the root scaffold already paints
+    // it, except while a pushed route slides over the root underneath it.
+    let body = Navigator::new(
+        format!("navigator-{}", tab.key()),
+        stack,
+        |route, cx: &mut Cx<State>| {
+            let body = match route {
+                Route::BookDetail(id) => detail::render(s, id, &k, usable, top_inset, bottom_pad),
+                Route::Series | Route::Authors | Route::Genres => {
+                    browse::render_groups(s, route, &k, usable, bottom_pad)
                 }
-            },
-        )
+                Route::Collection(kind) => {
+                    browse::render_collection(s, kind, &k, usable, bottom_pad)
+                }
+                Route::Root => match tab {
+                    AppTab::Home => home::render(s, &k, usable, bottom_pad, !stack.can_pop()),
+                    AppTab::Library => library::render(s, &k, usable, bottom_pad, !stack.can_pop()),
+                    AppTab::Search => search::render(s, &k, usable, bottom_pad),
+                    AppTab::Settings => {
+                        settings::render(s, &k, usable, bottom_pad, cx.dynamic_palette().is_some())
+                    }
+                },
+            };
+            // Hobel keeps the route under a pushed one mounted for predictive Back; it must
+            // not stay in the accessibility tree behind the visible route.
+            let covered = route != stack.current();
+            let body = if matches!(route, Route::Root) {
+                body
+            } else {
+                body.fill(k.c.bg_base)
+            };
+            if covered { body.a11y_hidden() } else { body }
+        },
+    )
     .on_pop(|s: &mut State| {
+        s.select_mode = false;
+        s.selected_books.clear();
         s.nav.active_stack_mut().pop();
     })
     .build(cx);
@@ -208,13 +227,16 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                 ))
         }
         Route::Series | Route::Authors | Route::Genres | Route::Collection(_) => {
-            TopAppBar::new(dialogs::route_title(s, route)).on_back(crate::t!("app.back"), |s: &mut State| {
-                s.nav.active_stack_mut().pop();
-            })
+            titled_bar(dialogs::route_title(s, route), false, k).on_back(
+                crate::t!("app.back"),
+                |s: &mut State| {
+                    s.nav.active_stack_mut().pop();
+                },
+            )
         }
         Route::Root => match tab {
             AppTab::Home => {
-                let mut bar = TopAppBar::new(crate::t!("app.name")).large();
+                let mut bar = titled_bar(crate::t!("app.name"), true, k);
                 if offline && !s.server_sources.is_empty() {
                     bar = bar.trailing(offline_pill(k));
                 } else if s.demo_mode && !s.has_configured_sources() {
@@ -236,7 +258,7 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                 ))
             }
             AppTab::Library => {
-                let mut bar = TopAppBar::new(crate::t!("tab.library")).large();
+                let mut bar = titled_bar(crate::t!("tab.library"), true, k);
                 if offline && !s.server_sources.is_empty() {
                     bar = bar.trailing(offline_pill(k));
                 }
@@ -248,10 +270,30 @@ fn top_bar(s: &State, tab: AppTab, route: &Route, k: &Kit) -> TopAppBar {
                     |s, _| s.select_tab(AppTab::Search),
                 ))
             }
-            AppTab::Search => TopAppBar::new(crate::t!("tab.search")).large(),
-            AppTab::Settings => TopAppBar::new(crate::t!("tab.profile")).large(),
+            AppTab::Search => titled_bar(crate::t!("tab.search"), true, k),
+            AppTab::Settings => titled_bar(crate::t!("tab.profile"), true, k),
         },
     }
+}
+
+/// A top bar whose title follows the platform text size; hobel-kit draws its own at a fixed one.
+fn titled_bar(title: impl Into<String>, large: bool, k: &Kit) -> TopAppBar {
+    let (size, weight, line, tracking) = if large {
+        (28.0, 700.0, 34.0, -0.4)
+    } else {
+        (17.0, 600.0, 22.0, 0.0)
+    };
+    let bar = TopAppBar::new("").leading(
+        text(title)
+            .key("app-bar-heading")
+            .role("heading")
+            .font(ts(size, weight).leading(line).tracking(tracking))
+            .color(k.c.text_base)
+            .max_lines(2)
+            .grow(1000.0)
+            .min_w(0.0),
+    );
+    if large { bar.large() } else { bar }
 }
 
 fn demo_pill(k: &Kit) -> El {
@@ -266,7 +308,7 @@ fn demo_pill(k: &Kit) -> El {
         .child(el().size(6.0, 6.0).radius(999.0).fill(k.c.bg_accent))
         .child(
             text(crate::t!("app.demo"))
-                .font(TextStyle::new(11.0, 600.0).lh(14.0))
+                .font(ts(11.0, 600.0).leading(14.0))
                 .color(k.c.text_muted),
         )
 }
@@ -288,7 +330,7 @@ fn offline_pill(k: &Kit) -> El {
         )
         .child(
             text(crate::t!("app.offline"))
-                .font(TextStyle::new(11.5, 650.0).lh(14.0))
+                .font(ts(11.5, 650.0).leading(14.0))
                 .color(k.c.danger.fg),
         )
 }
@@ -304,11 +346,7 @@ pub(super) fn viewport(key: &str, body: El) -> El {
 }
 
 pub(super) fn margins(width: f32) -> f32 {
-    if width < 540.0 {
-        16.0
-    } else {
-        28.0
-    }
+    if width < 540.0 { 16.0 } else { 28.0 }
 }
 
 pub(super) fn action(
@@ -397,11 +435,11 @@ pub(super) fn scan_progress_banner(
                 .child(Spinner::new().build(k))
                 .child(
                     text(label)
-                        .font(TextStyle::new(13.0, 600.0).lh(17.0))
+                        .font(ts(13.0, 600.0).leading(17.0))
                         .font_features([(*b"tnum", 1)])
                         .color(k.c.text_base)
                         .grow(1.0)
-                        .truncate()
+                        .reflow()
                         .a11y_hidden(),
                 ),
         );

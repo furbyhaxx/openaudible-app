@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
-use hobel::{col, icon, row, text, Cursor, El, GrowthSpec, ScrollSpec, TextStyle};
+use hobel::{Cursor, El, GrowthSpec, Icon, ScrollSpec, Tx, col, icon, row, text};
 use hobel_kit::{EmptyState, Kit};
 
 use super::book_row::audible_book_row;
 use super::cards::{self, card_grid};
 use super::library::tile;
 use super::margins;
-use crate::model::{CollectionKind, ListSurface, Route};
-use crate::theme::{cover_art, cover_tile, hairline, heading};
 use crate::State;
+use crate::model::{CollectionKind, ListSurface, Route};
+use crate::theme::{Leading, Reflow, cover_art, cover_tile, hairline, heading, ts};
 
 pub fn render_groups(s: &State, route: &Route, k: &Kit, width: f32, bottom_pad: f32) -> El {
     let pad = margins(width);
@@ -144,14 +144,14 @@ pub fn render_groups(s: &State, route: &Route, k: &Kit, width: f32, bottom_pad: 
                                             .gap(3.0)
                                             .child(
                                                 text(name.clone())
-                                                    .font(TextStyle::new(15.5, 650.0).lh(20.0))
+                                                    .font(ts(15.5, 650.0).leading(20.0))
                                                     .color(k_rows.c.text_base)
-                                                    .truncate()
+                                                    .reflow()
                                                     .a11y_hidden(),
                                             )
                                             .child(
                                                 text(subtitle)
-                                                    .font(TextStyle::new(13.0, 450.0).lh(17.0))
+                                                    .font(ts(13.0, 450.0).leading(17.0))
                                                     .color(k_rows.c.text_muted)
                                                     .a11y_hidden(),
                                             ),
@@ -195,18 +195,8 @@ pub fn render_collection(
     let indices: Vec<usize> = match kind {
         CollectionKind::Favorites => s.books_by_ids(&s.favorites),
         CollectionKind::Queue => s.books_by_ids(&s.queue),
-        CollectionKind::Finished => s
-            .books
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| b.finished.then_some(i))
-            .collect(),
-        CollectionKind::InProgress => s
-            .books
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| b.in_progress().then_some(i))
-            .collect(),
+        CollectionKind::RecentlyAdded => s.recently_added(s.books.len()),
+        CollectionKind::InProgress => s.continue_listening(),
         CollectionKind::Series(name) => s
             .books
             .iter()
@@ -246,19 +236,64 @@ pub fn render_collection(
             .unwrap_or_default(),
     };
 
+    let members: Option<&[String]> = match kind {
+        CollectionKind::Favorites => Some(&s.favorites),
+        CollectionKind::Queue => Some(&s.queue),
+        CollectionKind::CustomList(id) => s
+            .custom_lists
+            .iter()
+            .find(|l| &l.id == id)
+            .map(|l| l.book_ids.as_slice()),
+        _ => None,
+    };
+    let unavailable = members.map_or(0, |ids| s.member_counts(ids).1);
+    let unavailable_note = (unavailable > 0).then(|| {
+        text(crate::tp!("count.unavailable", unavailable))
+            .key("collection-unavailable")
+            .font(ts(13.0, 450.0).leading(17.0))
+            .color(k.c.text_muted)
+            .pb(6.0)
+    });
+
     if indices.is_empty() {
-        return col().w_full().grow(1.0).pb(bottom_pad).child(
-            EmptyState::new(crate::t!("browse.empty_collection_title"))
-                .icon(&hobel_icons::BOOK_OPEN)
-                .description(crate::t!("browse.empty_collection_desc"))
-                .build(k),
-        );
+        return col()
+            .w_full()
+            .grow(1.0)
+            .pb(bottom_pad)
+            .child(
+                EmptyState::new(crate::t!("browse.empty_collection_title"))
+                    .icon(&hobel_icons::BOOK_OPEN)
+                    .description(crate::t!("browse.empty_collection_desc"))
+                    .build(k),
+            )
+            .children(unavailable_note);
     }
 
-    let cards = s.cards(ListSurface::Collection);
+    let editable = kind.is_editable();
+    let selecting = editable && s.select_mode;
+    let cards = s.cards(ListSurface::Collection) && !selecting;
+    let mut toggle = cards::toggle_for(s, ListSurface::Collection, "toggle-collection-cards", k);
+    if editable {
+        let (key, label) = if selecting {
+            ("collection-select-done", crate::t!("app.done"))
+        } else {
+            ("collection-select", crate::t!("library.select"))
+        };
+        toggle = row()
+            .center_y()
+            .gap(4.0)
+            .child(collection_button(key, label, None, false, k, |s, _| {
+                s.toggle_select_mode()
+            }))
+            .children((!selecting).then_some(toggle));
+    }
     let header = list_header(
-        crate::tp!("count.titles_cap", indices.len()),
-        cards::toggle_for(s, ListSurface::Collection, "toggle-collection-cards", k),
+        if selecting {
+            crate::tf!("count.selected", "count" => s.selected_books.len())
+        } else {
+            crate::tp!("count.titles_cap", indices.len())
+        },
+        toggle,
         k,
     );
     let total = indices.len();
@@ -289,14 +324,18 @@ pub fn render_collection(
         col()
             .key("collection-book-rows")
             .w_full()
-            .pb(bottom_pad)
+            .pb(if selecting {
+                bottom_pad + 64.0
+            } else {
+                bottom_pad
+            })
             .growth(GrowthSpec::default())
             .virtual_rows(
                 total,
                 86.0,
                 move |s: &State, i| s.books[keys[i]].id.as_str().into(),
                 move |s: &State, i| {
-                    let row = audible_book_row(s, &s.books[indexes[i]], &k_row, false, false);
+                    let row = audible_book_row(s, &s.books[indexes[i]], &k_row, false, selecting);
                     if i + 1 < total {
                         col().w_full().child(row).child(hairline(&k_row))
                     } else {
@@ -306,15 +345,83 @@ pub fn render_collection(
             )
     };
 
-    col()
+    let page = col()
         .key("collection-view")
         .w_full()
-        .h_full()
+        .grow(1.0)
         .min_h(0.0)
         .px(pad)
         .scroll(ScrollSpec::default())
         .child(header)
-        .child(body)
+        .children(unavailable_note)
+        .child(body);
+    let mut outer = col().w_full().h_full().min_h(0.0).child(page);
+    if selecting {
+        let disabled = s.selected_books.is_empty();
+        let kind = kind.clone();
+        outer = outer.child(
+            row()
+                .key("collection-select-actions")
+                .w_full()
+                .px(pad)
+                .py(8.0)
+                .gap(8.0)
+                .center_y()
+                .fill(k.c.layer_01)
+                .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+                .child(collection_button(
+                    "collection-remove-selected",
+                    crate::t!("library.remove_selected"),
+                    Some(&hobel_icons::TRASH_2),
+                    disabled,
+                    k,
+                    move |s, tx| s.remove_selected_from_collection(&kind, tx),
+                )),
+        );
+    }
+    outer
+}
+
+fn collection_button(
+    key: &str,
+    label: &str,
+    symbol: Option<&'static Icon>,
+    disabled: bool,
+    k: &Kit,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let fg = if disabled {
+        k.c.text_faint
+    } else {
+        k.c.text_base
+    };
+    let mut btn = row()
+        .key(key)
+        .min_h(44.0)
+        .min_w(44.0)
+        .px(12.0)
+        .gap(6.0)
+        .center()
+        .radius(12.0)
+        .role("button")
+        .label(label)
+        .disabled(disabled)
+        .cursor(if disabled {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        })
+        .children(symbol.map(|sym| icon(sym, 16.0).color(fg).a11y_hidden()))
+        .child(
+            text(label.to_string())
+                .font(ts(13.5, 600.0).leading(18.0))
+                .color(fg)
+                .a11y_hidden(),
+        );
+    if !disabled {
+        btn = k.focus_ring(k.interactive(btn.on_press_tx(f)), 2.0, -2.0);
+    }
+    btn
 }
 
 fn list_header(label: String, toggle: El, k: &Kit) -> El {
@@ -358,7 +465,7 @@ fn group_card(
                     .child(
                         text(name.to_owned())
                             .w_full()
-                            .font(TextStyle::new(13.5, 650.0).lh(17.5))
+                            .font(ts(13.5, 650.0).leading(17.5))
                             .color(k.c.text_base)
                             .wrap()
                             .max_lines(2)
@@ -369,7 +476,7 @@ fn group_card(
                             .w_full()
                             .font(k.ty.small)
                             .color(k.c.text_muted)
-                            .truncate()
+                            .reflow()
                             .a11y_hidden(),
                     ),
             )

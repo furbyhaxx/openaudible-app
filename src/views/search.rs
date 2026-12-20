@@ -1,28 +1,24 @@
+use crate::theme::{Leading, ts};
 use std::sync::Arc;
 
-use hobel::{col, el, icon, row, text_input, El, ScrollSpec, TextStyle};
+use hobel::{El, ScrollSpec, col, el, icon, row, text, text_input};
 use hobel_kit::{EmptyState, Kit};
 
 use super::cards::{self, card_grid};
 use super::library::tile;
+use super::library_books::pill_button;
 use super::{frameless_icon, library::rows, margins};
-use crate::model::ListSurface;
 use crate::State;
+use crate::model::ListSurface;
+use crate::state::SearchLimit;
 
 pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
     let pad = margins(width);
     let query = s.search.text.trim();
-    let indexes = if query.is_empty() {
-        Vec::new()
-    } else {
-        s.books
-            .iter()
-            .enumerate()
-            .filter_map(|(i, book)| book.matches(query).then_some(i))
-            .collect()
-    };
+    let results = s.search_results();
+    let indexes = results.as_ref().clone();
 
-    let editor = text_input(&s.search, TextStyle::new(15.0, 400.0).lh(20.0))
+    let editor = text_input(&s.search, ts(15.0, 400.0).leading(20.0))
         .key("search-input")
         .single_line()
         .grow(1.0)
@@ -65,6 +61,61 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
     if s.search.focused {
         input = input.outline(1.5, 0.0, k.c.border_focus);
     }
+
+    let enabled_sources = s.enabled_sources();
+    let source_bar = (enabled_sources.len() > 1).then(|| {
+        let blue = k.c.border_active;
+        row()
+            .key("search-source-pills")
+            .w_full()
+            .gap(8.0)
+            .flex_wrap()
+            .px(pad)
+            .pb(8.0)
+            .child(pill_button(
+                "search-source-all",
+                crate::t!("filter.all_sources").into(),
+                None,
+                false,
+                s.browse.search_source.is_none(),
+                blue,
+                k,
+                |s| s.set_search_source(None),
+            ))
+            .children(enabled_sources.into_iter().map(|source| {
+                let active = s.browse.search_source.as_deref() == Some(source.id.as_str());
+                let id = source.id.clone();
+                pill_button(
+                    &format!("search-source-{}", source.id),
+                    source.name,
+                    None,
+                    active,
+                    active,
+                    blue,
+                    k,
+                    move |s| {
+                        s.set_search_source((!active).then(|| id.clone()));
+                    },
+                )
+            }))
+    });
+    let notice = (!query.is_empty())
+        .then(|| match s.search_limit() {
+            Some(SearchLimit::Offline) => Some(crate::t!("search.offline_notice")),
+            Some(SearchLimit::ServerFailed) => Some(crate::t!("search.server_failed")),
+            None => s.search_pending().then_some(crate::t!("search.searching")),
+        })
+        .flatten()
+        .map(|message| {
+            text(message)
+                .key("search-notice")
+                .role("status")
+                .font(ts(13.0, 450.0).leading(18.0))
+                .color(k.c.text_muted)
+                .wrap()
+                .px(pad)
+                .pb(8.0)
+        });
 
     let content = if indexes.is_empty() {
         col().w_full().grow(1.0).pb(bottom_pad).child(
@@ -132,6 +183,8 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32) -> El {
         .h_full()
         .min_h(0.0)
         .child(col().px(pad).pt(4.0).pb(12.0).child(input))
+        .children(source_bar)
+        .children(notice)
         .children(layout)
         .child(content)
 }

@@ -25,6 +25,9 @@ pub struct Book {
     pub position: f64,
     pub finished: bool,
     pub added_at: u64,
+    /// When the book was last listened to, in milliseconds since the Unix epoch; 0 when never.
+    #[serde(default)]
+    pub last_listened_at: u64,
 }
 
 /// Time left at which a book counts as heard: closing songs, credits and publisher jingles.
@@ -72,17 +75,7 @@ impl Book {
     }
 
     pub fn matches(&self, query: &str) -> bool {
-        let mut fields = vec![
-            self.title.to_lowercase(),
-            self.author.to_lowercase(),
-            self.narrator.to_lowercase(),
-            self.series.to_lowercase(),
-        ];
-        fields.extend(self.genres.iter().map(|g| g.to_lowercase()));
-        query.split_whitespace().all(|word| {
-            let word = word.to_lowercase();
-            fields.iter().any(|field| field.contains(&word))
-        })
+        SearchQuery::new(query).matches(self)
     }
 }
 
@@ -97,6 +90,8 @@ pub struct Chapter {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bookmark {
+    #[serde(default)]
+    pub id: String,
     pub library_item_id: String,
     pub time: f64,
     pub title: String,
@@ -178,87 +173,160 @@ impl BookFilter {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub enum SortBy {
+    /// Last listened first; titles never listened to follow, started ones before the rest.
     #[default]
     RecentActivity,
+    /// Listened longest ago first, to find abandoned titles.
+    LeastRecentActivity,
+    RecentlyAdded,
     ReleaseNewest,
     ReleaseOldest,
     DurationShort,
     DurationLong,
+    ProgressMost,
+    ProgressLeast,
     TitleAsc,
     TitleDesc,
     AuthorAsc,
     AuthorDesc,
     Narrator,
+    NarratorDesc,
 }
 
 impl SortBy {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 15] = [
         Self::RecentActivity,
+        Self::LeastRecentActivity,
+        Self::RecentlyAdded,
         Self::ReleaseNewest,
         Self::ReleaseOldest,
         Self::DurationShort,
         Self::DurationLong,
+        Self::ProgressMost,
+        Self::ProgressLeast,
         Self::TitleAsc,
         Self::TitleDesc,
         Self::AuthorAsc,
         Self::AuthorDesc,
         Self::Narrator,
+        Self::NarratorDesc,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::RecentActivity => crate::t!("sort.recent_activity"),
+            Self::LeastRecentActivity => crate::t!("sort.least_recent_activity"),
+            Self::RecentlyAdded => crate::t!("sort.recently_added"),
             Self::ReleaseNewest => crate::t!("sort.release_newest"),
             Self::ReleaseOldest => crate::t!("sort.release_oldest"),
             Self::DurationShort => crate::t!("sort.duration_short"),
             Self::DurationLong => crate::t!("sort.duration_long"),
+            Self::ProgressMost => crate::t!("sort.progress_most"),
+            Self::ProgressLeast => crate::t!("sort.progress_least"),
             Self::TitleAsc => crate::t!("sort.title_asc"),
             Self::TitleDesc => crate::t!("sort.title_desc"),
             Self::AuthorAsc => crate::t!("sort.author_asc"),
             Self::AuthorDesc => crate::t!("sort.author_desc"),
-            Self::Narrator => crate::t!("sort.narrator"),
+            Self::Narrator => crate::t!("sort.narrator_asc"),
+            Self::NarratorDesc => crate::t!("sort.narrator_desc"),
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
             Self::RecentActivity => crate::t!("sort.short.recent_activity"),
+            Self::LeastRecentActivity => crate::t!("sort.short.least_recent_activity"),
+            Self::RecentlyAdded => crate::t!("sort.short.recently_added"),
             Self::ReleaseNewest => crate::t!("sort.short.release_newest"),
             Self::ReleaseOldest => crate::t!("sort.short.release_oldest"),
             Self::DurationShort => crate::t!("sort.short.duration_short"),
             Self::DurationLong => crate::t!("sort.short.duration_long"),
+            Self::ProgressMost => crate::t!("sort.short.progress_most"),
+            Self::ProgressLeast => crate::t!("sort.short.progress_least"),
             Self::TitleAsc => crate::t!("sort.short.title_asc"),
             Self::TitleDesc => crate::t!("sort.short.title_desc"),
             Self::AuthorAsc => crate::t!("sort.short.author_asc"),
             Self::AuthorDesc => crate::t!("sort.short.author_desc"),
-            Self::Narrator => crate::t!("sort.short.narrator"),
+            Self::Narrator => crate::t!("sort.short.narrator_asc"),
+            Self::NarratorDesc => crate::t!("sort.short.narrator_desc"),
         }
     }
 
+    /// Orders `indices` into `books`. Missing values (no release year, never listened to) sort
+    /// last in both directions; ties fall back to the title, then to the position in `books`.
     pub fn sort_indices(self, books: &[Book], indices: &mut [usize]) {
-        fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
-            a.bytes()
-                .map(|c| c.to_ascii_lowercase())
-                .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+        use std::cmp::Ordering;
+        /// `Some` values before `None`, ordered by `order`.
+        fn present_first<T>(
+            a: Option<T>,
+            b: Option<T>,
+            order: impl Fn(T, T) -> Ordering,
+        ) -> Ordering {
+            match (a, b) {
+                (Some(a), Some(b)) => order(a, b),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            }
+        }
+        fn listened(book: &Book) -> Option<u64> {
+            (book.last_listened_at > 0).then_some(book.last_listened_at)
+        }
+        let text: Option<(fn(&Book) -> &str, bool)> = match self {
+            Self::TitleAsc => Some((|b| &b.title, false)),
+            Self::TitleDesc => Some((|b| &b.title, true)),
+            Self::AuthorAsc => Some((|b| &b.author, false)),
+            Self::AuthorDesc => Some((|b| &b.author, true)),
+            Self::Narrator => Some((|b| &b.narrator, false)),
+            Self::NarratorDesc => Some((|b| &b.narrator, true)),
+            _ => None,
+        };
+        if let Some((field, descending)) = text {
+            let mut keyed: Vec<(String, String, usize)> = indices
+                .iter()
+                .map(|&i| (fold_text(field(&books[i])), fold_text(&books[i].title), i))
+                .collect();
+            keyed.sort_by(|a, b| {
+                let primary = if descending {
+                    b.0.cmp(&a.0)
+                } else {
+                    a.0.cmp(&b.0)
+                };
+                primary
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            for (slot, (_, _, i)) in indices.iter_mut().zip(keyed) {
+                *slot = i;
+            }
+            return;
         }
         indices.sort_by(|&a, &b| {
             let (ba, bb) = (&books[a], &books[b]);
             let ord = match self {
-                Self::RecentActivity => bb
-                    .in_progress()
-                    .cmp(&ba.in_progress())
+                Self::RecentActivity => present_first(listened(ba), listened(bb), |x, y| y.cmp(&x))
+                    .then_with(|| bb.in_progress().cmp(&ba.in_progress()))
                     .then_with(|| bb.added_at.cmp(&ba.added_at)),
-                Self::ReleaseNewest => bb.year.cmp(&ba.year),
-                Self::ReleaseOldest => ba.year.cmp(&bb.year),
+                Self::LeastRecentActivity => {
+                    present_first(listened(ba), listened(bb), |x, y| x.cmp(&y))
+                        .then_with(|| bb.in_progress().cmp(&ba.in_progress()))
+                        .then_with(|| ba.added_at.cmp(&bb.added_at))
+                }
+                Self::RecentlyAdded => bb.added_at.cmp(&ba.added_at),
+                Self::ReleaseNewest => {
+                    present_first(ba.release_year(), bb.release_year(), |x, y| y.cmp(&x))
+                }
+                Self::ReleaseOldest => {
+                    present_first(ba.release_year(), bb.release_year(), |x, y| x.cmp(&y))
+                }
                 Self::DurationShort => ba.duration.total_cmp(&bb.duration),
                 Self::DurationLong => bb.duration.total_cmp(&ba.duration),
-                Self::TitleAsc => cmp_ascii_ci(&ba.title, &bb.title),
-                Self::TitleDesc => cmp_ascii_ci(&bb.title, &ba.title),
-                Self::AuthorAsc => cmp_ascii_ci(&ba.author, &bb.author),
-                Self::AuthorDesc => cmp_ascii_ci(&bb.author, &ba.author),
-                Self::Narrator => cmp_ascii_ci(&ba.narrator, &bb.narrator),
+                Self::ProgressMost => bb.progress().total_cmp(&ba.progress()),
+                Self::ProgressLeast => ba.progress().total_cmp(&bb.progress()),
+                _ => Ordering::Equal,
             };
-            ord.then_with(|| cmp_ascii_ci(&ba.title, &bb.title))
+            ord.then_with(|| fold_text(&ba.title).cmp(&fold_text(&bb.title)))
+                .then_with(|| a.cmp(&b))
         });
     }
 }
@@ -413,13 +481,20 @@ pub enum ListSurface {
 pub enum CollectionKind {
     Favorites,
     Queue,
-    Finished,
+    RecentlyAdded,
     InProgress,
     Series(String),
     Author(String),
     Narrator(String),
     Genre(String),
     CustomList(String),
+}
+
+impl CollectionKind {
+    /// Whether the user can remove members from this collection's page.
+    pub fn is_editable(&self) -> bool {
+        matches!(self, Self::Favorites | Self::Queue | Self::CustomList(_))
+    }
 }
 
 pub fn fmt_hms(seconds: f64) -> String {
@@ -465,6 +540,38 @@ pub fn fmt_duration_short(seconds: f64) -> String {
 mod demo;
 pub use demo::demo_books;
 
+#[path = "model_facets.rs"]
+mod facets;
+pub use facets::{FacetKind, Facets, fold_text, now_ms, people};
+
+/// A search text split into folded words; a book matches when every word occurs in one of
+/// its searchable fields.
+pub struct SearchQuery(Vec<String>);
+
+impl SearchQuery {
+    pub fn new(query: &str) -> Self {
+        Self(
+            fold_text(query)
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn matches(&self, book: &Book) -> bool {
+        let mut haystack = String::new();
+        for field in book.search_fields() {
+            haystack.push_str(&fold_text(field));
+            haystack.push('\n');
+        }
+        self.0.iter().all(|word| haystack.contains(word.as_str()))
+    }
+}
+
 /// Groups candidate twins: the title folded to lowercase words.
 pub fn merge_key(title: &str) -> String {
     words(title).join(" ")
@@ -479,8 +586,12 @@ pub fn same_book(a: &Book, b: &Book) -> bool {
         && b.duration > 0.0
         && close
         && merge_key(&a.title) == merge_key(&b.title)
-        && compatible(&authors(&a.author), &authors(&b.author), |x, y| x.iter().any(|n| y.contains(n)))
-        && compatible(&language(&a.language), &language(&b.language), |x, y| x == y)
+        && compatible(&authors(&a.author), &authors(&b.author), |x, y| {
+            x.iter().any(|n| y.contains(n))
+        })
+        && compatible(&language(&a.language), &language(&b.language), |x, y| {
+            x == y
+        })
 }
 
 fn compatible<T: Default + PartialEq>(a: &T, b: &T, same: impl Fn(&T, &T) -> bool) -> bool {
@@ -507,7 +618,12 @@ fn authors(text: &str) -> Vec<String> {
 
 /// The ISO 639-1 code for a language tag or name, lowercase; empty when unknown.
 fn language(text: &str) -> String {
-    let primary = text.trim().split(['-', '_']).next().unwrap_or_default().to_lowercase();
+    let primary = text
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
     match primary.as_str() {
         "" | "und" | "unknown" => String::new(),
         "ger" | "deu" | "german" | "deutsch" => "de".into(),
@@ -522,7 +638,7 @@ fn language(text: &str) -> String {
 
 #[cfg(test)]
 mod merge_tests {
-    use super::{finish_margin, reached_end, same_book, Book};
+    use super::{Book, finish_margin, reached_end, same_book};
 
     fn book(title: &str, author: &str, duration: f64, language: &str) -> Book {
         let mut book = super::demo_books().remove(0);
@@ -538,8 +654,16 @@ mod merge_tests {
         let local = book("Das Klugscheißerchen", "Marc-Uwe Kling", 1741.93, "");
         let server = book("das klugscheisserchen", "Marc-Uwe Kling", 1741.93, "");
         assert!(same_book(&local, &server));
-        let co_author = book("Das NEINhorn", "Boris Löbsack, Marc-Uwe Kling", 2532.84, "de");
-        assert!(same_book(&book("Das NEINhorn", "Marc-Uwe Kling", 2533.9, "German"), &co_author));
+        let co_author = book(
+            "Das NEINhorn",
+            "Boris Löbsack, Marc-Uwe Kling",
+            2532.84,
+            "de",
+        );
+        assert!(same_book(
+            &book("Das NEINhorn", "Marc-Uwe Kling", 2533.9, "German"),
+            &co_author
+        ));
     }
 
     #[test]
@@ -552,7 +676,13 @@ mod merge_tests {
             book("Der Osterhase", "Marc-Uwe Kling", 837.2, "de"),
             book("Der Ostermann", "Marc-Uwe Kling", 0.0, "de"),
         ] {
-            assert!(!same_book(&base, &other), "{} {} {}", other.title, other.author, other.duration);
+            assert!(
+                !same_book(&base, &other),
+                "{} {} {}",
+                other.title,
+                other.author,
+                other.duration
+            );
         }
     }
 
@@ -567,5 +697,166 @@ mod merge_tests {
         assert!(!reached_end(novel - 600.0, novel));
         assert!(!reached_end(0.0, 10.0));
         assert!(!reached_end(0.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod browse_tests {
+    use super::{Book, FacetKind, Facets, SearchQuery, SortBy, demo_books};
+
+    fn book(id: &str, title: &str) -> Book {
+        let mut book = demo_books().remove(0);
+        book.id = id.into();
+        book.title = title.into();
+        book.author = String::new();
+        book.narrator = String::new();
+        book.series = String::new();
+        book.genres.clear();
+        book.description = String::new();
+        book.chapters.clear();
+        book.year = String::new();
+        book.position = 0.0;
+        book.finished = false;
+        book.added_at = 0;
+        book.last_listened_at = 0;
+        book
+    }
+
+    fn order(sort: SortBy, books: &[Book]) -> Vec<&str> {
+        let mut indices: Vec<usize> = (0..books.len()).collect();
+        sort.sort_indices(books, &mut indices);
+        indices.into_iter().map(|i| books[i].id.as_str()).collect()
+    }
+
+    #[test]
+    fn recent_activity_ranks_by_last_listened_not_by_addition() {
+        let mut old_played = book("old-played", "Old");
+        old_played.position = 100.0;
+        old_played.added_at = 1;
+        old_played.last_listened_at = 9_000;
+        let mut newer_played = book("newer-played", "Newer");
+        newer_played.position = 100.0;
+        newer_played.added_at = 2;
+        newer_played.last_listened_at = 5_000;
+        let mut untouched = book("untouched", "Fresh");
+        untouched.added_at = 99;
+        let mut started_without_time = book("no-time", "Legacy");
+        started_without_time.position = 50.0;
+        started_without_time.added_at = 3;
+        let books = [untouched, newer_played, started_without_time, old_played];
+        assert_eq!(
+            order(SortBy::RecentActivity, &books),
+            ["old-played", "newer-played", "no-time", "untouched"]
+        );
+        assert_eq!(
+            order(SortBy::LeastRecentActivity, &books),
+            ["newer-played", "old-played", "no-time", "untouched"]
+        );
+        assert_eq!(
+            order(SortBy::RecentlyAdded, &books),
+            ["untouched", "no-time", "newer-played", "old-played"]
+        );
+    }
+
+    #[test]
+    fn a_missing_release_year_sorts_last_in_both_directions() {
+        let mut a = book("a", "Alpha");
+        a.year = "2001".into();
+        let mut b = book("b", "Beta");
+        b.year = "1998".into();
+        let missing = book("missing", "Aardvark");
+        let mut malformed = book("malformed", "Bravo");
+        malformed.year = "n/a".into();
+        let mut tie = book("tie", "Zulu");
+        tie.year = "2001".into();
+        let books = [missing, a, malformed, b, tie];
+        assert_eq!(
+            order(SortBy::ReleaseNewest, &books),
+            ["a", "tie", "b", "missing", "malformed"]
+        );
+        assert_eq!(
+            order(SortBy::ReleaseOldest, &books),
+            ["b", "a", "tie", "missing", "malformed"]
+        );
+    }
+
+    #[test]
+    fn progress_and_narrator_sort_in_both_directions() {
+        let mut half = book("half", "Half");
+        half.duration = 1000.0;
+        half.position = 500.0;
+        let mut finished = book("done", "Done");
+        finished.finished = true;
+        let fresh = book("fresh", "Fresh");
+        let books = [half, finished, fresh];
+        assert_eq!(
+            order(SortBy::ProgressMost, &books),
+            ["done", "half", "fresh"]
+        );
+        assert_eq!(
+            order(SortBy::ProgressLeast, &books),
+            ["fresh", "half", "done"]
+        );
+
+        let mut a = book("a", "A");
+        a.narrator = "Émile Zola".into();
+        let mut b = book("b", "B");
+        b.narrator = "Alain Zed".into();
+        let books = [a, b];
+        assert_eq!(order(SortBy::Narrator, &books), ["b", "a"]);
+        assert_eq!(order(SortBy::NarratorDesc, &books), ["a", "b"]);
+    }
+
+    #[test]
+    fn search_finds_descriptions_chapters_and_accented_names() {
+        let mut novel = book("novel", "Quiet Harbour");
+        novel.description = "A heron watches the mudflats".into();
+        novel.author = "Éric Müller".into();
+        novel.chapters = vec![super::Chapter {
+            id: 0,
+            start: 0.0,
+            end: 10.0,
+            title: "The Tidewater Gate".into(),
+        }];
+        for (query, expected) in [
+            ("heron", true),
+            ("eric muller", true),
+            ("ÉRIC", true),
+            ("tidewater", true),
+            ("heron gate", true),
+            ("heron lighthouse", false),
+        ] {
+            assert_eq!(SearchQuery::new(query).matches(&novel), expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn facets_narrow_by_contributor_decade_and_language() {
+        let mut a = book("a", "A");
+        a.author = "Mara Vale, Nina Moss".into();
+        a.narrator = "Eleanor Hart".into();
+        a.year = "1994".into();
+        a.language = "German".into();
+        let mut b = book("b", "B");
+        b.author = "Nina Moss".into();
+        b.year = "2003".into();
+        b.language = "en".into();
+        assert_eq!(FacetKind::Decade.values(&a), ["1990"]);
+        assert_eq!(FacetKind::Language.values(&a), ["de"]);
+
+        let mut facets = Facets::default();
+        facets.set(FacetKind::Contributor, Some("nina moss".into()));
+        assert!(facets.includes_except(&a, || false, None));
+        assert!(facets.includes_except(&b, || false, None));
+        facets.set(FacetKind::Decade, Some("2000".into()));
+        assert!(!facets.includes_except(&a, || false, None));
+        assert!(facets.includes_except(&b, || false, None));
+        assert!(facets.includes_except(&a, || false, Some(FacetKind::Decade)));
+        facets.downloaded = Some(true);
+        assert!(!facets.includes_except(&b, || false, None));
+        assert!(facets.includes_except(&b, || true, None));
+        assert_eq!(facets.count(), 3);
+        facets.clear();
+        assert!(facets.is_empty());
     }
 }

@@ -9,6 +9,8 @@ const HEADER: u128 = 0x6cce6200aa00d9a6_11cf_668e_75b22630;
 const FILE_PROPERTIES: u128 = 0x6553200cc000e48e_11cf_a947_8cabdca1;
 const CONTENT: u128 = 0x6cce6200aa00d9a6_11cf_668e_75b22633;
 const EXTENDED_CONTENT: u128 = 0x50a85ec9a000f097_11d2_e307_d2d0a440;
+const STREAM_PROPERTIES: u128 = 0x6553200cc000e68e_11cf_a9b7_b7dc0791;
+const AUDIO_MEDIA: u128 = 0x2b445c5f8000fda8_11cf_5b4d_f8699e40;
 const HEADER_EXTENSION: u128 = 0x6553200cc000e38e_11cf_a92e_5fbf03b5;
 const METADATA: u128 = 0xca4cfa448caa6784_4877_5baf_c5f8cbea;
 const METADATA_LIBRARY: u128 = 0x5470454e131d41a1_49d1_9498_44231c94;
@@ -18,36 +20,75 @@ const HEADER_LIMIT: usize = 8 * 1024 * 1024;
 struct Header<'a> {
     probe: TrackProbe,
     cover: Option<(&'a [u8], bool)>,
+    audio: bool,
 }
 
-pub(super) fn probe(file: &FileHandle) -> Option<TrackProbe> {
-    let data = header_bytes(file)?;
+/// Outcome of reading the ASF header object.
+enum Loaded {
+    Bytes(Vec<u8>),
+    /// The file was read and is not an ASF container.
+    NotAsf,
+    /// The header could not be read completely or is too large to inspect.
+    Unavailable,
+}
+
+/// Reads tags and the audio-stream verdict. `playable` is `Some(true)` only when the header
+/// declares an audio stream, `Some(false)` for a verified non-ASF file or a header without one,
+/// and `None` when the header could not be read.
+pub(super) fn probe(file: &FileHandle) -> TrackProbe {
+    let data = match load(file) {
+        Loaded::Bytes(data) => data,
+        Loaded::NotAsf => {
+            return TrackProbe {
+                playable: Some(false),
+                ..TrackProbe::default()
+            };
+        }
+        Loaded::Unavailable => return TrackProbe::default(),
+    };
     let header = parse(&data);
-    Some(TrackProbe {
+    TrackProbe {
         has_cover: header.cover.is_some(),
+        playable: Some(header.audio),
         ..header.probe
-    })
+    }
 }
 
 pub(super) fn cover(file: &FileHandle) -> Option<Vec<u8>> {
-    let data = header_bytes(file)?;
+    let Loaded::Bytes(data) = load(file) else {
+        return None;
+    };
     parse(&data).cover.map(|(bytes, _)| bytes.to_vec())
 }
 
-fn header_bytes(file: &FileHandle) -> Option<Vec<u8>> {
-    let mut input = file.reader().ok()?;
+fn load(file: &FileHandle) -> Loaded {
+    let Ok(mut input) = file.reader() else {
+        return Loaded::Unavailable;
+    };
     let mut header = [0; 30];
-    input.read_exact(&mut header).ok()?;
-    if u128::from_le_bytes(header[..16].try_into().ok()?) != HEADER {
-        return None;
+    if let Err(error) = input.read_exact(&mut header) {
+        let short = error.kind() == std::io::ErrorKind::UnexpectedEof
+            && file.size().is_some_and(|size| size < 30);
+        return if short {
+            Loaded::NotAsf
+        } else {
+            Loaded::Unavailable
+        };
     }
-    let len = u64::from_le_bytes(header[16..24].try_into().ok()?).checked_sub(30)?;
+    if u128::from_le_bytes(header[..16].try_into().unwrap()) != HEADER {
+        return Loaded::NotAsf;
+    }
+    let Some(len) = u64::from_le_bytes(header[16..24].try_into().unwrap()).checked_sub(30) else {
+        return Loaded::NotAsf;
+    };
     if len > HEADER_LIMIT as u64 {
-        return None;
+        return Loaded::Unavailable;
     }
     let mut data = Vec::new();
-    input.take(len).read_to_end(&mut data).ok()?;
-    (data.len() as u64 == len).then_some(data)
+    match input.take(len).read_to_end(&mut data) {
+        Ok(_) if data.len() as u64 == len => Loaded::Bytes(data),
+        _ => Loaded::Unavailable,
+    }
 }
 
 fn parse(data: &[u8]) -> Header<'_> {
@@ -65,6 +106,7 @@ fn objects<'a>(mut bytes: &'a [u8], extended: bool, result: &mut Header<'a>) {
                 result.probe.metadata.duration =
                     play.saturating_sub(preroll.saturating_mul(10_000)) as f64 / 10_000_000.0;
             }
+            STREAM_PROPERTIES if !extended && audio_stream(payload) => result.audio = true,
             CONTENT => {
                 content(payload, result);
             }
@@ -83,6 +125,16 @@ fn objects<'a>(mut bytes: &'a [u8], extended: bool, result: &mut Header<'a>) {
             _ => (),
         }
     }
+}
+
+/// A stream properties object declares audio when its type is audio media and the WAVEFORMATEX
+/// type-specific data it announces is present.
+fn audio_stream(payload: &[u8]) -> bool {
+    if payload.len() < 54 || u128::from_le_bytes(payload[..16].try_into().unwrap()) != AUDIO_MEDIA {
+        return false;
+    }
+    let specific = u32::from_le_bytes(payload[40..44].try_into().unwrap()) as usize;
+    specific >= 16 && payload.len() >= 54 + specific
 }
 
 fn object<'a>(bytes: &mut &'a [u8]) -> Option<(u128, &'a [u8])> {

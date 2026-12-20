@@ -8,7 +8,8 @@ use hobel::{FileHandle, FolderEntry, FolderHandle};
 use super::layout::{self, disc_number, file_order, normalized, sequence};
 use super::probe::{self, TrackProbe};
 use super::sidecar::{self, Metadata};
-use super::{GroupingMode, LocalChapter, LocalTrack, ScanProgress, ScannedBook};
+use super::timeline::{merge_tags, timeline};
+use super::{GroupingMode, LocalTrack, ScanProgress, ScannedBook};
 
 const AUDIO: &[&str] = &[
     "m4b", "m4a", "mp3", "mp4", "opus", "ogg", "flac", "wav", "aac", "aiff", "alac", "wma",
@@ -213,11 +214,8 @@ pub(super) fn folder_progressive(
             merged.cover_path = quick.cover_path;
             merged.cover_uri = quick.cover_uri;
             if merged.tracks.len() == quick.tracks.len() {
-                let live_by_path: HashMap<&str, &LocalTrack> = quick
-                    .tracks
-                    .iter()
-                    .map(|t| (t.path.as_str(), t))
-                    .collect();
+                let live_by_path: HashMap<&str, &LocalTrack> =
+                    quick.tracks.iter().map(|t| (t.path.as_str(), t)).collect();
                 for track in &mut merged.tracks {
                     if let Some(live) = live_by_path.get(track.path.as_str()) {
                         track.handle = live.handle.clone();
@@ -254,9 +252,8 @@ pub(super) fn folder_progressive(
         final_books[slot] = book.clone();
         batch.push(book);
         let completed = already_done + probed_idx + 1;
-        let should_flush = completed == total
-            || batch.len() >= 16
-            || last_flush.elapsed().as_millis() >= 650;
+        let should_flush =
+            completed == total || batch.len() >= 16 || last_flush.elapsed().as_millis() >= 650;
         if should_flush {
             last_flush = Instant::now();
             on_progress(ScanProgress::Enriched {
@@ -270,6 +267,8 @@ pub(super) fn folder_progressive(
 }
 
 /// Enriches a quick-indexed book on demand when opened or played before background probing lands.
+/// Runs the same track ordering, timeline and tag precedence as the full scan. Values that the
+/// quick pass could only have taken from folder and file names yield to audio tags.
 pub(super) fn enrich_single_book(book: &ScannedBook) -> ScannedBook {
     if book.metadata_complete || book.tracks.is_empty() {
         return book.clone();
@@ -278,106 +277,50 @@ pub(super) fn enrich_single_book(book: &ScannedBook) -> ScannedBook {
     let mut probes: Vec<(LocalTrack, TrackProbe)> = book
         .tracks
         .iter()
-        .map(|track| (track.clone(), probe::track(&track.handle)))
+        .map(|track| (track.clone(), probe::track(&track.file_handle())))
         .collect();
-    probes.sort_by_key(|(track, probe)| {
-        let stem_str = Path::new(&track.path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&track.path);
-        let (disc, part) = file_order(stem_str);
-        (
-            probe.disc.or(disc).unwrap_or(1),
-            probe.track.or(part).unwrap_or(u32::MAX),
-            track.path.clone(),
-        )
-    });
-    let has_embedded_cover = book.has_embedded_cover || probes.iter().any(|(_, p)| p.has_cover);
-    let measured_duration: f64 = probes.iter().map(|(_, p)| p.metadata.duration).sum();
-    let duration = if measured_duration > 0.0 {
-        measured_duration
-    } else {
-        book.duration.max(
-            probes
-                .iter()
-                .flat_map(|(_, p)| &p.metadata.chapters)
-                .map(|c| c.end)
-                .fold(0.0, f64::max),
-        )
-    };
-    let mut offset = 0.0;
-    let mut track_chapters = Vec::new();
-    let mut tracks = Vec::with_capacity(probes.len());
-    let mut probe_meta = Metadata::default();
-    for (mut track, mut probe) in probes {
-        let track_duration = if single {
-            duration
-        } else {
-            probe.metadata.duration
-        };
-        let title = if probe.metadata.title.is_empty() {
-            track.title.clone()
-        } else {
-            probe.metadata.title.clone()
-        };
-        track.title = title.clone();
-        track.start_offset = offset;
-        track.duration = track_duration;
-        track.playable = probe.playable;
-        tracks.push(track);
-        if single {
-            track_chapters = std::mem::take(&mut probe.metadata.chapters);
-            if probe.metadata.title.is_empty() && !probe.album.is_empty() {
-                probe.metadata.title = probe.album;
-            }
-        } else {
-            track_chapters.push(LocalChapter {
-                id: track_chapters.len() as u32,
-                start: offset,
-                end: offset + track_duration,
-                title,
-            });
-            probe.metadata.title = probe.album;
-            probe.metadata.chapters.clear();
-        }
-        probe.metadata.duration = 0.0;
-        probe_meta.fill(probe.metadata);
-        offset += track_duration;
-    }
+    probes.sort_by_cached_key(|(track, probe)| persisted_order(track, probe));
+    let (sources, entries): (Vec<_>, Vec<_>) = probes
+        .into_iter()
+        .map(|(track, probe)| {
+            let fallback = track.title.clone();
+            (track, (fallback, probe))
+        })
+        .unzip();
+    let mut tags = Metadata::default();
+    let timeline = timeline(entries, single, false, book.duration, &mut tags);
 
     let mut out = book.clone();
-    let series_label = probe_meta.series_label();
-    if out.author.is_empty() {
-        out.author = probe_meta.author;
+    out.tracks = sources
+        .into_iter()
+        .zip(&timeline.tracks)
+        .map(|(mut track, placed)| {
+            track.title.clone_from(&placed.title);
+            track.start_offset = placed.start;
+            track.duration = placed.duration;
+            track.playable = placed.playable;
+            track
+        })
+        .collect();
+    if timeline.duration > 0.0 {
+        out.duration = timeline.duration;
     }
-    if out.narrator.is_empty() {
-        out.narrator = probe_meta.narrator;
+    let placeholders = !out.chapters.is_empty()
+        && out
+            .chapters
+            .iter()
+            .all(|chapter| chapter.end <= chapter.start);
+    if placeholders {
+        out.chapters.clear();
     }
-    if out.description.is_empty() {
-        out.description = probe_meta.description;
-    }
-    if out.series.is_empty() {
-        out.series = series_label;
-    }
-    if out.genres.is_empty() {
-        out.genres = probe_meta.genres;
-    }
-    if out.year.is_empty() {
-        out.year = probe_meta.year;
-    }
-    if duration > 0.0 {
-        out.duration = duration;
-    }
-    if out.chapters.is_empty() {
-        out.chapters = if single {
-            probe::finish_chapters(track_chapters, out.duration)
-        } else {
-            track_chapters
-        };
-    }
-    out.tracks = tracks;
-    out.has_embedded_cover = has_embedded_cover;
-    out.metadata_complete = true;
+    out.chapters = if out.chapters.is_empty() {
+        probe::finish_chapters(timeline.chapters, out.duration)
+    } else {
+        probe::finish_chapters(std::mem::take(&mut out.chapters), out.duration)
+    };
+    merge_tags(&mut out, tags);
+    out.has_embedded_cover |= timeline.has_cover;
+    out.metadata_complete = timeline.complete;
     out
 }
 
@@ -560,93 +503,61 @@ fn build_book_ref(source_id: &str, entry: &BookEntry<'_>, probe_audio: bool) -> 
         })
         .collect();
     probes.sort_by_key(|(track, probe)| order(track, probe));
-    let has_embedded_cover = probes.iter().any(|(_, probe)| probe.has_cover);
-    let measured_duration = probes
-        .iter()
-        .map(|(_, probe)| probe.metadata.duration)
-        .sum::<f64>();
-    let duration = if measured_duration > 0.0 {
-        measured_duration
-    } else {
-        meta.duration.max(
-            meta.chapters
-                .iter()
-                .chain(
-                    probes
-                        .iter()
-                        .flat_map(|(_, track)| &track.metadata.chapters),
-                )
-                .map(|chapter| chapter.end)
-                .fold(0.0, f64::max),
-        )
-    };
-    let mut offset = 0.0;
-    let mut track_chapters = Vec::new();
-    let mut tracks = Vec::with_capacity(probes.len());
     let added_at = probes
         .iter()
         .filter_map(|(track, _)| timestamp(track.file))
         .max()
         .unwrap_or_default();
-    for (track, mut probe) in probes {
-        let track_duration = if single {
-            duration
-        } else {
-            probe.metadata.duration
-        };
-        let title = if probe.metadata.title.is_empty() {
-            layout::track_title(stem(track.file)).to_owned()
-        } else {
-            probe.metadata.title.clone()
-        };
-        let parent = track.subdirectory.map_or_else(
-            || relative_dir.clone(),
-            |subdir| join(&relative_dir, subdir),
-        );
-        tracks.push(LocalTrack {
-            path: path_for(track.file, &parent),
-            uri: track.file.uri().map(str::to_owned),
-            title: title.clone(),
-            start_offset: offset,
-            duration: track_duration,
-            file_size: track.file.size(),
-            modified_ms: track.file.modified_ms(),
-            playable: if probe_audio { probe.playable } else { None },
-            handle: track.file.clone(),
-        });
-        if single {
-            track_chapters = std::mem::take(&mut probe.metadata.chapters);
-            if probe.metadata.title.is_empty() || (book.owned && !probe.album.is_empty()) {
-                probe.metadata.title = probe.album;
+    let floor = meta
+        .chapters
+        .iter()
+        .map(|chapter| chapter.end)
+        .fold(meta.duration, f64::max);
+    let (sources, entries): (Vec<_>, Vec<_>) = probes
+        .into_iter()
+        .map(|(track, probe)| {
+            let fallback = layout::track_title(stem(track.file)).to_owned();
+            (track, (fallback, probe))
+        })
+        .unzip();
+    let timeline = timeline(entries, single, book.owned, floor, &mut meta);
+    let duration = timeline.duration;
+    let tracks: Vec<LocalTrack> = sources
+        .iter()
+        .zip(&timeline.tracks)
+        .map(|(track, placed)| {
+            let parent = track.subdirectory.map_or_else(
+                || relative_dir.clone(),
+                |subdir| join(&relative_dir, subdir),
+            );
+            LocalTrack {
+                path: path_for(track.file, &parent),
+                uri: track.file.uri().map(str::to_owned),
+                title: placed.title.clone(),
+                start_offset: placed.start,
+                duration: placed.duration,
+                file_size: track.file.size(),
+                modified_ms: track.file.modified_ms(),
+                playable: if probe_audio { placed.playable } else { None },
+                handle: track.file.clone(),
             }
-        } else {
-            track_chapters.push(LocalChapter {
-                id: track_chapters.len() as u32,
-                start: offset,
-                end: offset + track_duration,
-                title,
-            });
-            probe.metadata.title = probe.album;
-            probe.metadata.chapters.clear();
-        }
-        probe.metadata.duration = 0.0;
-        meta.fill(probe.metadata);
-        offset += track_duration;
-    }
+        })
+        .collect();
 
     let (ancestors, path) = inferred(trail, book);
     meta.fill(ancestors);
     meta.fill(path);
     let mut chapters = probe::finish_chapters(std::mem::take(&mut meta.chapters), duration);
     if chapters.is_empty() {
-        chapters = if single {
-            probe::finish_chapters(track_chapters, duration)
-        } else {
-            track_chapters
-        };
+        chapters = probe::finish_chapters(timeline.chapters, duration);
     }
     let series = meta.series_label();
-    let fingerprint = compute_fingerprint(&tracks, cover_path.as_deref(), cover);
+    let mut sidecars = sidecar::book_files(&[sibling_files, &dir.files]);
+    for ancestor in logical_trail(trail, book.owned).iter().rev().take(2) {
+        sidecars.extend(sidecar::named_file(&ancestor.files, "series.nfo"));
+        sidecars.extend(sidecar::named_file(&ancestor.files, "author.nfo"));
+    }
+    let fingerprint = compute_fingerprint(&tracks, cover_path.as_deref(), cover, &sidecars);
     ScannedBook {
         id: stable_id(source_id, &book_path, book.owned),
         source_id: source_id.into(),
@@ -663,9 +574,9 @@ fn build_book_ref(source_id: &str, entry: &BookEntry<'_>, probe_audio: bool) -> 
         chapters,
         tracks,
         cover_path,
-        has_embedded_cover,
+        has_embedded_cover: timeline.has_cover,
         added_at,
-        metadata_complete: probe_audio,
+        metadata_complete: probe_audio && timeline.complete,
         fingerprint,
         cover_uri,
         cover: cover.cloned(),
@@ -706,15 +617,21 @@ fn collapsed_children(dir: &Directory) -> Option<Vec<Track<'_>>> {
     )
 }
 
-fn inferred(trail: &[&Directory], book: &Book<'_>) -> (Metadata, Metadata) {
-    let dir = *trail.last().unwrap();
-    let mut ancestors = Metadata::default();
-    let logical_dir = if book.owned {
+fn logical_trail<'t, 'a>(trail: &'t [&'a Directory], owned: bool) -> &'t [&'a Directory] {
+    let logical = if owned {
         trail.len().saturating_sub(1)
     } else {
         trail.len()
     };
-    for ancestor in trail[..logical_dir].iter().rev().take(2) {
+    &trail[..logical]
+}
+
+fn inferred(trail: &[&Directory], book: &Book<'_>) -> (Metadata, Metadata) {
+    let dir = *trail.last().unwrap();
+    let mut ancestors = Metadata::default();
+    let logical = logical_trail(trail, book.owned);
+    let logical_dir = logical.len();
+    for ancestor in logical.iter().rev().take(2) {
         if ancestors.series.is_empty() {
             ancestors.series = ancestor.series.clone().unwrap_or_default();
         }
@@ -779,6 +696,28 @@ fn order<'a>(track: &Track<'a>, probe: &TrackProbe) -> (u32, u32, &'a str) {
     )
 }
 
+/// Playback order of an already scanned track. Mirrors `order`, taking the disc folder from the
+/// track's parent directory.
+fn persisted_order(track: &LocalTrack, probe: &TrackProbe) -> (u32, u32, String) {
+    let path = Path::new(&track.path);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&track.path);
+    let stem = path.file_stem().and_then(|n| n.to_str()).unwrap_or(name);
+    let folder = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|n| n.to_str())
+        .and_then(disc_number);
+    let (disc, part) = file_order(stem);
+    (
+        folder.or(probe.disc).or(disc).unwrap_or(1),
+        probe.track.or(part).unwrap_or(u32::MAX),
+        name.to_owned(),
+    )
+}
+
 fn stem(file: &FileHandle) -> &str {
     Path::new(file.name())
         .file_stem()
@@ -825,6 +764,7 @@ fn compute_fingerprint(
     tracks: &[LocalTrack],
     cover_path: Option<&str>,
     cover: Option<&FileHandle>,
+    sidecars: &[&FileHandle],
 ) -> u64 {
     let mut hash = 0xcbf29ce484222325_u64;
     let mut feed = |bytes: &[u8]| {
@@ -852,6 +792,16 @@ fn compute_fingerprint(
     if let Some(c) = cover {
         feed(&c.size().unwrap_or(0).to_le_bytes());
         feed(&c.modified_ms().unwrap_or(0).to_le_bytes());
+    }
+    // Books without sidecars keep their previous fingerprint.
+    if !sidecars.is_empty() {
+        feed(b"sidecars:");
+        for file in sidecars {
+            feed(file.name().as_bytes());
+            feed(&[0]);
+            feed(&file.size().unwrap_or(0).to_le_bytes());
+            feed(&file.modified_ms().unwrap_or(0).to_le_bytes());
+        }
     }
     if hash == 0 { 1 } else { hash }
 }

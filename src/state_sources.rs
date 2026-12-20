@@ -1,20 +1,53 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use hobel::Tx;
 
-use super::storage::background;
 use super::State;
+use super::storage::background;
 use crate::api::{Account, Client, Error};
 use crate::local::{LocalSourceConfig, ScanProgress, ScannedBook};
-use crate::model::{merge_key, same_book, AuthSession, Book, Library};
+use crate::model::{AuthSession, Book, Library, merge_key, same_book};
 use crate::sources::{
     LibrarySource, LocalProgress, ServerSourceConfig, SourceStatus, book_from_scanned,
     build_source_list, next_source_id, tag_server_book,
 };
 
 impl State {
+    fn begin_source_request(&mut self, id: &str) -> u64 {
+        self.source_sequence += 1;
+        self.source_requests
+            .insert(id.to_owned(), self.source_sequence);
+        self.source_sequence
+    }
+
+    fn finish_source_request(&mut self, id: &str, request: u64) -> bool {
+        if self.source_requests.get(id) != Some(&request) {
+            return false;
+        }
+        self.source_requests.remove(id);
+        if self.source_requests.is_empty() {
+            self.refresh.complete();
+        }
+        true
+    }
+
+    pub(super) fn invalidate_source(&mut self, id: &str) {
+        if let Some(&request) = self.source_requests.get(id) {
+            self.finish_source_request(id, request);
+        }
+        self.detail_seq += 1;
+        self.detail_loading = None;
+        self.play_seq += 1;
+        self.play_loading = None;
+        if self.player.book().is_some_and(|b| b.source_id == id) {
+            self.player.stop();
+            self.sheet.close();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.cancel_source_downloads(id, false);
+    }
+
     pub fn configured_sources(&self) -> Vec<LibrarySource> {
         build_source_list(
             &self.local_sources,
@@ -39,6 +72,13 @@ impl State {
     }
 
     pub fn client_for(&self, source_id: &str) -> Option<Client> {
+        if !self
+            .server_sources
+            .iter()
+            .any(|s| s.enabled && s.id == source_id)
+        {
+            return None;
+        }
         self.server_sessions
             .get(source_id)
             .and_then(|session| Client::authorized(session).ok())
@@ -77,6 +117,7 @@ impl State {
         scanned: Vec<ScannedBook>,
         status: SourceStatus,
     ) {
+        self.leave_demo();
         self.scanned_books
             .retain(|_, book| book.source_id != source_id);
         let source_name = self
@@ -233,6 +274,16 @@ impl State {
         library: Library,
         raw_books: Vec<Book>,
     ) {
+        if !self.server_sources.iter().any(|s| {
+            s.id == source_id
+                && s.enabled
+                && s.username == account.session.username
+                && s.server == account.session.server
+                && s.library_id.as_ref().is_none_or(|id| id == &library.id)
+        }) {
+            return;
+        }
+        self.leave_demo();
         if let Some(cfg) = self.server_sources.iter_mut().find(|s| s.id == source_id) {
             cfg.library_id = Some(library.id.clone());
             cfg.library_name = Some(library.name.clone());
@@ -264,12 +315,38 @@ impl State {
         self.source_statuses
             .insert(source_id.to_owned(), SourceStatus::Ready { count });
 
-        for mut mark in account.bookmarks {
+        self.storage.live_bookmarks.retain(|saved| {
+            if saved.server != account.session.server || saved.username != account.session.username
+            {
+                return true;
+            }
+            let mut mark = saved.bookmark.clone();
+            if !self.source_books[source_id]
+                .iter()
+                .any(|b| b.remote_id.as_ref() == Some(&mark.library_item_id))
+            {
+                return true;
+            }
             mark.library_item_id = format!("{source_id}:{}", mark.library_item_id);
-            if !self.bookmarks.iter().any(|existing| {
-                existing.library_item_id == mark.library_item_id
-                    && existing.time.floor() == mark.time.floor()
+            if !self.bookmarks.iter().any(|m| {
+                m.library_item_id == mark.library_item_id
+                    && m.time == mark.time
+                    && m.note == mark.note
             }) {
+                self.bookmarks.push(mark);
+            }
+            false
+        });
+        for mut mark in account.bookmarks {
+            if !self.source_books[source_id]
+                .iter()
+                .any(|b| b.remote_id.as_ref() == Some(&mark.library_item_id))
+            {
+                continue;
+            }
+            mark.library_item_id = format!("{source_id}:{}", mark.library_item_id);
+            mark.id = format!("srv:{}:{}", mark.library_item_id, mark.time.to_bits());
+            if !self.bookmarks.iter().any(|existing| existing.id == mark.id) {
                 self.bookmarks.push(mark);
             }
         }
@@ -304,6 +381,7 @@ impl State {
                             };
                             book.finished = progress.finished
                                 || crate::model::reached_end(book.position, book.duration);
+                            book.last_listened_at = progress.updated_at;
                         }
                         merged.push(book);
                     }
@@ -313,7 +391,10 @@ impl State {
 
         let mut local_by_key: HashMap<String, Vec<usize>> = HashMap::new();
         for (idx, book) in merged.iter().enumerate() {
-            local_by_key.entry(merge_key(&book.title)).or_default().push(idx);
+            local_by_key
+                .entry(merge_key(&book.title))
+                .or_default()
+                .push(idx);
         }
         for srv in &self.server_sources {
             if !srv.enabled {
@@ -324,16 +405,20 @@ impl State {
                     if !seen.insert(book.id.clone()) {
                         continue;
                     }
-                    let twin = local_by_key.get(&merge_key(&book.title)).and_then(|candidates| {
-                        candidates.iter().copied().find(|&idx| {
-                            !self.server_copies.contains_key(&merged[idx].id)
-                                && same_book(&merged[idx], book)
-                        })
-                    });
+                    let twin = local_by_key
+                        .get(&merge_key(&book.title))
+                        .and_then(|candidates| {
+                            candidates.iter().copied().find(|&idx| {
+                                !self.server_copies.contains_key(&merged[idx].id)
+                                    && same_book(&merged[idx], book)
+                            })
+                        });
                     match twin {
                         Some(idx) => {
                             let local = &mut merged[idx];
                             local.finished |= book.finished;
+                            local.last_listened_at =
+                                local.last_listened_at.max(book.last_listened_at);
                             if !local.finished && local.position <= 0.0 {
                                 local.position = book.position.min(local.duration);
                             }
@@ -346,9 +431,8 @@ impl State {
         }
 
         merged.sort_by(|a, b| {
-            b.in_progress()
-                .cmp(&a.in_progress())
-                .then_with(|| b.added_at.cmp(&a.added_at))
+            b.added_at
+                .cmp(&a.added_at)
                 .then_with(|| a.title.cmp(&b.title))
         });
 
@@ -375,17 +459,6 @@ impl State {
             }
         });
 
-        if !self.demo_mode && !self.storage.local_bookmarks.is_empty() {
-            for mark in &self.storage.local_bookmarks {
-                if !self.bookmarks.iter().any(|existing| {
-                    existing.library_item_id == mark.library_item_id
-                        && existing.time.floor() == mark.time.floor()
-                }) {
-                    self.bookmarks.push(mark.clone());
-                }
-            }
-        }
-
         if queue_covers {
             self.queue_cover_loads();
         }
@@ -411,7 +484,6 @@ impl State {
             return;
         };
         if !config.enabled {
-            self.source_books.remove(source_id);
             self.source_statuses
                 .insert(source_id.to_owned(), SourceStatus::Idle);
             self.rebuild_merged_catalog();
@@ -448,7 +520,7 @@ impl State {
             }
         });
         let sid = source_id.to_owned();
-        let attempt = self.connection_seq;
+        let attempt = self.begin_source_request(source_id);
         if !(quiet && has_hydrated) {
             self.source_statuses.insert(
                 sid.clone(),
@@ -464,9 +536,7 @@ impl State {
             let mut on_progress = move |progress: ScanProgress| {
                 let sid_inner = sid_cb.clone();
                 handle_cb.update_if(move |state, _| {
-                    if state.connection_seq != attempt
-                        || !state.local_sources.iter().any(|s| s.id == sid_inner)
-                    {
+                    if state.source_requests.get(&sid_inner) != Some(&attempt) {
                         return false;
                     }
                     match progress {
@@ -540,7 +610,7 @@ impl State {
                 ),
             };
             handle.update_if(move |state, tx| {
-                if state.connection_seq != attempt {
+                if !state.finish_source_request(&sid, attempt) {
                     return false;
                 }
                 match result {
@@ -563,6 +633,7 @@ impl State {
                 true
             });
         }) {
+            self.finish_source_request(source_id, attempt);
             self.source_statuses.insert(
                 source_id.to_owned(),
                 SourceStatus::Error(crate::t!("toast.scan_start_error").into()),
@@ -581,7 +652,6 @@ impl State {
             return;
         };
         if !cfg.enabled {
-            self.source_books.remove(source_id);
             self.source_statuses
                 .insert(source_id.to_owned(), SourceStatus::Idle);
             self.rebuild_merged_catalog();
@@ -598,16 +668,15 @@ impl State {
             return;
         };
         let sid = source_id.to_owned();
-        let attempt = self.connection_seq;
+        let attempt = self.begin_source_request(source_id);
         self.source_statuses
             .insert(sid.clone(), SourceStatus::Loading);
         if !background("refresh-server", async move {
             let result = fetch_server_catalog(session, cfg.library_id.clone()).await;
             handle.update_if(move |state, tx| {
-                if state.connection_seq != attempt {
+                if !state.finish_source_request(&sid, attempt) {
                     return false;
                 }
-                state.refresh.complete();
                 match result {
                     Ok((account, library, books)) => {
                         state.apply_server_catalog(&sid, account, library, books);
@@ -624,6 +693,7 @@ impl State {
                 true
             });
         }) {
+            self.finish_source_request(source_id, attempt);
             self.source_statuses.insert(
                 source_id.to_owned(),
                 SourceStatus::Error(crate::t!("toast.sync_start_error").into()),
@@ -656,13 +726,14 @@ impl State {
         for id in server_ids {
             self.refresh_server_source(&id, tx);
         }
-        if self.server_sources.iter().all(|s| !s.enabled) {
+        if self.source_requests.is_empty() {
             self.refresh.complete();
         }
         self.toast(crate::t!("toast.refreshing_sources"), tx);
     }
 
     pub fn toggle_source_enabled(&mut self, source_id: &str, tx: &mut Tx) {
+        self.invalidate_source(source_id);
         if let Some(local) = self.local_sources.iter_mut().find(|s| s.id == source_id) {
             local.enabled = !local.enabled;
             let enabled = local.enabled;
@@ -693,24 +764,43 @@ impl State {
     }
 
     pub fn remove_source(&mut self, source_id: &str, tx: &mut Tx) {
+        self.invalidate_source(source_id);
         let mut removed_name = None;
         if let Some(pos) = self.local_sources.iter().position(|s| s.id == source_id) {
             removed_name = Some(self.local_sources.remove(pos).name);
             self.folder_handles.remove(source_id);
             self.scanned_books.retain(|_, b| b.source_id != source_id);
         } else if let Some(pos) = self.server_sources.iter().position(|s| s.id == source_id) {
+            if let Some(session) = self.server_sessions.remove(source_id)
+                && let Ok(client) = Client::authorized(&session)
+            {
+                client.revoke_media();
+            }
             removed_name = Some(self.server_sources.remove(pos).name);
-            self.server_sessions.remove(source_id);
             self.forget_positions(source_id);
-            self.save_server_credential(source_id, None);
         }
         let Some(name) = removed_name else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.cancel_source_downloads(source_id, true);
+        let prefix = format!("{source_id}:");
+        let owned = |id: &str| {
+            id.starts_with(&prefix)
+                || self
+                    .source_books
+                    .get(source_id)
+                    .is_some_and(|books| books.iter().any(|b| b.id == id))
+        };
+        self.bookmarks.retain(|m| !owned(&m.library_item_id));
+        self.queue.retain(|id| !owned(id));
+        self.favorites.retain(|id| !owned(id));
+        self.local_progress.retain(|id, _| !owned(id));
+        for list in &mut self.custom_lists {
+            list.book_ids.retain(|id| !owned(id));
+        }
+        self.credential_errors.remove(source_id);
+        self.shortcuts_dirty = true;
         self.source_books.remove(source_id);
         self.source_statuses.remove(source_id);
-        if self.player.book().is_some_and(|b| b.source_id == source_id) {
-            self.player.stop();
-            self.sheet.close();
-        }
         self.save_preferences();
         self.save_library_db();
         self.rebuild_merged_catalog();
@@ -721,9 +811,7 @@ impl State {
     }
 
     pub fn record_local_progress(&mut self, id: &str, position: f64, finished: bool) {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
+        let now_ms = crate::model::now_ms();
         self.local_progress.insert(
             id.to_owned(),
             LocalProgress {
@@ -758,51 +846,71 @@ impl State {
     }
 }
 
-pub(crate) async fn fetch_server_catalog(
-    session: AuthSession,
-    preferred_library_id: Option<String>,
-) -> Result<(Account, Library, Vec<Book>), Error> {
-    let client = Client::authorized(&session)?;
-    let account = client.authorize().await?;
-    load_library_from_account(account, preferred_library_id).await
-}
-
-pub(crate) async fn login_and_fetch_catalog(
+/// Signs in and lists the audiobook libraries the account can use.
+pub(crate) async fn login_and_list_libraries(
     server: String,
     username: String,
     password: String,
-) -> Result<(Account, Library, Vec<Book>), Error> {
+) -> Result<(Account, Vec<Library>), Error> {
     let account = Client::new(&server)?.login(&username, &password).await?;
-    load_library_from_account(account, None).await
+    let libraries = book_libraries(&Client::authorized(&account.session)?).await?;
+    Ok((account, libraries))
 }
 
-async fn load_library_from_account(
-    account: Account,
-    preferred_library_id: Option<String>,
+pub(crate) async fn list_libraries(session: AuthSession) -> Result<Vec<Library>, Error> {
+    book_libraries(&Client::authorized(&session)?).await
+}
+
+pub(crate) async fn fetch_library_books(
+    session: &AuthSession,
+    library_id: &str,
+) -> Result<Vec<Book>, Error> {
+    Client::authorized(session)?
+        .fetch_library_items(library_id)
+        .await
+}
+
+/// Loads the catalog of the library a source remembers. A library the server no longer offers
+/// is an error the user resolves by choosing another one, never replaced silently.
+pub(crate) async fn fetch_server_catalog(
+    session: AuthSession,
+    library_id: Option<String>,
 ) -> Result<(Account, Library, Vec<Book>), Error> {
-    let client = Client::authorized(&account.session)?;
+    let client = Client::authorized(&session)?;
+    let account = client.authorize().await?;
+    let mut libraries = book_libraries(&client).await?;
+    let library = match library_id {
+        Some(wanted) => libraries
+            .iter()
+            .position(|library| library.id == wanted)
+            .map(|index| libraries.swap_remove(index))
+            .ok_or_else(|| Error::from(crate::t!("settings.library_missing").to_owned()))?,
+        None if libraries.len() == 1 => libraries.remove(0),
+        None => {
+            return Err(Error::from(crate::t!("settings.library_choose").to_owned()));
+        }
+    };
+    let books = client.fetch_library_items(&library.id).await?;
+    Ok((account, library, books))
+}
+
+async fn book_libraries(client: &Client) -> Result<Vec<Library>, Error> {
     let libraries: Vec<Library> = client
         .fetch_libraries()
         .await?
         .into_iter()
-        .filter(|lib| lib.media_type == "book")
+        .filter(|library| library.media_type == "book")
         .collect();
-    let library = preferred_library_id
-        .and_then(|wanted| libraries.iter().find(|l| l.id == wanted).cloned())
-        .or_else(|| {
-            libraries
-                .into_iter()
-                .min_by_key(|library| library.name != "Kids Audiobooks")
-        })
-        .ok_or_else(crate::api::no_libraries)?;
-    let books = client.fetch_library_items(&library.id).await?;
-    Ok((account, library, books))
+    if libraries.is_empty() {
+        return Err(crate::api::no_libraries());
+    }
+    Ok(libraries)
 }
 
 #[cfg(test)]
 mod merge_tests {
     use crate::local::{GroupingMode, LocalSourceConfig};
-    use crate::model::{demo_books, Book};
+    use crate::model::{Book, demo_books};
     use crate::sources::{LocalProgress, ServerSourceConfig, SourceKind};
     use crate::state::State;
 
@@ -840,14 +948,35 @@ mod merge_tests {
         });
         state.source_books.insert(
             "local-1".into(),
-            vec![book("local-a", "local-1", SourceKind::Local, "Das Klugscheißerchen", 1741.93)],
+            vec![book(
+                "local-a",
+                "local-1",
+                SourceKind::Local,
+                "Das Klugscheißerchen",
+                1741.93,
+            )],
         );
-        let mut heard = book("srv-1:a", "srv-1", SourceKind::Server, "Das Klugscheisserchen", 1741.93);
+        let mut heard = book(
+            "srv-1:a",
+            "srv-1",
+            SourceKind::Server,
+            "Das Klugscheisserchen",
+            1741.93,
+        );
         heard.finished = true;
         heard.position = 1741.93;
         state.source_books.insert(
             "srv-1".into(),
-            vec![heard, book("srv-1:b", "srv-1", SourceKind::Server, "Das Klugscheißerchen", 1200.0)],
+            vec![
+                heard,
+                book(
+                    "srv-1:b",
+                    "srv-1",
+                    SourceKind::Server,
+                    "Das Klugscheißerchen",
+                    1200.0,
+                ),
+            ],
         );
         state
     }
@@ -858,15 +987,29 @@ mod merge_tests {
         state.rebuild_merged_catalog();
         let ids: Vec<&str> = state.books.iter().map(|b| b.id.as_str()).collect();
         assert_eq!(ids.len(), 2, "{ids:?}");
-        assert!(ids.contains(&"local-a") && ids.contains(&"srv-1:b"), "{ids:?}");
+        assert!(
+            ids.contains(&"local-a") && ids.contains(&"srv-1:b"),
+            "{ids:?}"
+        );
         let local = state.book("local-a").unwrap();
         assert!(local.finished, "finished on the server counts locally");
         assert_eq!(state.server_copies["local-a"].id, "srv-1:a");
+        assert_eq!(state.book("srv-1:a").unwrap().id, "local-a");
+        assert_eq!(
+            state.books_by_ids(&["srv-1:a".into()]),
+            state.books_by_ids(&["local-a".into()])
+        );
 
         state.source_filter = Some("srv-1".into());
-        let shown: Vec<&str> =
-            state.filtered_sorted_books().into_iter().map(|i| state.books[i].id.as_str()).collect();
-        assert!(shown.contains(&"local-a"), "the server filter still lists the merged book");
+        let shown: Vec<&str> = state
+            .filtered_sorted_books()
+            .into_iter()
+            .map(|i| state.books[i].id.as_str())
+            .collect();
+        assert!(
+            shown.contains(&"local-a"),
+            "the server filter still lists the merged book"
+        );
 
         state.source_filter = None;
         let mut app = hobel::test::TestApp::phone(state, crate::spec().view);
@@ -874,7 +1017,10 @@ mod merge_tests {
             .update(|s, tx| s.mark_finished(vec!["local-a".into()], false, tx));
         app.runtime_mut().update(|s, _| s.rebuild_merged_catalog());
         let state = app.state();
-        assert!(!state.book("local-a").unwrap().finished, "unmarking also clears the server copy");
+        assert!(
+            !state.book("local-a").unwrap().finished,
+            "unmarking also clears the server copy"
+        );
         assert!(!state.server_copies["local-a"].finished);
     }
 
@@ -884,7 +1030,11 @@ mod merge_tests {
         state.source_books.remove("srv-1");
         state.local_progress.insert(
             "local-a".into(),
-            LocalProgress { position: 1741.93 - 60.0, finished: false, updated_at: 0 },
+            LocalProgress {
+                position: 1741.93 - 60.0,
+                finished: false,
+                updated_at: 0,
+            },
         );
         state.rebuild_merged_catalog();
         assert!(state.book("local-a").unwrap().finished);

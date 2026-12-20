@@ -35,6 +35,8 @@ pub(super) struct Storage {
     backend: Option<Arc<Mutex<Backend>>>,
     revision: u64,
     library_revision: u64,
+    saved_library: Arc<std::sync::atomic::AtomicU64>,
+    credential_revision: u64,
     pub(super) demo_bookmarks: Vec<Bookmark>,
     pub(super) local_bookmarks: Vec<Bookmark>,
     pub(super) live_bookmarks: Vec<SavedBookmark>,
@@ -44,6 +46,7 @@ pub(super) struct Backend {
     prefs: Prefs,
     credentials: Credentials,
     prefs_revision: u64,
+    credential_revisions: HashMap<String, u64>,
 }
 
 fn default_true() -> bool {
@@ -82,6 +85,8 @@ pub(super) struct Settings {
     pub queue: Vec<String>,
     pub favorites: Vec<String>,
     pub custom_lists: Vec<CustomList>,
+    #[serde(default)]
+    pub item_counter: u64,
     pub stats: ListeningStats,
     pub demo_bookmarks: Vec<Bookmark>,
     pub local_bookmarks: Vec<Bookmark>,
@@ -114,6 +119,7 @@ impl Default for Settings {
             queue: Vec::new(),
             favorites: Vec::new(),
             custom_lists: Vec::new(),
+            item_counter: 0,
             stats: ListeningStats::default(),
             demo_bookmarks: Vec::new(),
             local_bookmarks: Vec::new(),
@@ -144,7 +150,9 @@ pub(super) fn load() -> LoadedStorage {
     migrate_browser_prefs();
     let mut prefs = Prefs::open(APP_ID);
     if !prefs.is_persistent() {
-        eprintln!("open-audible: Prefs::open fell back to in-memory store (config dir unavailable)");
+        eprintln!(
+            "open-audible: Prefs::open fell back to in-memory store (config dir unavailable)"
+        );
     }
     let credentials = Credentials::system();
     let mut settings: Settings = prefs.get("settings").unwrap_or_default();
@@ -153,7 +161,10 @@ pub(super) fn load() -> LoadedStorage {
 
     for srv in &settings.server_sources {
         let key = srv.credential_key();
-        if let Some(session) = read_session(&credentials, &key) {
+        if let Some(session) = read_session(&credentials, &key)
+            && session.username == srv.username
+            && session.server == srv.server
+        {
             sessions.insert(srv.id.clone(), session);
         }
     }
@@ -162,7 +173,7 @@ pub(super) fn load() -> LoadedStorage {
     if settings.server_sources.is_empty()
         && let Some(legacy) = read_session(&credentials, APP_ID)
     {
-        let id = "srv-1".to_owned();
+        let id = crate::sources::next_source_id("srv", std::iter::empty());
         let config = ServerSourceConfig {
             id: id.clone(),
             name: default_server_name(&legacy.server),
@@ -172,13 +183,16 @@ pub(super) fn load() -> LoadedStorage {
             library_name: None,
             enabled: true,
         };
-        if let Ok(secret) = serde_json::to_vec(&legacy) {
-            let _ = credentials.write(&server_credential_key(&id), &legacy.username, &secret);
+        let key = server_credential_key(&id);
+        if write_verified(&credentials, &key, &legacy) {
+            settings.server_sources.push(config);
+            if prefs.is_persistent() && prefs.set("settings", &settings).is_ok() {
+                let _ = credentials.delete(APP_ID);
+                sessions.insert(id, legacy);
+            } else {
+                settings.server_sources.pop();
+            }
         }
-        let _ = credentials.delete(APP_ID);
-        settings.server_sources.push(config);
-        let _ = prefs.set("settings", &settings);
-        sessions.insert(id, legacy);
     }
 
     let storage = Storage {
@@ -186,6 +200,7 @@ pub(super) fn load() -> LoadedStorage {
             prefs,
             credentials,
             prefs_revision: 0,
+            credential_revisions: HashMap::new(),
         }))),
         ..Storage::default()
     };
@@ -195,6 +210,17 @@ pub(super) fn load() -> LoadedStorage {
         sessions,
         library_db,
     }
+}
+
+fn write_verified(credentials: &Credentials, key: &str, session: &AuthSession) -> bool {
+    serde_json::to_vec(session).is_ok_and(|secret| {
+        credentials.write(key, &session.username, &secret).is_ok()
+            && credentials
+                .read(key)
+                .ok()
+                .flatten()
+                .is_some_and(|value| value.secret() == secret)
+    })
 }
 
 fn read_session(credentials: &Credentials, key: &str) -> Option<AuthSession> {
@@ -242,6 +268,7 @@ impl State {
         self.queue = settings.queue;
         self.favorites = settings.favorites;
         self.custom_lists = settings.custom_lists;
+        let item_counter = settings.item_counter;
         self.stats = settings.stats;
         self.local_sources = settings.local_sources;
         self.server_sources = settings.server_sources;
@@ -256,6 +283,10 @@ impl State {
                 self.folder_handles.insert(src.id.clone(), folder);
             }
         }
+        self.repair_identities(item_counter);
+        if !self.demo_mode {
+            self.bookmarks.clone_from(&self.storage.local_bookmarks);
+        }
     }
 
     pub fn attach_prefs_for_test(&mut self, prefs: Prefs) {
@@ -263,16 +294,28 @@ impl State {
             prefs,
             credentials: Credentials::memory(),
             prefs_revision: 0,
+            credential_revisions: HashMap::new(),
         })));
     }
 
     pub(super) fn flush_library_db_sync(&mut self) {
-        if self.demo_scene {
+        if self.demo_scene
+            || self
+                .storage
+                .saved_library
+                .load(std::sync::atomic::Ordering::Acquire)
+                >= self.storage.library_revision
+        {
             return;
         }
         let db = self.snapshot_library_db();
         if let Err(err) = crate::library_db::save_db(&db, self.storage.library_revision) {
             eprintln!("open-audible: failed flushing library db: {err}");
+        } else {
+            self.storage.saved_library.fetch_max(
+                self.storage.library_revision,
+                std::sync::atomic::Ordering::Release,
+            );
         }
     }
 
@@ -280,17 +323,20 @@ impl State {
         if self.demo_scene {
             return;
         }
+        self.storage.library_revision += 1;
         let db = self.snapshot_library_db();
         let revision = self.storage.library_revision;
+        let saved = self.storage.saved_library.clone();
         background("save-library-db", async move {
             if let Err(err) = crate::library_db::save_db(&db, revision) {
                 eprintln!("open-audible: failed saving library db: {err}");
+            } else {
+                saved.fetch_max(revision, std::sync::atomic::Ordering::Release);
             }
         });
     }
 
     fn snapshot_library_db(&mut self) -> crate::library_db::LibraryDb {
-        self.storage.library_revision += 1;
         let mut sources: HashMap<String, Vec<crate::library_db::PersistedBook>> = HashMap::new();
         for local in &self.local_sources {
             let entries: Vec<crate::library_db::PersistedBook> = self
@@ -336,7 +382,7 @@ impl State {
         self.flush_library_db_sync();
     }
 
-    fn snapshot_settings(&self) -> Settings {
+    pub(super) fn snapshot_settings(&self) -> Settings {
         Settings {
             theme: self.theme_mode,
             wallpaper_colors: self.wallpaper_colors,
@@ -355,10 +401,27 @@ impl State {
             search_cards: self.search_cards,
             unplayable_files: self.unplayable_files.clone(),
             sort_by: self.sort_by,
-            queue: self.queue.clone(),
-            favorites: self.favorites.clone(),
-            custom_lists: self.custom_lists.clone(),
-            stats: self.stats.clone(),
+            queue: self
+                .before_demo
+                .as_ref()
+                .map_or(&self.queue, |s| &s.queue)
+                .clone(),
+            favorites: self
+                .before_demo
+                .as_ref()
+                .map_or(&self.favorites, |s| &s.favorites)
+                .clone(),
+            custom_lists: self
+                .before_demo
+                .as_ref()
+                .map_or(&self.custom_lists, |s| &s.custom_lists)
+                .clone(),
+            item_counter: self.next_item_id,
+            stats: self
+                .before_demo
+                .as_ref()
+                .map_or(&self.stats, |s| &s.stats)
+                .clone(),
             demo_bookmarks: self.storage.demo_bookmarks.clone(),
             local_bookmarks: self.storage.local_bookmarks.clone(),
             live_bookmarks: self.storage.live_bookmarks.clone(),
@@ -370,7 +433,17 @@ impl State {
 
     pub fn set_theme(&mut self, theme: ThemeMode) {
         self.theme_mode = theme;
+        self.sync_window_scheme();
         self.save_preferences();
+    }
+
+    /// Native window chrome follows the app's theme choice. Android keeps the system scheme
+    /// because its bars are drawn from it and the view reads it to guard their icons.
+    pub(crate) fn sync_window_scheme(&self) {
+        #[cfg(not(target_os = "android"))]
+        if let Some(handle) = &self.handle {
+            handle.set_color_scheme(crate::theme::window_scheme(self.theme_mode));
+        }
     }
 
     pub fn set_wallpaper_colors(&mut self, enabled: bool) {
@@ -378,10 +451,11 @@ impl State {
         self.save_preferences();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_mobile_downloads(&mut self, enabled: bool) {
         self.downloads.allow_mobile = enabled;
         self.save_preferences();
-        self.pump_downloads();
+        self.enforce_download_policy();
     }
 
     pub fn set_language(&mut self, language: LanguageMode) {
@@ -432,25 +506,41 @@ impl State {
         });
     }
 
-    pub(super) fn save_server_credential(&self, source_id: &str, session: Option<AuthSession>) {
+    pub(super) fn save_server_credential(&mut self, source_id: &str, session: Option<AuthSession>) {
         let Some(backend) = self.storage.backend.clone() else {
             return;
         };
         let key = server_credential_key(source_id);
-        background("credentials", async move {
-            let backend = backend
+        self.storage.credential_revision += 1;
+        let revision = self.storage.credential_revision;
+        let source = source_id.to_owned();
+        let handle = self.handle.clone();
+        if !background("credentials", async move {
+            let mut backend = backend
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(session) = session {
-                if let Ok(secret) = serde_json::to_vec(&session)
-                    && let Err(err) = backend.credentials.write(&key, &session.username, &secret)
-                {
-                    eprintln!("open-audible: failed saving server credential {key}: {err}");
-                }
-            } else if let Err(err) = backend.credentials.delete(&key) {
-                eprintln!("open-audible: failed deleting server credential {key}: {err}");
+            let latest = backend.credential_revisions.entry(key.clone()).or_default();
+            if revision <= *latest {
+                return;
             }
-        });
+            *latest = revision;
+            let ok = match session {
+                Some(session) => write_verified(&backend.credentials, &key, &session),
+                None => backend.credentials.delete(&key).is_ok(),
+            };
+            drop(backend);
+            if let Some(handle) = handle {
+                handle.update_if(move |state, _| {
+                    if ok {
+                        state.credential_errors.remove(&source)
+                    } else {
+                        state.credential_errors.insert(source)
+                    }
+                });
+            }
+        }) {
+            self.credential_errors.insert(source_id.to_owned());
+        }
     }
 }
 

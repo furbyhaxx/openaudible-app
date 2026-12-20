@@ -1,9 +1,9 @@
-use hobel::{col, icon, row, text, Align, Autofill, Cursor, El, Icon, InputMode, TextEdit, TextStyle, Tx};
+use hobel::{Align, Autofill, Cursor, El, Icon, InputMode, TextEdit, Tx, col, icon, row, text};
 use hobel_kit::{Button, ButtonVariant, Kit, Spinner};
 
-use crate::sources::LibrarySource;
-use crate::theme::{body, heading};
 use crate::State;
+use crate::sources::LibrarySource;
+use crate::theme::{Leading, Reflow, body, heading, ts};
 
 pub(super) fn hero_header(title: &str, subtitle: &str, k: &Kit, compact: bool) -> El {
     let emblem = row()
@@ -81,7 +81,7 @@ pub(super) fn back_bar(label: &str, k: &Kit, on_press: impl Fn(&mut State) + 'st
                     )
                     .child(
                         text(label)
-                            .font(TextStyle::new(14.5, 600.0).lh(18.0))
+                            .font(ts(14.5, 600.0).leading(18.0))
                             .color(k.c.text_base)
                             .a11y_hidden(),
                     )
@@ -147,7 +147,7 @@ pub(super) fn choice_card(
                 .gap(3.0)
                 .child(
                     text(title)
-                        .font(TextStyle::new(15.5, 650.0).lh(20.0))
+                        .font(ts(15.5, 650.0).leading(20.0))
                         .color(if disabled {
                             k.c.text_muted
                         } else {
@@ -157,7 +157,7 @@ pub(super) fn choice_card(
                 )
                 .child(
                     text(subtitle)
-                        .font(TextStyle::new(13.0, 400.0).lh(17.5))
+                        .font(ts(13.0, 400.0).leading(17.5))
                         .color(k.c.text_muted)
                         .wrap()
                         .a11y_hidden(),
@@ -195,7 +195,7 @@ pub(super) fn configured_pills(sources: &[LibrarySource], k: &Kit) -> El {
                 )
                 .child(
                     text(format!("{} ({})", src.name, src.status.summary()))
-                        .font(TextStyle::new(12.5, 600.0).lh(16.0))
+                        .font(ts(12.5, 600.0).leading(16.0))
                         .color(k.c.text_base),
                 )
         }))
@@ -215,7 +215,7 @@ pub(super) fn form_field(
     on_edit: fn(&mut State) -> &mut TextEdit,
     on_submit: Option<fn(&mut State, &mut Tx)>,
 ) -> El {
-    let mut editor = hobel::text_input(edit, TextStyle::new(15.0, 400.0).lh(20.0))
+    let mut editor = hobel::text_input(edit, ts(15.0, 400.0).leading(20.0))
         .key(key)
         .single_line()
         .w_full()
@@ -253,7 +253,7 @@ pub(super) fn form_field(
         .w_full()
         .child(
             text(label)
-                .font(TextStyle::new(12.5, 500.0).lh(16.0))
+                .font(ts(12.5, 500.0).leading(16.0))
                 .color(k.c.text_muted),
         )
         .child(editor)
@@ -303,9 +303,9 @@ pub(super) fn secondary_btn(
                 .child(icon(symbol, 16.0).color(k.c.text_accent).a11y_hidden())
                 .child(
                     text(label)
-                        .font(TextStyle::new(13.5, 600.0).lh(18.0))
+                        .font(ts(13.5, 600.0).leading(18.0))
                         .color(k.c.text_base)
-                        .truncate()
+                        .reflow()
                         .a11y_hidden(),
                 )
                 .on_press(on_press),

@@ -100,12 +100,23 @@ pub(super) fn book(directories: &[&[FileHandle]]) -> Metadata {
     meta
 }
 
+/// Every file whose contents can change what `book` returns for these directories.
+pub(super) fn book_files<'a>(directories: &[&'a [FileHandle]]) -> Vec<&'a FileHandle> {
+    directories
+        .iter()
+        .flat_map(|files| files.iter())
+        .filter(|file| book_marker(file.name()))
+        .collect()
+}
+
+pub(super) fn named_file<'a>(files: &'a [FileHandle], name: &str) -> Option<&'a FileHandle> {
+    files
+        .iter()
+        .find(|file| file.name().eq_ignore_ascii_case(name))
+}
+
 pub(super) fn named_nfo(files: &[FileHandle], name: &str, fields: &[&str]) -> Option<String> {
-    let text = read_text(
-        files
-            .iter()
-            .find(|file| file.name().eq_ignore_ascii_case(name))?,
-    )?;
+    let text = read_text(named_file(files, name)?)?;
     let doc = roxmltree::Document::parse(&text).ok()?;
     let result = xml_one(doc.root_element(), fields);
     (!result.is_empty()).then_some(result)

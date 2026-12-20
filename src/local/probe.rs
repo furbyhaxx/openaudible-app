@@ -1,9 +1,11 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use hobel::FileHandle;
 use symphonia::core::codecs::CODEC_TYPE_NULL;
+use symphonia::core::errors::Error as DemuxError;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::{
@@ -24,16 +26,14 @@ pub(super) struct TrackProbe {
     pub disc: Option<u32>,
     pub track: Option<u32>,
     pub has_cover: bool,
-    /// `Some(false)` when the file opened and had no audio. `None` when it could not be opened.
+    /// `Some(false)` only after a reliable read proved the file holds no audio. `None` when the
+    /// file could not be read reliably (unavailable provider, permission, short or failed read).
     pub playable: Option<bool>,
 }
 
 pub(super) fn track(file: &FileHandle) -> TrackProbe {
-    if is_wma(file)
-        && let Some(mut probe) = asf::probe(file)
-    {
-        probe.playable = Some(true);
-        return probe;
+    if is_wma(file) {
+        return asf::probe(file);
     }
     let mp4 = file.extension().is_some_and(|ext| {
         matches!(
@@ -51,10 +51,10 @@ pub(super) fn track(file: &FileHandle) -> TrackProbe {
         demux(file, false)
     };
     match opened {
-        Ok(mut result) => {
-            let audio = has_audio(&result);
-            inspect(&mut result, &mut book);
-            book.playable = Some(audio);
+        Ok(mut demuxed) => {
+            let audio = has_audio(&demuxed.result);
+            inspect(&mut demuxed.result, &mut book);
+            book.playable = (audio || !demuxed.faulted()).then_some(audio);
         }
         Err(ProbeMiss::NotAudio) => book.playable = Some(false),
         Err(ProbeMiss::Unopened) => {}
@@ -199,7 +199,7 @@ pub(super) fn embedded_cover(file: &FileHandle) -> Option<Vec<u8>> {
             let len = input.byte_len();
             mp4_chapters::front_loaded(&mut input, len)
         });
-    let mut result = demux(file, front_loaded).ok()?;
+    let mut result = demux(file, front_loaded).ok()?.result;
     let mut format_meta = result.format.metadata();
     let meta = format_meta.skip_to_latest().and_then(best_cover);
     let mut probe_meta = result.metadata.get();
@@ -236,9 +236,23 @@ fn cover_rank(visual: &Visual) -> u8 {
     }
 }
 
+/// Why a demux attempt produced no result. Only `NotAudio` is a verified negative.
 enum ProbeMiss {
+    /// The file could not be read reliably, so nothing is known about its content.
     Unopened,
+    /// The file was read without I/O faults and no audio container matched.
     NotAudio,
+}
+
+struct Demuxed {
+    result: ProbeResult,
+    fault: Arc<AtomicBool>,
+}
+
+impl Demuxed {
+    fn faulted(&self) -> bool {
+        self.fault.load(Ordering::Relaxed)
+    }
 }
 
 fn has_audio(result: &ProbeResult) -> bool {
@@ -249,9 +263,13 @@ fn has_audio(result: &ProbeResult) -> bool {
         .any(|track| track.codec_params.codec != CODEC_TYPE_NULL)
 }
 
-fn demux(file: &FileHandle, front_loaded: bool) -> Result<ProbeResult, ProbeMiss> {
-    let mut media = open(file).map_err(|_| ProbeMiss::Unopened)?;
-    if let Input::Provider(provider) = &mut media {
+fn demux(file: &FileHandle, front_loaded: bool) -> Result<Demuxed, ProbeMiss> {
+    let fault = Arc::new(AtomicBool::new(false));
+    let mut media = Source {
+        input: open(file).map_err(|_| ProbeMiss::Unopened)?,
+        fault: fault.clone(),
+    };
+    if let Input::Provider(provider) = &mut media.input {
         if front_loaded {
             provider.seekable = false;
         } else if provider.len.is_none() {
@@ -275,9 +293,55 @@ fn demux(file: &FileHandle, front_loaded: bool) -> Result<ProbeResult, ProbeMiss
         limit_visual_bytes: Limit::Maximum(COVER_LIMIT),
     };
     let stream = MediaSourceStream::new(Box::new(media), MediaSourceStreamOptions::default());
-    symphonia::default::get_probe()
-        .format(&hint, stream, &FormatOptions::default(), &options)
-        .map_err(|_| ProbeMiss::NotAudio)
+    // Symphonia's marker scan swallows read errors and reports "unsupported", so the source
+    // records faults itself.
+    match symphonia::default::get_probe().format(&hint, stream, &FormatOptions::default(), &options)
+    {
+        Ok(result) => Ok(Demuxed { result, fault }),
+        Err(error) if fault.load(Ordering::Relaxed) || matches!(error, DemuxError::IoError(_)) => {
+            Err(ProbeMiss::Unopened)
+        }
+        Err(_) => Err(ProbeMiss::NotAudio),
+    }
+}
+
+/// Wraps a reader and remembers whether any read or seek failed.
+struct Source {
+    input: Input,
+    fault: Arc<AtomicBool>,
+}
+
+impl Source {
+    fn note<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        if result.is_err() {
+            self.fault.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+}
+
+impl Read for Source {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let result = self.input.read(buf);
+        self.note(result)
+    }
+}
+
+impl Seek for Source {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let result = self.input.seek(to);
+        self.note(result)
+    }
+}
+
+impl MediaSource for Source {
+    fn is_seekable(&self) -> bool {
+        self.input.is_seekable()
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.input.byte_len()
+    }
 }
 
 enum Input {
@@ -348,6 +412,12 @@ impl Read for ProviderStream {
             .get_mut()
             .unwrap_or_else(|error| error.into_inner())
             .read(buf)?;
+        if bytes == 0 && !buf.is_empty() && self.len.is_some_and(|len| self.pos < len) {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "provider ended before its declared size",
+            ));
+        }
         self.pos += bytes as u64;
         Ok(bytes)
     }

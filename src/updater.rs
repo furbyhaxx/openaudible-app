@@ -2,13 +2,16 @@
 //!
 //! Checks GitHub Releases while idle (after startup and periodically thereafter), stages the
 //! platform's release artifact into the app cache directory on a worker thread, and applies it:
-//! - Desktop (Linux/macOS): atomically swaps the running executable on app close (`on_close`) or
-//!   on demand from Settings.
+//! - Desktop (Linux/macOS): atomically swaps the running executable on app close (`on_close`) in
+//!   automatic mode, or on demand from Settings or the home banner in either mode.
 //! - Android: stages the `.apk` into the cache directory and launches Android's package installer
-//!   (`hobel::android::install_apk`) only when the user taps "Update"; the user can also skip
-//!   that version.
+//!   (`hobel::android::install_apk`) only when the user taps "Update"; closing the app never
+//!   installs. The user can also skip that version. Only an exact-ABI or `universal` APK is taken.
 
-use serde::Deserialize;
+#[cfg(not(target_arch = "wasm32"))]
+mod endpoint;
+
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_GITHUB_REPO: &str = "furbyhaxx/openaudible-app";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -41,8 +44,8 @@ impl Sha256 {
     fn new() -> Self {
         Self {
             state: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
-                0x1f83d9ab, 0x5be0cd19,
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
             ],
             buf: [0; 64],
             buf_len: 0,
@@ -162,7 +165,7 @@ pub const INITIAL_CHECK_DELAY_SECS: f64 = 12.0;
 /// Periodic interval between automatic background checks while the app stays open (seconds).
 pub const CHECK_INTERVAL_SECS: f64 = 6.0 * 60.0 * 60.0;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseInfo {
     pub version: String,
     pub tag: String,
@@ -174,22 +177,40 @@ pub struct ReleaseInfo {
     pub sha256: Option<String>,
 }
 
+/// Result of comparing the latest published release with the running version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReleaseCheck {
+    /// Nothing newer than the running version is published.
+    UpToDate,
+    /// A newer release exists but ships no build for this platform and architecture.
+    NoCompatibleBuild { version: String },
+    /// A newer release with a build for this device.
+    Available(ReleaseInfo),
+}
+
+impl ReleaseCheck {
+    /// The available release, if any.
+    pub fn into_release(self) -> Option<ReleaseInfo> {
+        match self {
+            Self::Available(release) => Some(release),
+            _ => None,
+        }
+    }
+}
+
+/// Outcome of the latest update check. A downloaded update is tracked separately in
+/// [`UpdaterState::staged`] so a later failed check cannot hide it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum UpdateStatus {
     #[default]
     Idle,
     Checking,
     UpToDate,
-    Downloading {
+    NoCompatibleBuild {
         version: String,
     },
-    Ready {
-        release: ReleaseInfo,
-        staged_path: String,
-    },
-    PermissionNeeded {
-        release: ReleaseInfo,
-        staged_path: String,
+    Downloading {
+        version: String,
     },
     Installed {
         version: String,
@@ -197,10 +218,20 @@ pub enum UpdateStatus {
     Error(String),
 }
 
+/// A downloaded, verified update waiting for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedUpdate {
+    pub release: ReleaseInfo,
+    pub path: String,
+    /// Android is waiting for the user to allow installing from this app.
+    pub permission_needed: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UpdaterState {
     pub enabled: bool,
     pub status: UpdateStatus,
+    pub staged: Option<StagedUpdate>,
     pub next_check_at: Option<f64>,
     pub applied_on_close: bool,
     /// Release the user chose to skip; automatic checks ignore it until a newer one ships.
@@ -211,25 +242,14 @@ impl UpdaterState {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
-            status: UpdateStatus::Idle,
-            next_check_at: None,
-            applied_on_close: false,
-            skipped_version: None,
+            ..Self::default()
         }
     }
 
     pub fn ready_release(&self) -> Option<(&ReleaseInfo, &str)> {
-        match &self.status {
-            UpdateStatus::Ready {
-                release,
-                staged_path,
-            }
-            | UpdateStatus::PermissionNeeded {
-                release,
-                staged_path,
-            } => Some((release, staged_path.as_str())),
-            _ => None,
-        }
+        self.staged
+            .as_ref()
+            .map(|staged| (&staged.release, staged.path.as_str()))
     }
 
     pub fn is_busy(&self) -> bool {
@@ -237,6 +257,37 @@ impl UpdaterState {
             self.status,
             UpdateStatus::Checking | UpdateStatus::Downloading { .. }
         )
+    }
+}
+
+/// What the app does with a downloaded update, which decides the wording the user sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallMode {
+    /// Only an explicit Update tap installs (Android, where the system installer always asks).
+    ExplicitOnly,
+    /// Automatic mode on desktop: also installed when the app closes.
+    OnClose,
+    /// Manual mode on desktop: installed only from Update, never on close.
+    Manual,
+}
+
+/// Whether this build may swap in a staged update when the app closes.
+pub const fn close_install_supported() -> bool {
+    cfg!(not(any(target_os = "android", target_arch = "wasm32")))
+}
+
+impl InstallMode {
+    /// Mode for the automatic-update setting on this build.
+    pub fn current(auto_enabled: bool) -> Self {
+        Self::resolve(auto_enabled, close_install_supported())
+    }
+
+    pub fn resolve(auto_enabled: bool, close_install_supported: bool) -> Self {
+        match (close_install_supported, auto_enabled) {
+            (false, _) => Self::ExplicitOnly,
+            (true, true) => Self::OnClose,
+            (true, false) => Self::Manual,
+        }
     }
 }
 
@@ -284,12 +335,19 @@ pub fn is_newer_version(candidate: &str, current: &str) -> bool {
     }
 }
 
-/// Expected platform asset suffix for the current target OS and architecture.
+/// Exact-ABI asset name suffixes on Android. Anything else is accepted only when labelled
+/// `universal`, never by a generic `.apk` suffix.
+fn expected_android_suffix(arch: &str) -> Option<&'static str> {
+    match arch {
+        "aarch64" => Some("arm64-v8a.apk"),
+        "x86_64" => Some("x86_64.apk"),
+        _ => None,
+    }
+}
+
+/// Expected desktop asset name fragments for the current target OS and architecture.
 pub fn expected_asset_patterns(os: &str, arch: &str) -> &'static [&'static str] {
     match (os, arch) {
-        ("android", "aarch64") => &["arm64-v8a.apk", ".apk"],
-        ("android", "x86_64") => &["x86_64.apk", ".apk"],
-        ("android", _) => &[".apk"],
         ("linux", "x86_64") => &["linux-x86_64", "x86_64-unknown-linux-gnu"],
         ("linux", "aarch64") => &["linux-aarch64", "aarch64-unknown-linux-gnu"],
         ("macos", "aarch64") => &["macos-aarch64", "darwin-aarch64", "aarch64-apple-darwin"],
@@ -299,15 +357,35 @@ pub fn expected_asset_patterns(os: &str, arch: &str) -> &'static [&'static str] 
     }
 }
 
+fn is_metadata_asset(lower: &str) -> bool {
+    lower.ends_with(".sha256") || lower.ends_with(".sig") || lower.ends_with(".asc")
+}
+
+/// Whether an asset's kind can run on `os` at all: APKs only on Android, never elsewhere.
+fn asset_matches_platform(name: &str, os: &str) -> bool {
+    let apk = name.to_ascii_lowercase().ends_with(".apk");
+    apk == (os == "android")
+}
+
 fn select_asset<'a>(assets: &'a [GhAsset], os: &str, arch: &str) -> Option<&'a GhAsset> {
-    let patterns = expected_asset_patterns(os, arch);
-    for pat in patterns {
-        if let Some(asset) = assets.iter().find(|a| {
+    let candidates = || {
+        assets.iter().filter(|a| {
+            !is_metadata_asset(&a.name.to_ascii_lowercase()) && asset_matches_platform(&a.name, os)
+        })
+    };
+    if os == "android" {
+        if let Some(suffix) = expected_android_suffix(arch)
+            && let Some(asset) =
+                candidates().find(|a| a.name.to_ascii_lowercase().ends_with(suffix))
+        {
+            return Some(asset);
+        }
+        return candidates().find(|a| a.name.to_ascii_lowercase().contains("universal"));
+    }
+    for pat in expected_asset_patterns(os, arch) {
+        if let Some(asset) = candidates().find(|a| {
             let lower = a.name.to_ascii_lowercase();
-            !lower.ends_with(".sha256")
-                && !lower.ends_with(".sig")
-                && !lower.ends_with(".asc")
-                && (lower.ends_with(pat) || lower.contains(pat))
+            lower.ends_with(pat) || lower.contains(pat)
         }) {
             return Some(asset);
         }
@@ -341,22 +419,26 @@ pub fn parse_release_json(
     current_version: &str,
     os: &str,
     arch: &str,
-) -> Result<Option<ReleaseInfo>, String> {
+) -> Result<ReleaseCheck, String> {
     let rel: GhRelease =
         serde_json::from_str(json).map_err(|e| format!("invalid GitHub release payload: {e}"))?;
     if rel.draft || rel.prerelease {
-        return Ok(None);
+        return Ok(ReleaseCheck::UpToDate);
     }
-    let version = rel.tag_name.trim().trim_start_matches(['v', 'V']).to_owned();
+    let version = rel
+        .tag_name
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_owned();
     if !is_newer_version(&version, current_version) {
-        return Ok(None);
+        return Ok(ReleaseCheck::UpToDate);
     }
     let Some(asset) = select_asset(&rel.assets, os, arch) else {
-        return Ok(None);
+        return Ok(ReleaseCheck::NoCompatibleBuild { version });
     };
     let notes = rel.body.unwrap_or_default();
     let sha256 = extract_sha256(asset.digest.as_deref(), &notes, &asset.name);
-    Ok(Some(ReleaseInfo {
+    Ok(ReleaseCheck::Available(ReleaseInfo {
         version,
         tag: rel.tag_name,
         notes,
@@ -368,33 +450,10 @@ pub fn parse_release_json(
     }))
 }
 
-pub fn github_repo() -> String {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(repo) = std::env::var("OPENAUDIBLE_UPDATE_REPO") {
-        let trimmed = repo.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
-        }
-    }
-    DEFAULT_GITHUB_REPO.to_owned()
-}
-
-pub fn latest_release_api_url(repo: &str) -> String {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(url) = std::env::var("OPENAUDIBLE_UPDATE_API_URL") {
-        let trimmed = url.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
-        }
-    }
-    format!("https://api.github.com/repos/{repo}/releases/latest")
-}
-
 #[cfg(not(target_arch = "wasm32"))]
-pub fn check_latest_release(current_version: &str) -> Result<Option<ReleaseInfo>, String> {
-    let repo = github_repo();
-    let url = latest_release_api_url(&repo);
-    let mut resp = ureq::get(&url)
+pub fn check_latest_release(current_version: &str) -> Result<ReleaseCheck, String> {
+    let endpoint = endpoint::resolve()?;
+    let mut resp = ureq::get(&endpoint.url)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", &format!("OpenAudible/{current_version}"))
         .call()
@@ -403,17 +462,21 @@ pub fn check_latest_release(current_version: &str) -> Result<Option<ReleaseInfo>
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("Failed reading release metadata: {e}"))?;
-    parse_release_json(
+    let check = parse_release_json(
         &body,
         current_version,
         std::env::consts::OS,
         std::env::consts::ARCH,
-    )
+    )?;
+    if let ReleaseCheck::Available(release) = &check {
+        endpoint.check_download_url(&release.download_url)?;
+    }
+    Ok(check)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn check_latest_release(_current_version: &str) -> Result<Option<ReleaseInfo>, String> {
-    Ok(None)
+pub fn check_latest_release(_current_version: &str) -> Result<ReleaseCheck, String> {
+    Ok(ReleaseCheck::UpToDate)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -421,15 +484,121 @@ pub fn update_cache_dir() -> Result<std::path::PathBuf, String> {
     let dir = hobel::dirs::AppDirs::new("dev.rune.openaudible")
         .map(|dirs| dirs.cache().join("updates"))
         .ok_or_else(|| "Cache directory is unavailable for updates.".to_string())?;
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("Could not create update cache dir: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create update cache dir: {e}"))?;
     Ok(dir)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const STAGED_RECORD: &str = "staged.json";
+
+/// Metadata saved beside a staged artifact so a restart can offer it again without a network check.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Serialize, Deserialize)]
+struct StagedRecord {
+    release: ReleaseInfo,
+    file: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_staged_record(
+    dir: &std::path::Path,
+    release: &ReleaseInfo,
+    staged: &std::path::Path,
+) -> Result<(), String> {
+    let file = staged
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Staged update has no file name.".to_string())?
+        .to_owned();
+    let json = serde_json::to_vec(&StagedRecord {
+        release: release.clone(),
+        file,
+    })
+    .map_err(|e| format!("Could not encode staged update record: {e}"))?;
+    let tmp = dir.join(format!("{STAGED_RECORD}.tmp"));
+    std::fs::write(&tmp, json).map_err(|e| format!("Could not save staged update record: {e}"))?;
+    std::fs::rename(&tmp, dir.join(STAGED_RECORD))
+        .map_err(|e| format!("Could not save staged update record: {e}"))
+}
+
+/// Returns the staged release saved in `dir` when its file is intact, matches this platform and is
+/// still newer than `current_version`.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_staged_record(
+    dir: &std::path::Path,
+    current_version: &str,
+) -> Option<(ReleaseInfo, std::path::PathBuf)> {
+    let record: StagedRecord =
+        serde_json::from_slice(&std::fs::read(dir.join(STAGED_RECORD)).ok()?).ok()?;
+    let name = std::path::Path::new(&record.file);
+    if name.file_name() != Some(name.as_os_str()) {
+        return None;
+    }
+    let path = dir.join(name);
+    let release = record.release;
+    if !is_newer_version(&release.version, current_version)
+        || !asset_matches_platform(&release.asset_name, std::env::consts::OS)
+        || !staged_file_is_valid(&path, &release)
+    {
+        return None;
+    }
+    Some((release, path))
+}
+
+/// Loads the update staged by an earlier run, if it is still valid.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_staged_update() -> Option<(ReleaseInfo, String)> {
+    let dir = update_cache_dir().ok()?;
+    let (release, path) = read_staged_record(&dir, CURRENT_VERSION)?;
+    Some((release, path.to_string_lossy().into_owned()))
+}
+
+/// Deletes a staged artifact and, when it belongs to that artifact, the record saved beside it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn discard_staged(staged_path: &str) {
+    let staged = std::path::Path::new(staged_path);
+    let _ = std::fs::remove_file(staged);
+    let Some(dir) = staged.parent() else {
+        return;
+    };
+    let record = dir.join(STAGED_RECORD);
+    let owned = std::fs::read(&record)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<StagedRecord>(&raw).ok())
+        .is_some_and(|rec| {
+            staged
+                .file_name()
+                .is_some_and(|name| rec.file.as_str() == name)
+        });
+    if owned {
+        let _ = std::fs::remove_file(record);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn discard_staged(_staged_path: &str) {}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn staged_file_is_valid(path: &std::path::Path, release: &ReleaseInfo) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    meta.is_file()
+        && (release.asset_size == 0 || meta.len() == release.asset_size)
+        && verify_artifact_magic(path, &release.asset_name)
+        && match release.sha256.as_deref() {
+            Some(expected) => sha256_file(path)
+                .map(|actual| actual.eq_ignore_ascii_case(expected))
+                .unwrap_or(false),
+            None => true,
+        }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn download_and_stage(release: &ReleaseInfo) -> Result<std::path::PathBuf, String> {
     use std::io::Read;
 
+    endpoint::resolve()?.check_download_url(&release.download_url)?;
     let dir = update_cache_dir()?;
     let safe_name: String = release
         .asset_name
@@ -444,28 +613,11 @@ pub fn download_and_stage(release: &ReleaseInfo) -> Result<std::path::PathBuf, S
         .collect();
     let final_path = dir.join(format!("{}-{}", release.version, safe_name));
     if final_path.is_file() {
-        if let Ok(meta) = std::fs::metadata(&final_path)
-            && (release.asset_size == 0 || meta.len() == release.asset_size)
-            && verify_artifact_magic(&final_path, &release.asset_name)
-        {
-            let digest_ok = match release.sha256.as_deref() {
-                Some(expected) => sha256_file(&final_path)
-                    .map(|actual| actual.eq_ignore_ascii_case(expected))
-                    .unwrap_or(false),
-                None => true,
-            };
-            if digest_ok {
-                return Ok(final_path);
-            }
+        if staged_file_is_valid(&final_path, release) {
+            write_staged_record(&dir, release, &final_path)?;
+            return Ok(final_path);
         }
         let _ = std::fs::remove_file(&final_path);
-    }
-
-    // Prune older staged artifacts before downloading a new one.
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let _ = std::fs::remove_file(entry.path());
-        }
     }
 
     let part_path = dir.join(format!("{}-{}.part", release.version, safe_name));
@@ -523,6 +675,16 @@ pub fn download_and_stage(release: &ReleaseInfo) -> Result<std::path::PathBuf, S
 
     std::fs::rename(&part_path, &final_path)
         .map_err(|e| format!("Could not finalize staged update: {e}"))?;
+    // Older staged artifacts go only after the new one is in place, so a failed download keeps
+    // the previous staged update usable.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if entry.path() != final_path {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    write_staged_record(&dir, release, &final_path)?;
     Ok(final_path)
 }
 
@@ -544,9 +706,7 @@ fn verify_artifact_magic(path: &std::path::Path, asset_name: &str) -> bool {
     } else if cfg!(target_os = "macos") {
         matches!(
             header,
-            [0xCF, 0xFA, 0xED, 0xFE]
-                | [0xFE, 0xED, 0xFA, 0xCF]
-                | [0xCA, 0xFE, 0xBA, 0xBE]
+            [0xCF, 0xFA, 0xED, 0xFE] | [0xFE, 0xED, 0xFA, 0xCF] | [0xCA, 0xFE, 0xBA, 0xBE]
         )
     } else if cfg!(target_os = "windows") {
         header[0] == b'M' && header[1] == b'Z'
@@ -635,6 +795,112 @@ mod tests {
         assert!(!is_newer_version("0.1.7", "0.1.8"));
     }
 
+    fn listing(assets: &[&str]) -> String {
+        let assets: Vec<String> = assets
+            .iter()
+            .map(|name| {
+                format!(
+                    r#"{{"name":"{name}","browser_download_url":"https://x/{name}","size":10}}"#
+                )
+            })
+            .collect();
+        format!(r#"{{"tag_name":"v0.1.9","assets":[{}]}}"#, assets.join(","))
+    }
+
+    fn picked(assets: &[&str], os: &str, arch: &str) -> ReleaseCheck {
+        parse_release_json(&listing(assets), "0.1.8", os, arch).unwrap()
+    }
+
+    fn asset_of(check: ReleaseCheck) -> String {
+        check.into_release().expect("release").asset_name
+    }
+
+    #[test]
+    fn android_picks_exact_abi_in_any_listing_order() {
+        let arm = "oa-arm64-v8a.apk";
+        let x86 = "oa-x86_64.apk";
+        let uni = "oa-universal.apk";
+        for order in [[arm, x86, uni], [uni, x86, arm], [x86, uni, arm]] {
+            assert_eq!(asset_of(picked(&order, "android", "aarch64")), arm);
+            assert_eq!(asset_of(picked(&order, "android", "x86_64")), x86);
+        }
+    }
+
+    #[test]
+    fn android_falls_back_to_universal_only() {
+        let assets = ["oa-universal.apk", "oa-x86_64.apk"];
+        assert_eq!(
+            asset_of(picked(&assets, "android", "aarch64")),
+            "oa-universal.apk"
+        );
+        assert_eq!(
+            asset_of(picked(&["oa-universal.apk"], "android", "x86_64")),
+            "oa-universal.apk"
+        );
+    }
+
+    #[test]
+    fn android_never_takes_an_incompatible_apk() {
+        // arm64-only listing on an x86_64 device, a generic .apk, a 32-bit ABI and a checksum file.
+        let arm_only = ["oa-arm64-v8a.apk", "oa-arm64-v8a.apk.sha256"];
+        assert_eq!(
+            picked(&arm_only, "android", "x86_64"),
+            ReleaseCheck::NoCompatibleBuild {
+                version: "0.1.9".into()
+            }
+        );
+        for assets in [
+            &["oa.apk"][..],
+            &["oa-armeabi-v7a.apk"][..],
+            &["oa-universal.apk.sha256"][..],
+        ] {
+            assert!(matches!(
+                picked(assets, "android", "aarch64"),
+                ReleaseCheck::NoCompatibleBuild { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn linux_ignores_apk_assets_and_keeps_its_binary() {
+        let assets = ["oa-linux-x86_64.apk", "oa-universal.apk"];
+        assert!(matches!(
+            picked(&assets, "linux", "x86_64"),
+            ReleaseCheck::NoCompatibleBuild { .. }
+        ));
+        let assets = ["oa-linux-x86_64.apk", "oa-linux-x86_64", "oa-arm64-v8a.apk"];
+        assert_eq!(
+            asset_of(picked(&assets, "linux", "x86_64")),
+            "oa-linux-x86_64"
+        );
+    }
+
+    #[test]
+    fn no_compatible_build_differs_from_up_to_date() {
+        let json = listing(&["oa-arm64-v8a.apk"]);
+        assert_eq!(
+            parse_release_json(&json, "0.1.9", "android", "x86_64").unwrap(),
+            ReleaseCheck::UpToDate
+        );
+        assert_eq!(
+            parse_release_json(&json, "0.1.8", "android", "x86_64").unwrap(),
+            ReleaseCheck::NoCompatibleBuild {
+                version: "0.1.9".into()
+            }
+        );
+    }
+
+    #[test]
+    fn install_mode_never_installs_on_close_where_unsupported() {
+        assert_eq!(InstallMode::resolve(true, false), InstallMode::ExplicitOnly);
+        assert_eq!(
+            InstallMode::resolve(false, false),
+            InstallMode::ExplicitOnly
+        );
+        assert_eq!(InstallMode::resolve(true, true), InstallMode::OnClose);
+        assert_eq!(InstallMode::resolve(false, true), InstallMode::Manual);
+    }
+
     #[test]
     fn parses_github_release_and_picks_platform_asset() {
         let json = r#"{
@@ -659,6 +925,7 @@ mod tests {
 
         let android = parse_release_json(json, "0.1.8", "android", "aarch64")
             .unwrap()
+            .into_release()
             .expect("android release");
         assert_eq!(android.version, "0.1.9");
         assert_eq!(android.asset_name, "open-audible-arm64-v8a.apk");
@@ -666,14 +933,14 @@ mod tests {
 
         let linux = parse_release_json(json, "0.1.8", "linux", "x86_64")
             .unwrap()
+            .into_release()
             .expect("linux release");
         assert_eq!(linux.asset_name, "open-audible-linux-x86_64");
 
-        // Same or older version yields None.
-        assert!(
-            parse_release_json(json, "0.1.9", "android", "aarch64")
-                .unwrap()
-                .is_none()
+        // Same or older version is up to date.
+        assert_eq!(
+            parse_release_json(json, "0.1.9", "android", "aarch64").unwrap(),
+            ReleaseCheck::UpToDate
         );
     }
 
@@ -681,10 +948,16 @@ mod tests {
     fn skips_draft_prerelease_and_extracts_sha256_digest() {
         let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let draft = r#"{"tag_name":"v0.2.0","draft":true,"assets":[{"name":"app-arm64-v8a.apk","browser_download_url":"https://x","size":1}]}"#;
-        assert!(parse_release_json(draft, "0.1.8", "android", "aarch64").unwrap().is_none());
+        assert_eq!(
+            parse_release_json(draft, "0.1.8", "android", "aarch64").unwrap(),
+            ReleaseCheck::UpToDate
+        );
 
         let pre = r#"{"tag_name":"v0.2.0-rc1","prerelease":true,"assets":[{"name":"app-arm64-v8a.apk","browser_download_url":"https://x","size":1}]}"#;
-        assert!(parse_release_json(pre, "0.1.8", "android", "aarch64").unwrap().is_none());
+        assert_eq!(
+            parse_release_json(pre, "0.1.8", "android", "aarch64").unwrap(),
+            ReleaseCheck::UpToDate
+        );
 
         let with_digest = format!(
             r#"{{
@@ -700,6 +973,7 @@ mod tests {
         );
         let rel = parse_release_json(&with_digest, "0.1.8", "android", "aarch64")
             .unwrap()
+            .into_release()
             .expect("should pick apk over .sha256");
         assert_eq!(rel.asset_name, "open-audible-arm64-v8a.apk");
         assert_eq!(rel.sha256.as_deref(), Some(hash));
@@ -715,6 +989,7 @@ mod tests {
         );
         let rel_body = parse_release_json(&body_hash, "0.1.8", "android", "aarch64")
             .unwrap()
+            .into_release()
             .expect("should extract sha256 from body");
         assert_eq!(rel_body.sha256.as_deref(), Some(hash));
     }
@@ -760,6 +1035,94 @@ mod tests {
         replace_executable(&exe, &staged).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"new-bin");
         assert!(!staged.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn staged_release(dir: &std::path::Path, bytes: &[u8]) -> (ReleaseInfo, std::path::PathBuf) {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        let path = dir.join("9.9.9-oa-universal.apk");
+        std::fs::write(&path, bytes).unwrap();
+        let release = ReleaseInfo {
+            version: "9.9.9".into(),
+            tag: "v9.9.9".into(),
+            notes: String::new(),
+            html_url: String::new(),
+            asset_name: "oa-universal.apk".into(),
+            download_url: "http://127.0.0.1:1/oa-universal.apk".into(),
+            asset_size: bytes.len() as u64,
+            sha256: Some(hasher.finalize_hex()),
+        };
+        (release, path)
+    }
+
+    #[cfg(target_os = "android")]
+    const STAGED_TEST_FILE_OK: bool = true;
+    #[cfg(not(target_os = "android"))]
+    const STAGED_TEST_FILE_OK: bool = false;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn staged_record_survives_restart_only_while_the_file_is_intact() {
+        // Uses an ELF-shaped binary on Linux so the record is valid for the host platform.
+        let dir = std::env::temp_dir().join(format!("oa-staged-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut release, path) = staged_release(&dir, b"\x7fELFpayload");
+        let path = {
+            let renamed = dir.join("9.9.9-oa-linux-x86_64");
+            std::fs::rename(&path, &renamed).unwrap();
+            release.asset_name = "oa-linux-x86_64".into();
+            renamed
+        };
+        if !cfg!(target_os = "linux") {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        write_staged_record(&dir, &release, &path).unwrap();
+        let (loaded, loaded_path) = read_staged_record(&dir, "9.9.8").expect("valid record");
+        assert_eq!(loaded, release);
+        assert_eq!(loaded_path, path);
+
+        // The app was updated to the staged version or newer: nothing left to offer.
+        assert!(read_staged_record(&dir, "9.9.9").is_none());
+
+        // A corrupted file is not offered.
+        std::fs::write(&path, b"\x7fELFPAYLOAD").unwrap();
+        assert!(read_staged_record(&dir, "9.9.8").is_none());
+
+        // A deleted file is not offered.
+        std::fs::remove_file(&path).unwrap();
+        assert!(read_staged_record(&dir, "9.9.8").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn staged_record_rejects_path_traversal_and_foreign_platform_assets() {
+        let dir = std::env::temp_dir().join(format!("oa-staged-evil-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (release, path) = staged_release(&dir, b"PK\x03\x04payload");
+        let record = StagedRecord {
+            release: release.clone(),
+            file: "../escape.apk".into(),
+        };
+        std::fs::write(
+            dir.join(STAGED_RECORD),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        assert!(read_staged_record(&dir, "9.9.8").is_none());
+
+        // An APK never counts as a desktop update, even when its bytes and checksum are intact.
+        write_staged_record(&dir, &release, &path).unwrap();
+        assert_eq!(
+            read_staged_record(&dir, "9.9.8").is_some(),
+            STAGED_TEST_FILE_OK
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -23,6 +23,7 @@ pub(super) async fn request(
         web_sys::window().ok_or_else(|| Error("No browser window is available.".into()))?;
     let init = RequestInit::new();
     init.set_method(method);
+    init.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(12_000)));
     init.set_redirect(RequestRedirect::Error);
     let headers = Headers::new().map_err(unavailable)?;
     if let Some(token) = token {
@@ -64,4 +65,54 @@ pub(super) async fn request(
         return Err(too_large());
     }
     Ok(bytes.to_vec())
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(module = "/web/oa-media.js")]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(catch)]
+    async fn enable(worker_url: &str) -> std::result::Result<JsValue, JsValue>;
+    fn ready() -> bool;
+    fn authorize(base: &str, token: &str);
+    fn revoke(base: &str);
+    #[wasm_bindgen(js_name = revokeAll)]
+    fn revoke_all();
+}
+
+/// Where the media worker script sits, relative to the page.
+const MEDIA_WORKER: &str = "oa-media-sw.js";
+
+/// Starts the worker that adds the account to audio requests. Media elements cannot send an
+/// Authorization header, and the account must not travel in the URL.
+pub(super) async fn enable_media() -> Result<()> {
+    enable(MEDIA_WORKER).await.map(drop).map_err(|error| {
+        let reason = error.dyn_ref::<js_sys::Error>().map_or_else(
+            || "it could not start".to_owned(),
+            |error| String::from(error.message()),
+        );
+        Error(format!(
+            "Audio playback is unavailable in this browser session: {reason}"
+        ))
+    })
+}
+
+/// Lets the media worker use `token` for audio requests to the server at `base`.
+pub(super) fn authorize_media(base: &Url, token: &str) -> Result<()> {
+    if !ready() {
+        return Err(Error(
+            "Audio playback is unavailable until the browser media worker runs. Reload the page."
+                .into(),
+        ));
+    }
+    authorize(base.as_str(), token);
+    Ok(())
+}
+
+/// Stops the media worker from using the account for the server at `base`.
+pub(super) fn revoke_media(base: &Url) {
+    revoke(base.as_str());
+}
+
+/// Stops the media worker from using any account.
+pub(super) fn revoke_all_media() {
+    revoke_all();
 }
