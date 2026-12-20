@@ -756,7 +756,6 @@ impl State {
                     || sessions_busy.contains(source)
             }) || progress.prompts.iter().any(|prompt| prompt.id == id)
                 || progress.failed.contains_key(id)
-                || self.session_owns_progress_upload(id)
         };
         if let Some(index) = progress.checks.iter().position(|id| !blocked(id)) {
             return self.progress.checks.remove(index).map(ProgressJob::Audio);
@@ -765,7 +764,9 @@ impl State {
             .saved
             .books
             .iter()
-            .find(|(id, entry)| entry.pending && !blocked(id))
+            .find(|(id, entry)| {
+                entry.pending && !blocked(id) && !self.session_owns_progress_upload(id)
+            })
             .map(|(id, _)| ProgressJob::Audio(id.clone()))
             .or_else(|| {
                 progress
@@ -1039,7 +1040,10 @@ impl State {
             entry.pending && !remote.matches(entry.local)
         };
         if send {
-            self.send_position(id.clone());
+            // A live session owns writes, but resume must still read the other device's position.
+            if !self.session_owns_progress_upload(&id) {
+                self.send_position(id.clone());
+            }
         } else {
             entry.baseline = remote;
             if applied {

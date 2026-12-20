@@ -1050,6 +1050,7 @@ impl State {
         self.commit_remote_queue_start();
         if !was_playing
             && self.player.is_playing()
+            && !tick.focus_resume
             && let Some(id) = self.player.book().map(|book| book.id.clone())
             && self.check_before_play(&id, None)
         {

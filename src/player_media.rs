@@ -95,12 +95,11 @@ pub(super) fn media_fields(book: &Book, chapter: Option<usize>) -> Fields {
 }
 
 /// Audio focus lifecycle tracked by `PlaybackController`.
-///
-/// Hobel clears its resume intent on Paused. Track transient loss separately from a manual pause.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum FocusPhase {
     #[default]
     Idle,
+    WaitingForGrant,
     Granted,
     Ducked,
     TransientLoss {
@@ -125,10 +124,7 @@ impl PlaybackController {
         if !matches!(self.focus, FocusPhase::Granted | FocusPhase::Ducked) {
             self.controls.request_focus();
             self.drain_focus_actions(false);
-            if !matches!(
-                self.focus,
-                FocusPhase::Ducked | FocusPhase::Denied | FocusPhase::TransientLoss { .. }
-            ) {
+            if self.controls.has_focus() && !self.is_ducked() {
                 self.focus = FocusPhase::Granted;
             }
         }
@@ -136,6 +132,10 @@ impl PlaybackController {
     }
 
     pub fn cancel_pending_play_focus(&mut self) {
+        if self.pending_focus_play || self.focus == FocusPhase::WaitingForGrant {
+            self.controls.cancel_resume();
+            self.focus = FocusPhase::Idle;
+        }
         self.pending_focus_play = false;
     }
 
@@ -147,14 +147,27 @@ impl PlaybackController {
 
     pub(super) fn acquire_focus_for_play(&mut self) -> bool {
         self.pending_focus_play = false;
-        if !matches!(self.focus, FocusPhase::Granted | FocusPhase::Ducked) {
-            self.controls.request_focus();
-            self.focus = FocusPhase::Granted;
-        }
+        self.controls.request_focus();
+        self.focus = if self.is_ducked() {
+            FocusPhase::Ducked
+        } else {
+            FocusPhase::Idle
+        };
         self.drain_focus_actions(true);
-        if matches!(self.focus, FocusPhase::Granted | FocusPhase::Ducked) {
+        if self.controls.has_focus()
+            && !matches!(
+                self.focus,
+                FocusPhase::Denied | FocusPhase::TransientLoss { .. }
+            )
+        {
+            if !self.is_ducked() {
+                self.focus = FocusPhase::Granted;
+            }
             true
         } else {
+            if self.focus == FocusPhase::Idle {
+                self.focus = FocusPhase::WaitingForGrant;
+            }
             self.publish_status();
             false
         }
@@ -329,15 +342,12 @@ impl PlaybackController {
     fn handle_focus_gained(&mut self, now: f64) {
         let should_resume = matches!(
             self.focus,
-            FocusPhase::TransientLoss {
-                resume_on_gain: true
-            }
+            FocusPhase::WaitingForGrant
+                | FocusPhase::TransientLoss {
+                    resume_on_gain: true
+                }
         );
-        self.focus = if should_resume || self.is_playing() {
-            FocusPhase::Granted
-        } else {
-            FocusPhase::Idle
-        };
+        self.focus = FocusPhase::Granted;
         self.apply_volume();
         if should_resume {
             self.play(now);

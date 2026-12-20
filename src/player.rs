@@ -161,6 +161,8 @@ pub struct Tick {
     pub second: bool,
     /// A system media control changed the playback cursor.
     pub sought: bool,
+    /// Playback continued after a focus grant, without a new user play request.
+    pub focus_resume: bool,
     pub slept: bool,
 }
 
@@ -959,6 +961,7 @@ impl PlaybackController {
     }
 
     pub fn pause(&mut self) {
+        self.controls.cancel_resume();
         self.pending_focus_play = false;
         self.focus = match self.focus {
             FocusPhase::TransientLoss { .. } => FocusPhase::TransientLoss {
@@ -966,7 +969,9 @@ impl PlaybackController {
             },
             FocusPhase::Ducked => FocusPhase::Ducked,
             FocusPhase::Denied => FocusPhase::Denied,
-            FocusPhase::Granted | FocusPhase::Idle => FocusPhase::Idle,
+            FocusPhase::Granted | FocusPhase::Idle | FocusPhase::WaitingForGrant => {
+                FocusPhase::Idle
+            }
         };
         self.pause_transport_only();
     }
@@ -1730,6 +1735,13 @@ impl PlaybackController {
         );
         let second = self.position().floor();
         let previous_error = self.error.is_some();
+        let awaiting_focus = matches!(
+            self.focus,
+            FocusPhase::WaitingForGrant
+                | FocusPhase::TransientLoss {
+                    resume_on_gain: true
+                }
+        );
         let sought = self.apply_media_actions(now);
         if self.motion.poll_platform(now) {
             self.reset_sleep_timer_by_shake(now);
@@ -1888,11 +1900,9 @@ impl PlaybackController {
                 self.seek(target);
             } else if let Some(None) = track_end {
                 active.position = active.book.duration;
-                let end = active.book.duration > 0.0 && active.position >= active.book.duration;
-                if end && self.is_playing() {
-                    let target = self.position();
+                if active.book.duration > 0.0 && self.is_playing() {
+                    // The decoder is already at EOF. Seeking there can fail on the last packet.
                     self.pause();
-                    self.seek(target);
                 }
             } else if let Some(Some(next)) = track_end {
                 let want_play = self.is_playing();
@@ -1932,6 +1942,7 @@ impl PlaybackController {
         }
         self.sync_watchdog();
         Tick {
+            focus_resume: awaiting_focus && self.focus == FocusPhase::Granted,
             sought,
             status: transition_settled || before != after || previous_error != self.error.is_some(),
             second: second != self.position().floor(),

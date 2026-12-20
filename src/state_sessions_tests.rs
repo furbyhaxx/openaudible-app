@@ -342,6 +342,26 @@ fn live_session_syncs_measured_deltas_closes_on_switch_and_falls_back_on_404() {
 }
 
 #[test]
+fn paused_live_session_still_checks_the_server_and_resumes() {
+    let mock = MockAbs::start(vec![(200, r#"{"currentTime":0,"isFinished":false}"#)]);
+    let (state, book) = configured_state(&mock.base_url);
+    let mut h = run_app(state);
+    h.app.runtime_mut().update(|s, tx| {
+        s.player.load_demo(book.clone(), tx.clock(), false);
+        s.start_listening_session(&book, Some("sess-resume".into()), 0.0, tx.clock());
+        s.resume_playback(tx);
+    });
+    let requests = h.settle_requests(&mock, 1);
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.method == "GET" && r.path.contains("/me/progress/item-1")),
+        "{requests:?}"
+    );
+    assert!(h.app.state().player.is_playing());
+}
+
+#[test]
 fn disabled_sync_drops_pending_work_and_sends_no_progress_or_session_sync() {
     let mock = MockAbs::start(vec![]);
     let (state, book) = configured_state(&mock.base_url);
