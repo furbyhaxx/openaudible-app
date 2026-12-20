@@ -716,10 +716,32 @@ impl State {
         None
     }
 
+    pub(super) fn resolve_session_position(&mut self, id: &str, seconds: f64) {
+        for session in self
+            .sessions
+            .pending
+            .iter_mut()
+            .chain(&mut self.sessions.active)
+            .filter(|session| session.book_id == id)
+        {
+            session.current_time = seconds;
+            session.sync_requested = true;
+        }
+    }
+
     fn build_dispatch(&self, session: &TrackedSession) -> Option<SessionDispatch> {
         let sync_enabled = session.sync_enabled
             && self.progress_sync_enabled()
             && self.source_allows_sync(&session.source_id);
+        if sync_enabled
+            && self
+                .progress
+                .prompts
+                .iter()
+                .any(|p| p.id == session.book_id)
+        {
+            return None;
+        }
         let reported_time = self.session_reported_time(session);
         let delta = session.unsent_elapsed();
         let pos_changed = (reported_time - session.synced_time).abs() >= 0.5;

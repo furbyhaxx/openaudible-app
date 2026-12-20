@@ -159,6 +159,8 @@ pub(super) struct Active {
 pub struct Tick {
     pub status: bool,
     pub second: bool,
+    /// A system media control changed the playback cursor.
+    pub sought: bool,
     pub slept: bool,
 }
 
@@ -280,6 +282,15 @@ impl PlaybackController {
         self.failed_cached.take()
     }
 
+    pub(crate) fn error_message(&self) -> Option<&str> {
+        self.error.as_deref().map(|reason| {
+            if crate::playable::is_device_error(reason) {
+                crate::t!("player.output_unavailable")
+            } else {
+                reason
+            }
+        })
+    }
     pub fn retry_position(&self) -> f64 {
         self.retry_target.unwrap_or_else(|| self.position())
     }
@@ -1719,7 +1730,7 @@ impl PlaybackController {
         );
         let second = self.position().floor();
         let previous_error = self.error.is_some();
-        self.apply_media_actions(now);
+        let sought = self.apply_media_actions(now);
         if self.motion.poll_platform(now) {
             self.reset_sleep_timer_by_shake(now);
         }
@@ -1921,6 +1932,7 @@ impl PlaybackController {
         }
         self.sync_watchdog();
         Tick {
+            sought,
             status: transition_settled || before != after || previous_error != self.error.is_some(),
             second: second != self.position().floor(),
             slept,

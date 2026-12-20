@@ -1,4 +1,5 @@
 {
+  "player.output_unavailable": "Keine Audioausgabe",
   "book.read": "Lesen",
   "book.continue_reading": "Weiterlesen",
   "book.read_again": "Nochmal lesen",

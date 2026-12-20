@@ -313,12 +313,10 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
     } else {
         book.position
     };
-    let chapter = if book.ebook_only {
-        book.author.clone()
-    } else {
-        book.chapter_at(position)
-            .map_or_else(|| book.author.clone(), |i| book.chapters[i].title.clone())
-    };
+    let chapter = book
+        .chapter_at(position)
+        .map(|i| &book.chapters[i].title)
+        .filter(|name| !book.ebook_only && !name.is_empty() && **name != book.author);
     let ratio = if book.ebook_only {
         book.ebook_progress.clamp(0.0, 1.0) as f32
     } else if book.duration > 0.0 {
@@ -409,14 +407,14 @@ fn hero(s: &State, book: &Book, k: &Kit, width: f32) -> El {
                 .reflow()
                 .a11y_hidden(),
         )
-        .child(
-            text(chapter)
+        .children(chapter.map(|title| {
+            text(title.clone())
                 .w_full()
                 .font(ts(13.0, 400.0).leading(18.0))
                 .color(k.c.text_muted.alpha(0.85))
                 .reflow()
-                .a11y_hidden(),
-        );
+                .a11y_hidden()
+        }));
 
     let cover = cover_art(book, pixels, cover_size, k);
 

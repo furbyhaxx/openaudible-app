@@ -25,8 +25,8 @@ pub fn render(
     let headline = book.title.clone();
     let detail = player_controls::chapter_name(s, book).unwrap_or_else(|| book.author.clone());
     let rem = fmt_remaining((book.duration - position).max(0.0));
-    let subline = if let Some(err) = &s.player.error {
-        err.clone()
+    let subline = if let Some(err) = s.player.error_message() {
+        err.to_owned()
     } else if let Some(active) = &s.receiver.active {
         let on_rx = crate::tf!("receiver.on_mini", "name" => active.device.friendly_name);
         format!("{on_rx} · {rem}")

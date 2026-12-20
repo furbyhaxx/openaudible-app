@@ -1071,7 +1071,7 @@ impl State {
         }
         if !recovered
             && !had_error
-            && let Some(err) = self.player.error.clone()
+            && let Some(err) = self.player.error_message().map(str::to_owned)
         {
             self.toast(err, tx);
             changed = true;
@@ -1080,16 +1080,17 @@ impl State {
         if self.account_listening_at(now, true) {
             changed = true;
         }
-        if tick.status || tick.second || changed {
+        if tick.sought || tick.status || tick.second || changed {
             if was_playing != self.player.is_playing() {
                 self.update_book_position();
             }
             let paused_now = was_playing && !self.player.is_playing();
-            self.sync_progress(now, paused_now);
+            let checkpoint = paused_now || tick.sought;
+            self.sync_progress(now, checkpoint);
             if paused_now && self.player.just_finished() {
                 self.close_active_session(now);
             } else {
-                self.sync_active_session(now, paused_now);
+                self.sync_active_session(now, checkpoint);
             }
             if was_playing && !tick.slept && self.player.just_finished() {
                 if let Some(next_id) = self.next_remote_queued_id() {

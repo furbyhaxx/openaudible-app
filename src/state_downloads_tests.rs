@@ -626,6 +626,25 @@ fn settings_manages_downloads_separately_from_cache_and_grid_shows_badge() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn wait_for_touch(store: &Store, id: &str) {
+    let (_, track) = store.part_and_final(id, 0).unwrap();
+    let path = track.with_file_name("manifest.json");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if let Ok(bytes) = std::fs::read(&path) {
+            let saved: crate::downloads::Manifest = serde_json::from_slice(&bytes).unwrap();
+            if saved.tracks[0].last_used_ms > 1 {
+                return;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cache touch was not published"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn offline_play_persists_track_recency_to_manifest() {
     let root = temp_root("touch-persist");
@@ -639,8 +658,7 @@ fn offline_play_persists_track_recency_to_manifest() {
     app.runtime_mut().update(|s, tx| {
         s.play_downloaded(b1.clone(), Some(5.0), tx);
     });
-    // Wait briefly for the async `cache-touch` save thread to flush.
-    std::thread::sleep(std::time::Duration::from_millis(80));
+    wait_for_touch(&app.state().downloads.store, &b1.id);
     let reopened = Store::at(&root);
     reopened.load();
     let touched = reopened.manifest("srv-1:offline").unwrap().tracks[0].last_used_ms;
@@ -1043,6 +1061,7 @@ pub mod live_tests {
             "{:?}",
             app.state().toast_msg
         );
+        super::wait_for_touch(&app.state().downloads.store, &book.id);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -640,6 +640,16 @@ impl State {
         let mut changed =
             (inserted && (point.seconds > 0.0 || point.finished)) || entry.local != point;
         entry.local = point;
+        if !self
+            .progress
+            .play
+            .as_ref()
+            .is_some_and(|(id, at)| id == &book.id && at.is_some())
+            && let Some(prompt) = self.progress.prompts.iter_mut().find(|p| p.id == book.id)
+        {
+            prompt.local = point.seconds;
+            prompt.local_finished = point.finished;
+        }
         if enabled {
             if let Some(finished) = mark {
                 entry.mark = Some(finished);
@@ -1190,6 +1200,7 @@ impl State {
         }
         entry.pending = !use_remote && (entry.mark.is_some() || !entry.local.matches(remote));
         let point = entry.local;
+        self.resolve_session_position(&id, point.seconds);
         self.save_preferences();
         if use_remote && self.is_loaded(&id) {
             self.player.seek(point.seconds);
@@ -1206,6 +1217,7 @@ impl State {
         }
         self.finish_check(&id, tx);
         self.pump_progress();
+        self.pump_sessions();
     }
 
     pub(super) fn progress_blocks_session_override(&self, id: &str) -> bool {
@@ -1553,6 +1565,30 @@ mod tests {
         assert_eq!(state.book("local-a").unwrap().position, 900.0);
         assert_eq!(state.local_progress["local-a"].position, 900.0);
         assert_eq!(state.server_copies["local-a"].position, 900.0);
+    }
+
+    #[test]
+    fn system_seek_updates_stay_while_a_remote_position_waits() {
+        let (mut state, book) = setup();
+        state.sync_progress(1.0, true);
+        let mut app = TestApp::phone(state, crate::spec().view);
+        app.runtime_mut().update(move |s, tx| {
+            s.compare_position(
+                book.id.clone(),
+                Point {
+                    seconds: 55.0,
+                    finished: true,
+                },
+                None,
+                tx,
+            );
+            s.player.seek(0.0);
+            s.sync_progress(2.0, true);
+            assert_eq!(s.position_prompt().unwrap().local, 0.0);
+            s.resolve_position(false, tx);
+            assert_eq!(s.progress.saved.books[&book.id].local.seconds, 0.0);
+            assert_eq!(s.player.position(), 0.0);
+        });
     }
 
     #[test]

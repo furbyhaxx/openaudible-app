@@ -179,10 +179,18 @@ impl PlaybackController {
         }
     }
 
-    pub(super) fn apply_media_actions(&mut self, now: f64) {
+    pub(super) fn apply_media_actions(&mut self, now: f64) -> bool {
         let actions = self.controls.take_actions();
         let mut transient_pause = false;
+        let mut sought = false;
         for action in actions {
+            sought |= matches!(
+                action,
+                MediaAction::SeekTo(_)
+                    | MediaAction::SeekBy(_)
+                    | MediaAction::Next
+                    | MediaAction::Previous
+            );
             transient_pause = self.step_media_action(action, now, transient_pause);
             let playing = self.is_playing();
             let rate = self.rate;
@@ -190,6 +198,7 @@ impl PlaybackController {
                 active.listen.commit(now, active.position, rate, playing);
             }
         }
+        sought
     }
     #[cfg(test)]
     pub(super) fn action(&mut self, action: MediaAction, now: f64) {

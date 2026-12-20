@@ -631,8 +631,7 @@ fn player_main(
         .children(sleep_extend_strip(s, k))
         .children(
             s.player
-                .error
-                .as_ref()
+                .error_message()
                 .map(|error| body(error, k).color(k.c.danger.fg).role("alert")),
         );
 
