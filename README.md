@@ -12,6 +12,8 @@ To connect with an Audiobookshelf API key, choose **Use an API key** on the serv
 
 For OpenID Connect, enter the server address and choose the sign-in button the server provides. Finish in the browser. Android uses `openaudible://oauth`. Linux requests a callback on `127.0.0.1` with a temporary port. Allow the callback in the server’s OpenID settings. On the web, proxy `/status` and `/auth/` on the same origin and serve `/oidc-callback.html`. If the server rejects the callback, use a permitted password or API key.
 
+For a root-hosted Audiobookshelf Docker server, set `ROUTER_BASE_PATH=` in the container environment. The default `/audiobookshelf` base path can reject the web callback at `/oidc-callback.html`.
+
 Choose audiobook or podcast libraries. Open **Library › Podcasts** to browse shows and play or download an episode. On a server that allows subscriptions, preview a feed before adding it. Demo playback uses a simulated clock, without audio. Choose **Leave demo** in Profile to return to your library.
 
 Open a book and choose **Read** for EPUB, PDF, CBZ or CBR. A companion ebook has its own place, separate from the audio. In the reader, use the arrow keys to turn pages or change chapters. Press Escape to go back. On the web, opening a server ebook requires a connection even if you downloaded the audio.
@@ -88,6 +90,8 @@ DESKTOP_NAME=oa-test HOST_GLIBC=1 bash scripts/qa-desktop.sh run target/debug/op
 ```
 
 Use `HOST_GLIBC=1` on x86_64 Arch when the executable needs a newer glibc than Debian 13 provides. It mounts the host loader and glibc libraries read-only for the app only. Omit it for binaries compatible with the image. On a managed target, keep the run under a target lease. Set `SIZE=1920x1080` to change the default 1280×800 display.
+
+To test an account across restarts, start the isolated lab above and set `QA_LAB_RUN="$OA_QA_RUN" DESKTOP_SESSION=login` on each desktop run. Use the lab’s loopback server URL. The container can reach only that lab through a local socket. The named volume retains the keyring and its unlock secret. Use disposable credentials and remove it afterward with `bash scripts/qa-desktop.sh session-rm login`. Set `ORCA_DEBUG=1` to capture speech output in `/session/orca-debug.log`.
 
 After **Desktop ready**, use another terminal to generate a book, inspect the window and move focus. Choose **Local Audiobook Folder → Browse Folder → Home → Books** to scan the tone.
 

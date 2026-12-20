@@ -5,15 +5,15 @@ document:
   title: "OpenAudible audit repair and verification"
   description: "Work order, evidence, expected behavior and Linux, Android and web checks for the complete 0.1.15 audit."
   status: "published"
-  revision: 5
+  revision: 6
   created_at: "2026-12-20T12:44:10+01:00"
-  updated_at: "2026-12-20T20:42:06+01:00"
+  updated_at: "2026-12-20T21:53:58+01:00"
   created_by: "orchestrator"
   updated_by: "orchestrator"
   changelog:
-    - revision: 5
-      reason: "Separate container service checks from physical output checks."
-      changes: ["Recorded desktop setup, measured playback and outstanding framework items."]
+    - revision: 6
+      reason: "Record the 0.1.16 integration checks and distinguish outstanding hardware checks."
+      changes: ["Linked handoff, upgrade, desktop and browser results."]
 ---
 
 # OpenAudible · audit repair and verification
@@ -23,9 +23,9 @@ The release must build on Linux, Android and the web. Preserve accounts, saved w
 
 ## Progress and order
 
-- **Done:** isolated ABS 2.38.0 lab, Hobel pin update and combined builds for all three targets. [Platform checks](evidence/checks.md) include the Linux → Android → Chrome → Linux position circuit. No row has passed its full matrix yet.
-- **Now:** verify the reverse circuit, merged and sync-off variants, 0.1.15 upgrades, browser storage failures and installer consent. Android focus denial still needs an upstream result before playback starts.
-- **Next:** complete the per-item matrix, including the physical audio, keyguard, Bluetooth, receiver, Android Auto and assistive technology checks.
+- **Done:** [Both handoff directions](evidence/checks.md), merged and sync-off playback, offline conflict recovery, Android focus and system bars with Hobel 0.0.22, [connected desktop](evidence/desktopqa.md), [upgrades and installer consent](evidence/upgradeqa.md), [browser storage and OIDC](evidence/browserqa.md).
+- **Now:** retain rows with incomplete platform coverage. Recheck the Profile update controls and error scroll position reported in the upgrade evidence.
+- **Next:** complete the per-item matrix, including physical audio, keyguard, Bluetooth, receiver, Android Auto and assistive technology checks. Emulator and virtual audio results cover only the stated cases.
 
 Stage numbers group work, not mandatory serial releases. P1 = broken flow, privacy, data or release risk, P2 = incorrect or missing normal behavior, P3 = polish or optional expansion. Each row is one completion unit; its linked evidence, detailed steps and platform controls are part of this plan. Split risky changes into tested commits without closing the row early. If multiple rows touch one state owner, serialize integration there. Otherwise use isolated worktrees and separate test profiles.
 
