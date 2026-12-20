@@ -759,7 +759,7 @@ impl State {
                 self.update_book_position();
             }
             self.sync_progress(now, was_playing && !self.player.is_playing());
-            if was_playing && self.player.just_finished() {
+            if was_playing && !tick.slept && self.player.just_finished() {
                 if let Some(next_id) = self.pop_next_queued() {
                     self.play_book(&next_id, None, tx);
                     self.toast(crate::t!("toast.playing_next"), tx);

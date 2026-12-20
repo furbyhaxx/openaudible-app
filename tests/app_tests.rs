@@ -422,6 +422,82 @@ fn demo_playback_advances_only_while_playing_and_stops_at_chapter_end() {
     assert_eq!(app.state().player.sleep_timer(), SleepTimer::Off);
 }
 
+#[test]
+fn clock_sleep_timer_survives_the_queue_moving_on_and_then_stops_playback() {
+    let mut app = running("library");
+    let (id, next, duration) = {
+        let books = &app.state().books;
+        (books[0].id.clone(), books[1].id.clone(), books[0].duration)
+    };
+    let (play, queued) = (id.clone(), next.clone());
+    app.runtime_mut().update(move |s, tx| {
+        s.queue = vec![queued];
+        s.play_book(&play, Some(duration - 4.0), tx);
+        s.player.set_sleep_timer(SleepTimer::Minutes(1), tx.clock());
+    });
+    app.advance(6.0);
+    assert_eq!(app.state().player.book().unwrap().id, next, "the queue started the next book");
+    assert!(app.state().player.is_playing());
+    assert_eq!(app.state().player.sleep_timer(), SleepTimer::Minutes(1));
+
+    app.advance(55.0);
+    assert!(!app.state().player.is_playing(), "the timer stops the queued book");
+    assert_eq!(app.state().player.sleep_timer(), SleepTimer::Off);
+}
+
+#[test]
+fn end_of_book_sleep_timer_stops_instead_of_starting_the_queue() {
+    let mut app = running("library");
+    let (id, next, duration) = {
+        let books = &app.state().books;
+        (books[0].id.clone(), books[1].id.clone(), books[0].duration)
+    };
+    let (play, queued) = (id.clone(), next);
+    app.runtime_mut().update(move |s, tx| {
+        s.queue = vec![queued];
+        s.play_book(&play, Some(duration - 4.0), tx);
+        s.player.set_sleep_timer(SleepTimer::EndOfBook, tx.clock());
+    });
+    app.advance(8.0);
+    assert!(!app.state().player.is_playing());
+    assert_eq!(app.state().player.book().unwrap().id, id);
+    assert_eq!(app.state().queue.len(), 1, "the queue keeps its next book");
+}
+
+#[test]
+fn sleep_timer_expires_without_frames_when_only_the_watchdog_polls() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let mut player = open_audible::player::PlaybackController::default();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = wakes.clone();
+    player.setup(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    let book = open_audible::model::demo_books().remove(0);
+    player.load_demo(book, 0.0, true);
+    player.set_sleep_timer(SleepTimer::Minutes(1), 0.0);
+    assert!(player.is_playing());
+
+    // No frame ever polls (a locked screen); the watchdog thread must ask for it.
+    let mut waited = 0;
+    while wakes.load(Ordering::SeqCst) == 0 && waited < 40 {
+        std::thread::sleep(Duration::from_millis(100));
+        waited += 1;
+    }
+    assert!(wakes.load(Ordering::SeqCst) > 0, "the watchdog asked for a poll");
+    assert!(player.poll_tick(61.0).slept);
+    assert!(!player.is_playing());
+    assert_eq!(player.sleep_timer(), SleepTimer::Off);
+
+    std::thread::sleep(Duration::from_millis(1200));
+    let settled = wakes.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(wakes.load(Ordering::SeqCst), settled, "the watchdog stops with the timer");
+}
+
 fn running(scene: &'static str) -> TestApp<State> {
     let mut app = TestApp::from_app(App::new(spec()).init(move || {
         let mut s = State::default();

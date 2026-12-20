@@ -1,5 +1,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 use hobel::{MediaControls, Player, PlayerState, Waker};
 
@@ -47,6 +50,7 @@ enum Transport {
     Playing { clock: f64 },
 }
 
+#[derive(Clone, Copy)]
 enum Timer {
     Off,
     Minutes { minutes: u32, due: f64 },
@@ -64,18 +68,27 @@ pub(super) struct Active {
     pub(super) artwork: Option<Vec<u8>>,
 }
 
-/// What one poll changed: the play state, sleep timer, chapter or error (`status`), and
-/// whether the position crossed a whole second.
+/// What one poll changed: the play state, sleep timer, chapter or error (`status`), whether
+/// the position crossed a whole second, and whether the sleep timer just stopped playback
+/// (`slept`, which also keeps the queue from starting the next book).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tick {
     pub status: bool,
     pub second: bool,
+    pub slept: bool,
 }
+
+/// How often the sleep-timer watchdog asks for a poll while a timer runs. Frames are not
+/// drawn on a locked screen, so the timer cannot rely on them.
+#[cfg(not(target_arch = "wasm32"))]
+const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
 
 pub struct PlaybackController {
     pub(super) active: Option<Active>,
     pub(super) controls: MediaControls,
     wake: Option<Waker>,
+    /// Alive while the watchdog thread should keep polling; dropping it stops the thread.
+    watchdog: Option<Arc<()>>,
     pub rate: f32,
     pub skip: (u32, u32),
     pub error: Option<String>,
@@ -90,6 +103,7 @@ impl Default for PlaybackController {
             active: None,
             controls: MediaControls::new("OpenAudible"),
             wake: None,
+            watchdog: None,
             rate: 1.0,
             skip: (15, 30),
             error: None,
@@ -268,12 +282,18 @@ impl PlaybackController {
     fn activate(&mut self, book: Book, source: Source, position: f64, now: f64, play: bool) {
         self.error = None;
         self.failed_track = None;
+        // A clock timer belongs to the listener, not to one book, so it survives the queue
+        // moving on; chapter and book timers end with their book.
+        let timer = match self.active.as_ref().map(|active| active.timer) {
+            Some(timer @ Timer::Minutes { .. }) => timer,
+            _ => Timer::Off,
+        };
         self.active = Some(Active {
             book,
             source,
             position,
             transport: Transport::Paused,
-            timer: Timer::Off,
+            timer,
             artwork: None,
             last_chapter: None,
         });
@@ -281,11 +301,48 @@ impl PlaybackController {
             self.play(now);
         }
         self.publish_metadata();
+        self.sync_watchdog();
+    }
+
+    /// Keeps a background thread polling while a sleep timer runs: a locked screen draws no
+    /// frames, so without it a timer would only take effect once the screen is unlocked.
+    fn sync_watchdog(&mut self) {
+        let needed = self.is_playing()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|active| !matches!(active.timer, Timer::Off));
+        if !needed {
+            self.watchdog = None;
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.watchdog.is_none()
+            && let Some(wake) = self.wake.clone()
+        {
+            let token = Arc::new(());
+            let alive = Arc::downgrade(&token);
+            let spawned = std::thread::Builder::new()
+                .name("sleep-timer".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(WATCHDOG_INTERVAL);
+                        if alive.strong_count() == 0 {
+                            break;
+                        }
+                        wake();
+                    }
+                });
+            if spawned.is_ok() {
+                self.watchdog = Some(token);
+            }
+        }
     }
 
     pub fn stop(&mut self) {
         self.active = None;
         self.error = None;
+        self.watchdog = None;
         self.controls.stop();
     }
 
@@ -314,6 +371,7 @@ impl PlaybackController {
             active.transport = Transport::Playing { clock: now };
         }
         self.publish_status();
+        self.sync_watchdog();
     }
 
     pub fn pause(&mut self) {
@@ -328,6 +386,7 @@ impl PlaybackController {
             }
             active.transport = Transport::Paused;
             self.publish_status();
+            self.sync_watchdog();
         }
     }
 
@@ -459,6 +518,7 @@ impl PlaybackController {
                 },
             };
         }
+        self.sync_watchdog();
     }
 
     pub fn add_bookmark(
@@ -585,6 +645,7 @@ impl PlaybackController {
             active.timer = Timer::Off;
         }
         let end = active.book.duration > 0.0 && active.position >= active.book.duration;
+        let slept = timer_end && self.is_playing();
         if timer_end || (end && self.is_playing()) {
             let target = self.position();
             self.pause();
@@ -605,9 +666,11 @@ impl PlaybackController {
         if before.0 != after.0 {
             self.publish_status();
         }
+        self.sync_watchdog();
         Tick {
             status: before != after || previous_error != self.error.is_some(),
             second: second != self.position().floor(),
+            slept,
         }
     }
 
