@@ -244,7 +244,8 @@ def make_handler(scenarios: Scenarios, state: State, port: int) -> type[BaseHTTP
             path = self.path.split("?")[0].rstrip("/") or "/"
             if path == "/__qa/requests":
                 with state.lock:
-                    self.reply(200, json.dumps(state.requests).encode())
+                    payload = json.dumps(state.requests).encode()
+                self.reply(200, payload)
                 return
             if path == "/latest":
                 path = "/good/latest"
