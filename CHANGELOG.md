@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-20
+
+- Choose between your place on this device and a different position on Audiobookshelf before resuming. The prompt names the other device when a listening session matches.
+- Positions are saved when you leave or close the app. Offline saves survive restarts and check for changes on the server before uploading.
+- Turn off **Sync listening progress** in Profile to keep listening positions and finished marks on this device.
+- The sleep timer checks for expiry while the screen is locked. A timer in minutes continues across queued books. At the end of the last chapter or the book, an expired timer stops the queue.
+
 ## [0.1.14] - 2026-12-19
 
 ### Added
