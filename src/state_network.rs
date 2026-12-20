@@ -16,10 +16,11 @@ use crate::sources::{SourceKind, tag_server_book};
 const MAX_DETAILS: usize = 24;
 
 impl State {
-    pub fn on_ready(&mut self, handle: AppHandle<Self>, _tx: &mut Tx) {
+    pub fn on_ready(&mut self, handle: AppHandle<Self>, tx: &mut Tx) {
         self.handle = Some(handle.clone());
         #[cfg(target_os = "android")]
         super::android_auto::attach_app(handle.clone());
+        tx.set_system_bars_appearance(crate::theme::bar_appearance(self.theme_mode));
         self.sync_window_scheme();
         // Android drains app updates while locked, but defers frame polls until unlock. The
         // player's background clock and the media controls wake this poll, which keeps the
@@ -59,6 +60,7 @@ impl State {
             handle.update_if(move |state, tx| {
                 tx.instant();
                 state.apply_storage(loaded.storage, loaded.settings);
+                tx.set_system_bars_appearance(crate::theme::bar_appearance(state.theme_mode));
                 #[cfg(target_arch = "wasm32")]
                 state.load_browser_downloads();
                 #[cfg(not(target_arch = "wasm32"))]

@@ -40,17 +40,6 @@ use crate::theme;
 use crate::theme::{Leading, Reflow, ts};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let screen = screen(s, cx);
-    let system_dark = cx.env().system_dark;
-    let ground = theme::system_bar_ground(
-        cfg!(target_os = "android"),
-        system_dark,
-        s.theme_mode.dark(system_dark),
-    );
-    theme::guard_system_bars(screen, cx.safe_area(), ground)
-}
-
-fn screen(s: &State, cx: &mut Cx<State>) -> El {
     s.begin_cover_frame();
     crate::i18n::sync_locale(s.language_mode, cx.system_languages());
     let k = theme::kit(s, cx);

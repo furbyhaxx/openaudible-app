@@ -980,8 +980,7 @@ impl State {
         self.save_preferences();
     }
 
-    /// Native window chrome follows the app's theme choice. Android keeps the system scheme
-    /// because its bars are drawn from it and the view reads it to guard their icons.
+    /// Android sets icon contrast separately so the system theme stays observable.
     pub(crate) fn sync_window_scheme(&self) {
         #[cfg(not(target_os = "android"))]
         if let Some(handle) = &self.handle {

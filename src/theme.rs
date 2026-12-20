@@ -8,7 +8,6 @@ use hobel_kit::Kit;
 
 use crate::State;
 use crate::model::Book;
-#[cfg(not(target_os = "android"))]
 use crate::state::ThemeMode;
 
 const MAX_TINT_CACHE: usize = 24;
@@ -203,25 +202,13 @@ pub fn glass(translucent: Color, solid: Color) -> Color {
     if solid_surfaces() { solid } else { translucent }
 }
 
-/// Ground for the status and navigation bar insets when the system draws their icons for a
-/// theme other than the app's: the icons follow the system theme, so the insets take the ground
-/// those icons were drawn for. None when icons and app agree or the platform has no such bars.
-pub fn system_bar_ground(has_bars: bool, system_dark: bool, app_dark: bool) -> Option<Color> {
-    (has_bars && system_dark != app_dark)
-        .then(|| rgb(if system_dark { "#070D14" } else { "#F5F7FA" }))
-}
-
-/// Covers the top and bottom system-bar insets of `content` with `ground`.
-pub fn guard_system_bars(content: El, [top, _, bottom, _]: [f32; 4], ground: Option<Color>) -> El {
-    let Some(ground) = ground else { return content };
-    let band = |key: &'static str, height: f32| row().key(key).h(height).fill(ground).a11y_hidden();
-    col()
-        .key("system-bar-guard")
-        .w_full()
-        .h_full()
-        .child(content)
-        .child(band("system-bar-top", top).pin(Some(0.0), Some(0.0), Some(0.0), None))
-        .child(band("system-bar-bottom", bottom).pin(Some(0.0), None, Some(0.0), Some(0.0)))
+pub fn bar_appearance(mode: ThemeMode) -> hobel::SystemBarsAppearance {
+    use hobel::SystemBarIcons;
+    hobel::SystemBarsAppearance::both(match mode {
+        ThemeMode::System => SystemBarIcons::Auto,
+        ThemeMode::Dark => SystemBarIcons::Light,
+        ThemeMode::Light => SystemBarIcons::Dark,
+    })
 }
 
 pub fn kit(s: &State, cx: &Cx<State>) -> Kit {

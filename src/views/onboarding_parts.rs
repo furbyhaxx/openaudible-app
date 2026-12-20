@@ -170,7 +170,11 @@ pub(super) fn choice_card(
         );
 
     if !disabled {
-        card = k.focus_ring(k.interactive(card.on_press(on_press)), 2.0, -2.0);
+        card = k.focus_ring(
+            k.interactive(card.focusable(true).on_press(on_press)),
+            2.0,
+            -2.0,
+        );
     }
     card
 }

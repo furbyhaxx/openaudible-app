@@ -215,36 +215,18 @@ fn text_scale_sanitizes_platform_values() {
 }
 
 #[test]
-fn bar_ground_matches_the_icons_the_system_draws_only_when_themes_differ() {
-    assert_eq!(system_bar_ground(true, false, false), None);
-    assert_eq!(system_bar_ground(true, true, true), None);
-    assert_eq!(system_bar_ground(false, true, false), None);
-    let dark_icons_on_light = system_bar_ground(true, false, true).expect("app dark, system light");
-    let light_icons_on_dark = system_bar_ground(true, true, false).expect("app light, system dark");
-    assert!(
-        dark_icons_on_light.luminance() > 0.5,
-        "system light draws dark icons: needs a light ground"
+fn explicit_themes_choose_contrasting_icons_and_system_restores_auto() {
+    use hobel::{SystemBarIcons, SystemBarsAppearance};
+    assert_eq!(
+        bar_appearance(ThemeMode::System),
+        SystemBarsAppearance::AUTO
     );
-    assert!(
-        light_icons_on_dark.luminance() < 0.05,
-        "system dark draws light icons: needs a dark ground"
+    assert_eq!(
+        bar_appearance(ThemeMode::Dark),
+        SystemBarsAppearance::both(SystemBarIcons::Light)
     );
-}
-
-fn guarded(_: &State, _: &mut Cx<State>) -> El {
-    let ground = system_bar_ground(true, true, false);
-    guard_system_bars(
-        el().key("content").w_full().h_full(),
-        [40.0, 0.0, 30.0, 0.0],
-        ground,
-    )
-}
-
-#[test]
-fn guarded_system_bars_cover_exactly_the_insets_and_nothing_else() {
-    let mut app = TestApp::phone(State::default(), guarded);
-    app.settle();
-    assert_eq!(app.key("system-bar-top").rect, [0.0, 0.0, 390.0, 40.0]);
-    assert_eq!(app.key("system-bar-bottom").rect, [0.0, 814.0, 390.0, 30.0]);
-    assert_eq!(app.key("content").rect, [0.0, 0.0, 390.0, 844.0]);
+    assert_eq!(
+        bar_appearance(ThemeMode::Light),
+        SystemBarsAppearance::both(SystemBarIcons::Dark)
+    );
 }

@@ -28,7 +28,10 @@ pub fn render(s: &State, k: &Kit, width: f32, bottom_pad: f32, wallpaper_palette
             )
             .label(crate::t!("settings.color_scheme"))
             .width(None)
-            .on_pick(move |s: &mut State, index, _| s.set_theme(themes[index]))
+            .on_pick(move |s: &mut State, index, tx| {
+                s.set_theme(themes[index]);
+                tx.set_system_bars_appearance(crate::theme::bar_appearance(s.theme_mode));
+            })
             .build(k),
         );
     if wallpaper_palette {

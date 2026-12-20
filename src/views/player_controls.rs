@@ -76,7 +76,11 @@ pub(super) fn chapter_step_button(
                 .a11y_hidden(),
         );
     if enabled {
-        k.focus_ring(k.interactive(button.on_press_tx(f)), 2.0, -2.0)
+        k.focus_ring(
+            k.interactive(button.focusable(true).on_press_tx(f)),
+            2.0,
+            -2.0,
+        )
     } else {
         button
     }
@@ -106,6 +110,7 @@ pub(super) fn skip_ring_button(
                 .size(54.0, 54.0)
                 .center()
                 .radius(999.0)
+                .focusable(true)
                 .role("button")
                 .label(label)
                 .a11y_value(crate::tp!("count.seconds", seconds as usize))
@@ -418,6 +423,7 @@ fn extend_pill(
                 .radius(999.0)
                 .fill(k.c.layer_02)
                 .border(1.0, k.c.border_strong)
+                .focusable(true)
                 .role("button")
                 .label(a11y_label)
                 .cursor(Cursor::Pointer)
